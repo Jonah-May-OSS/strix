@@ -30,6 +30,7 @@ from strix.interface.viewer import auth
 from strix.interface.viewer.findings import Findings, signature, validator
 from strix.interface.viewer.transcript import (
     build_run_state,
+    native_transcript,
     primary_target,
     read_report_markdown,
     read_run_summary,
@@ -381,6 +382,20 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
             elif path == "/api/report":
                 payload = {"markdown": read_report_markdown(run_dir)}
             else:
+                native = native_transcript(run_dir)
+                if native is not None:
+                    from strix.interface.tui.approval_history import read_approval_history
+
+                    # Append private history without decoding or copying the event array.
+                    history = json.dumps(read_approval_history(run_dir)).encode()
+                    tail = b',"approval_history":' + history + b"}"
+                    stable = tag == validator(path, files, [signature(f) for f in files])
+                    self._json_headers(
+                        HTTPStatus.OK, len(native) - 1 + len(tail), tag if stable else None
+                    )
+                    self.wfile.write(memoryview(native)[:-1])
+                    self.wfile.write(tail)
+                    return
                 payload = build_run_state(run_dir)
             # Do not attach a validator to a snapshot that raced a file replacement.
             stable = tag == validator(path, files, [signature(f) for f in files])
@@ -679,14 +694,17 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
 
         def _send_json(self, status: HTTPStatus, payload: Any, tag: str | None = None) -> None:
             body = json.dumps(payload).encode("utf-8")
+            self._json_headers(status, len(body), tag)
+            self.wfile.write(body)
+
+        def _json_headers(self, status: HTTPStatus, length: int, tag: str | None) -> None:
             self.send_response(status)
             if tag:
                 self.send_header("ETag", tag)
                 self.send_header("Cache-Control", "private, no-store")
             self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Content-Length", str(length))
             self.end_headers()
-            self.wfile.write(body)
 
     return ViewerHandler
 

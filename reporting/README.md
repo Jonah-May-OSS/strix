@@ -47,3 +47,23 @@ cargo build --release --locked --manifest-path reporting/Cargo.toml
 ```
 
 The native binary is in `reporting/target/release`. For a static Linux x86-64 build, use the `x86_64-unknown-linux-musl` target. The [benchmark harness](../benchmarks/rust-report/README.md) compares five operations with Python and includes generated workloads through 50,000 records.
+
+## Saved transcripts
+
+The separate `strix-transcript` executable reads a local run directory and writes the viewer's `agents` and `events` arrays as JSON to stdout. It reads `run.json`, `.state/agents.json` and the SQLite message history in read-only mode, including committed WAL entries. The executable has no Python dependency. SQLite is bundled, so builds require a C compiler. Treat the output as private. It may contain messages, arguments, results and images.
+
+Build from the repository root and enable it for the viewer in the same shell.
+
+```powershell
+cargo build --locked --release --manifest-path reporting/transcript/Cargo.toml
+$env:STRIX_TRANSCRIPT_BIN = (Resolve-Path reporting/transcript/target/release/strix-transcript.exe).Path
+uv run pytest tests/test_native_transcript.py
+```
+
+```sh
+cargo build --locked --release --manifest-path reporting/transcript/Cargo.toml
+export STRIX_TRANSCRIPT_BIN="$PWD/reporting/transcript/target/release/strix-transcript"
+uv run pytest tests/test_native_transcript.py
+```
+
+For standalone replay, pass a run directory as the only argument. The viewer uses the absolute path in `STRIX_TRANSCRIPT_BIN` or looks beside its Python interpreter when the variable is unset. Choose a trusted binary. If unavailable, unsuccessful or timed out after 30 seconds, replay falls back to Python. The viewer still checks access, revalidates files, and appends the user's separately stored approval history. A changed transcript requires a full replay. Memory grows with the encoded transcript and its mutable tool events.

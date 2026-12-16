@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import TYPE_CHECKING, Any
+import os
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
 
 from strix.core.paths import run_record_path
-
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 
 logger = logging.getLogger(__name__)
@@ -36,6 +36,36 @@ def severity_counts(vulns: list[Any]) -> dict[str, int]:
             severity = "low"
         counts[severity] += 1
     return counts
+
+
+def native_transcript(run_dir: Path) -> bytes | None:
+    """Run only the configured absolute executable or a sibling of the interpreter.
+
+    Never search the working directory or PATH for a program to read a report.
+    The reader emits one complete object and never receives approval history.
+    """
+    configured = os.getenv("STRIX_TRANSCRIPT_BIN")
+    name = "strix-transcript.exe" if os.name == "nt" else "strix-transcript"
+    binary = Path(configured) if configured else Path(sys.executable).with_name(name)
+    if not binary.is_absolute() or not binary.is_file():
+        return None
+    try:
+        result = subprocess.run(  # noqa: S603 - trusted absolute executable, no shell
+            [str(binary), str(run_dir.absolute())],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=30,
+            check=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        logger.warning("Native transcript reader failed, using Python replay")
+        return None
+    body = result.stdout
+    if not body.startswith(b'{"agents":[') or not body.endswith(b"]}"):
+        logger.warning("Unexpected native transcript format, using Python replay")
+        return None
+    return body
 
 
 def build_run_state(run_dir: Path) -> dict[str, Any]:
