@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import sys
 import urllib.error
 import urllib.request
 from typing import TYPE_CHECKING
@@ -771,3 +772,29 @@ def test_server_rejects_path_traversal(tmp_path: Path, monkeypatch: pytest.Monke
     finally:
         httpd.shutdown()
         httpd.server_close()
+
+
+def test_missing_pdf_extra_returns_actionable_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_dir = _make_run(tmp_path, "finished", status="completed", end_time="2026-01-01T00:00:00Z")
+    _bundle(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        "strix.interface.viewer.auth.read_auth", lambda: {"email": "a@b.com", "token": "t"}
+    )
+    monkeypatch.delitem(sys.modules, "strix.interface.viewer.report_pdf", raising=False)
+    monkeypatch.setitem(sys.modules, "pypdf", None)
+    httpd, url, token = serve(run_dir, open_browser=False)
+    try:
+        status, body = _post(url, "/api/report/send", {}, cookie=_session_cookie(url, token))
+        assert status == 503
+        assert json.loads(body)["error"] == "pdf_unavailable"
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_viewer_serve_export() -> None:
+    from strix.interface.viewer import serve as public_serve  # noqa: PLC0415
+
+    assert public_serve is serve

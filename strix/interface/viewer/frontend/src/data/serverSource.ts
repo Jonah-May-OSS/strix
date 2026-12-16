@@ -1,7 +1,8 @@
+import { viewerHeaders } from "@/lib/offline";
 import type { Vulnerability } from "@/types/issues";
 import {
   parseRunJson,
-  parseVulnerabilitiesJson,
+  parseOneVulnerability,
   type ParsedRunSummary,
 } from "@/lib/local-run-parser";
 
@@ -108,13 +109,13 @@ export interface LoadedRun {
   /** Whole raw run record (for llm_usage, targets_info details, etc.). */
   raw: Record<string, unknown>;
   finished: boolean;
-  vulnerabilities: Vulnerability[];
+  findings: FindingsPage;
+  agentCount: number;
   reportMarkdown: string | null;
-  transcript: Transcript;
 }
 
 async function getJson(path: string): Promise<unknown> {
-  const res = await fetch(path, { cache: "no-store" });
+  const res = await fetch(path, { cache: "no-store", headers: viewerHeaders() });
   if (!res.ok) throw new Error(`${path} responded ${res.status}`);
   return res.json();
 }
@@ -124,49 +125,73 @@ function runQuery(runName?: string | null): string {
   return runName ? `?run=${encodeURIComponent(runName)}` : "";
 }
 
-export async function fetchRunSummary(runName?: string | null): Promise<{
-  summary: ParsedRunSummary;
-  raw: Record<string, unknown>;
-  finished: boolean;
-}> {
-  const raw = (await getJson("/api/run" + runQuery(runName))) as Record<string, unknown>;
-  // parseRunJson tolerates extra keys and takes raw TEXT.
-  const summary = parseRunJson(JSON.stringify(raw));
-  const finished = raw.finished === true;
-  return { summary, raw, finished };
+export interface FindingsPage {
+  total: number;
+  counts: RunSeverityCounts;
+  page: number;
+  pageSize: number;
+  items: Pick<Vulnerability, "id" | "severity" | "title" | "target">[];
+  detail: Vulnerability | null;
 }
 
-export async function fetchVulnerabilities(
-  runId: string | null,
-  runName?: string | null
-): Promise<Vulnerability[]> {
-  const arr = await getJson("/api/vulnerabilities" + runQuery(runName));
-  return parseVulnerabilitiesJson(JSON.stringify(arr), runId);
-}
-
-export async function fetchReportMarkdown(runName?: string | null): Promise<string | null> {
-  const obj = (await getJson("/api/report" + runQuery(runName))) as { markdown?: string };
-  return obj?.markdown ?? null;
-}
-
-export async function fetchTranscript(runName?: string | null): Promise<Transcript> {
-  const obj = (await getJson("/api/transcript" + runQuery(runName))) as Partial<Transcript>;
-  return {
-    agents: Array.isArray(obj?.agents) ? obj.agents : [],
-    events: Array.isArray(obj?.events) ? obj.events : [],
-    approval_history: Array.isArray(obj?.approval_history) ? obj.approval_history : [],
+// Keep a single response per resource, in memory only. A run switch discards
+// the whole loader, including any historical data and its validators.
+function conditional<Input, T>(decode: (value: Input) => T) {
+  let last: { path: string; tag: string | null; value: T } | undefined;
+  return async (path: string, signal: AbortSignal): Promise<T> => {
+    const cached = last?.path === path ? last : undefined;
+    const res = await fetch(path, {
+      cache: "no-store",
+      signal,
+      headers: { ...viewerHeaders(), ...(cached?.tag ? { "If-None-Match": cached.tag } : {}) },
+    });
+    if (res.status === 304 && cached) return cached.value;
+    if (!res.ok) throw new Error(`Could not load ${path.split("?")[0]} (HTTP ${res.status}).`);
+    const value = decode(await res.json());
+    signal.throwIfAborted();
+    last = { path, tag: res.headers.get("ETag"), value };
+    return value;
   };
 }
 
-/** One-shot fetch of every endpoint (used on mount and on final settle). */
-export async function fetchAll(runName?: string | null): Promise<LoadedRun> {
-  const { summary, raw, finished } = await fetchRunSummary(runName);
-  const [vulnerabilities, reportMarkdown, transcript] = await Promise.all([
-    fetchVulnerabilities(summary.runId, runName).catch(() => [] as Vulnerability[]),
-    fetchReportMarkdown(runName).catch(() => null),
-    fetchTranscript(runName).catch(() => ({ agents: [], events: [] }) as Transcript),
-  ]);
-  return { summary, raw, finished, vulnerabilities, reportMarkdown, transcript };
+export function createTranscriptLoader(runName: string | null) {
+  const load = conditional((value: Transcript) => value);
+  return (signal: AbortSignal) => load("/api/transcript" + runQuery(runName), signal);
+}
+
+export function createRunLoader(runName: string | null) {
+  const query = runQuery(runName);
+  const suffix = query ? query + "&" : "?";
+  const summary = conditional((raw: Record<string, unknown>) => ({
+    summary: parseRunJson(JSON.stringify(raw)), raw, finished: raw.finished === true,
+  }));
+  const report = conditional((value: { markdown?: string }) => value.markdown ?? null);
+  let runId: string | null = null;
+  const findings = conditional((value: Omit<FindingsPage, "detail"> & {
+    detail: Record<string, unknown> | null;
+  }): FindingsPage => ({
+    ...value,
+    detail: value.detail ? parseOneVulnerability(value.detail, 0, runId) : null,
+  }));
+  let previous: LoadedRun | undefined;
+  return async (page: number, selected: string | null, showAgents: boolean, signal: AbortSignal) => {
+    const meta = await summary("/api/run" + suffix + "viewer=1", signal);
+    runId = meta.summary.runId;
+    const params = new URLSearchParams({ page: String(page) });
+    if (selected) params.set("selected", selected);
+    const [data, markdown] = await Promise.all([
+      findings("/api/findings" + suffix + params, signal),
+      page === 0 && !showAgents ? report("/api/report" + query, signal) : null,
+    ]);
+    signal.throwIfAborted();
+    if (previous && previous.raw === meta.raw && previous.findings === data &&
+        previous.reportMarkdown === markdown) return previous;
+    previous = {
+      ...meta, findings: data, reportMarkdown: markdown,
+      agentCount: Number(meta.raw.viewer_agent_count ?? 0),
+    };
+    return previous;
+  };
 }
 
 // ---------------------------------------------------------------------------

@@ -1,3 +1,4 @@
+import { offline } from "@/lib/offline";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
@@ -192,12 +193,12 @@ export default function Sidebar({
           <div className="flex flex-row py-1 px-2">
             <div className="flex h-10 w-full flex-row items-center">
               <a
-                href={ctaUrl("https://app.strix.ai", "logo")}
+                href={offline ? undefined : ctaUrl("https://app.strix.ai", "logo")}
                 target="_blank"
                 rel="noopener noreferrer"
                 onClick={() => trackCta("logo", "sidebar")}
                 className="flex flex-1 flex-row items-center gap-2 rounded-md py-2 pl-2.5 pr-1 min-w-0 transition-colors hover:bg-[rgba(255,255,255,0.06)]"
-                title="Open Strix Cloud"
+                title={offline ? "Offline viewer" : "Open Strix Cloud"}
               >
                 <span
                   className="flex flex-shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-emerald-400 to-cyan-500"
@@ -212,7 +213,7 @@ export default function Sidebar({
                   </span>
                 </span>
               </a>
-              <a
+              {!offline && (<a
                 href={ctaUrl("https://app.strix.ai", "logo")}
                 target="_blank"
                 rel="noopener noreferrer"
@@ -221,7 +222,7 @@ export default function Sidebar({
                 aria-label="Open Strix Cloud"
               >
                 <ChevronsUpDown className="h-4 w-4 text-[#666]" />
-              </a>
+              </a>)}
             </div>
           </div>
         </header>
@@ -254,63 +255,65 @@ export default function Sidebar({
             {mcpConnections.length > 0 && (
               <McpConnectionsPanel connections={mcpConnections} inUse={mcpInUse} />
             )}
-            <NavItem
-              icon={<History className="h-4 w-4" />}
-              label="Past runs"
-              count={runCount > 0 ? runCount : undefined}
-              active={view === "history"}
-              onClick={onOpenHistory}
-            />
-            {finished && (
+            {!offline && (<>
               <NavItem
-                icon={<Mail className="h-4 w-4" />}
-                label="Export report"
-                active={view === "email"}
-                onClick={onOpenEmail}
+                icon={<History className="h-4 w-4" />}
+                label="Past runs"
+                count={runCount > 0 ? runCount : undefined}
+                active={view === "history"}
+                onClick={onOpenHistory}
               />
-            )}
-            <NavItem
-              icon={<IoChatbubblesOutline className="h-4 w-4" />}
-              label="Feedback & support"
-              active={view === "feedback"}
-              onClick={() => onSelectView("feedback")}
-            />
+              {finished && (
+                <NavItem
+                  icon={<Mail className="h-4 w-4" />}
+                  label="Export report"
+                  active={view === "email"}
+                  onClick={onOpenEmail}
+                />
+              )}
+              <NavItem
+                icon={<IoChatbubblesOutline className="h-4 w-4" />}
+                label="Feedback & support"
+                active={view === "feedback"}
+                onClick={() => onSelectView("feedback")}
+              />
 
-            <hr className="mx-0 my-1 h-px w-full border-0 bg-[rgba(255,255,255,0.08)]" />
+              <hr className="mx-0 my-1 h-px w-full border-0 bg-[rgba(255,255,255,0.08)]" />
 
-            <NavItem
-              icon={<LuGitPullRequestArrow className="h-4 w-4" />}
-              label="PR Security Reviews"
-              active={false}
-              onClick={() =>
-                openUpgrade(
-                  "pr_reviews",
-                  "Strix reviews every pull request and flags exploitable changes before they merge."
-                )
-              }
-            />
-            <NavItem
-              icon={<VscExtensions className="h-4 w-4" />}
-              label="Integrations"
-              active={false}
-              onClick={() =>
-                openUpgrade(
-                  "integrations",
-                  "Sync findings to Jira, Linear, and Slack so fixes happen where your team already works."
-                )
-              }
-            />
-            <NavItem
-              icon={<Users className="h-4 w-4" />}
-              label="Members"
-              active={false}
-              onClick={() =>
-                openUpgrade(
-                  "members",
-                  "Invite your team, set roles, and share findings and run history across your org."
-                )
-              }
-            />
+              <NavItem
+                icon={<LuGitPullRequestArrow className="h-4 w-4" />}
+                label="PR Security Reviews"
+                active={false}
+                onClick={() =>
+                  openUpgrade(
+                    "pr_reviews",
+                    "Strix reviews every pull request and flags exploitable changes before they merge."
+                  )
+                }
+              />
+              <NavItem
+                icon={<VscExtensions className="h-4 w-4" />}
+                label="Integrations"
+                active={false}
+                onClick={() =>
+                  openUpgrade(
+                    "integrations",
+                    "Sync findings to Jira, Linear, and Slack so fixes happen where your team already works."
+                  )
+                }
+              />
+              <NavItem
+                icon={<Users className="h-4 w-4" />}
+                label="Members"
+                active={false}
+                onClick={() =>
+                  openUpgrade(
+                    "members",
+                    "Invite your team, set roles, and share findings and run history across your org."
+                  )
+                }
+              />
+            </>)}
           </div>
         </nav>
 

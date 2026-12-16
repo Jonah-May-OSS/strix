@@ -1,0 +1,20 @@
+[
+  {
+    "id": "demo-001",
+    "title": "Archived records exceed the retention window",
+    "severity": "medium",
+    "description": "The sample archive contains 24 records older than the team's 90-day retention limit.",
+    "impact": "Expired records remain visible in the archive.",
+    "remediation_steps": ["Review the retention rule with the data owner.", "Apply the approved rule and verify the archive count."],
+    "fix_verification": "No records exceed the approved retention period.",
+    "code_locations": [{"file": "archive/policy.json", "start_line": 12, "label": "Retention setting"}]
+  },
+  {
+    "id": "demo-002",
+    "title": "Ownership information is missing",
+    "severity": "low",
+    "description": "Two entries in the sample inventory have no assigned owner.",
+    "remediation_steps": "Assign an owner to each record before the next review.",
+    "update_history": [{"timestamp": "2026-12-16", "agent_name": "Reviewer", "fields": ["severity"], "previous_severity": "medium", "reason": "Both entries are inactive."}]
+  }
+]

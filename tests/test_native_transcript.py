@@ -1,0 +1,132 @@
+"""Viewer integration tests. Set STRIX_TRANSCRIPT_BIN for cross-language parity."""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+from http.client import HTTPConnection
+from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
+
+import pytest
+
+from strix.interface.tui import approval_history
+from strix.interface.viewer import server, transcript
+
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+
+def test_requires_trusted_absolute_binary(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("STRIX_TRANSCRIPT_BIN", "local")
+    (tmp_path / "local").touch()
+    assert transcript.native_transcript(tmp_path) is None
+
+
+def test_failed_reader_falls_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    broken = tmp_path / "broken"
+    broken.write_bytes(b"not an executable")
+    monkeypatch.setenv("STRIX_TRANSCRIPT_BIN", str(broken))
+    assert transcript.native_transcript(tmp_path) is None
+
+
+def test_native_response(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(approval_history, "HISTORY_DIR", tmp_path / "private")
+    approval_history.record_approval_history(tmp_path, "demo", "Reviewed")
+    monkeypatch.setattr(
+        server, "native_transcript", lambda _: b'{"agents":[],"events":[{"id":"demo"}]}'
+    )
+    monkeypatch.setattr(
+        server, "build_run_state", lambda _: pytest.fail("unexpected Python replay")
+    )
+    httpd, url, token = server.serve(tmp_path, open_browser=False)
+    conn = HTTPConnection("127.0.0.1", urlsplit(url).port, timeout=5)
+    try:
+        conn.request("GET", f"/?token={token}")
+        res = conn.getresponse()
+        cookie = (res.getheader("Set-Cookie") or "").split(";")[0]
+        res.read()
+        conn.request("GET", "/api/transcript", headers={"Cookie": cookie})
+        res = conn.getresponse()
+        body = json.loads(res.read())
+        assert body["events"] == [{"id": "demo"}]
+        assert body["approval_history"][0]["content"] == "Reviewed"
+    finally:
+        conn.close()
+        httpd.shutdown()
+        httpd.server_close()
+
+
+@pytest.mark.skipif(
+    not os.getenv("STRIX_TRANSCRIPT_BIN"), reason="set STRIX_TRANSCRIPT_BIN to the built reader"
+)
+def test_native_matches_python_with_open_wal(tmp_path: Path) -> None:
+    state = tmp_path / ".state"
+    state.mkdir()
+    (tmp_path / "run.json").write_text(
+        json.dumps({"user_instruction": " Start ", "start_time": "today"})
+    )
+    (state / "agents.json").write_text(
+        json.dumps(
+            {
+                "statuses": {"z": "running", "a": "completed"},
+                "names": {"z": "Root"},
+                "parent_of": {"a": "z"},
+                "errors": {"a": "Example"},
+            }
+        )
+    )
+    rows = [
+        ("z", {"role": "user", "content": "internal"}),
+        ("z", {"role": "user", "content": "[NOTICE] Turn budget: 1"}),
+        ("z", {"role": "user", "content": ["hello", {"text": " world"}]}),
+        ("unknown", {"role": "assistant", "content": "ignored"}),
+        (
+            "z",
+            {
+                "type": "function_call",
+                "name": "call_mcp",
+                "arguments": '{"connection":"demo","tool":"lookup"}',
+                "call_id": "1",
+            },
+        ),
+        ("a", {"type": "function_call", "name": "example", "arguments": {}, "call_id": "1"}),
+        ("a", {"role": "assistant", "content": "reply"}),
+        ("z", {"type": "function_call_output", "call_id": "1", "output": '{"success":false}'}),
+        (
+            "a",
+            {
+                "type": "function_call_output",
+                "call_id": "1",
+                "output": [{"type": "input_image", "image_url": "data:image/png;base64,AA=="}],
+            },
+        ),
+        ("z", {"type": "function_call_output", "call_id": "orphan", "output": "text"}),
+    ]
+    conn = sqlite3.connect(state / "agents.db")
+    try:
+        conn.execute("pragma journal_mode=wal")
+        conn.execute(
+            "create table agent_messages(id integer primary key, session_id text, "
+            "message_data text, created_at text)"
+        )
+        conn.executemany(
+            "insert into agent_messages(session_id,message_data,created_at) "
+            "values(?,?,'2026-12-03T05:06:07.12-05:00')",
+            [(a, json.dumps(r)) for a, r in rows] + [("z", "invalid")],
+        )
+        conn.commit()
+        native = transcript.native_transcript(tmp_path)
+        assert native
+        actual = json.loads(native)
+        expected = transcript.build_run_state(tmp_path)
+        for data in (actual, expected):
+            for agent in data["agents"]:
+                del agent["created_at"], agent["updated_at"]
+        assert actual["agents"] == expected["agents"]
+        assert actual["events"] == expected["events"]
+    finally:
+        conn.close()
