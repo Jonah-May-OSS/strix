@@ -183,7 +183,7 @@ function emptyVulnerabilityDefaults(): Omit<
   };
 }
 
-function parseOneVulnerability(
+export function parseOneVulnerability(
   raw: Record<string, unknown>,
   index: number,
   runId: string | null

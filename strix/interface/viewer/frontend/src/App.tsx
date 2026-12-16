@@ -11,7 +11,7 @@ import {
   Building2,
   History,
 } from "lucide-react";
-import type { Vulnerability, VulnerabilitySeverity } from "@/types/issues";
+import type { VulnerabilitySeverity } from "@/types/issues";
 import { SEVERITY_COLORS } from "@/types/issues";
 import { getSeverityDot } from "@/lib/vulnerability-utils";
 import VulnerabilityDetail from "@/components/vulnerability/VulnerabilityDetail";
@@ -22,15 +22,15 @@ import { buildGraphAgents } from "@/components/live/AgentTranscript";
 import AgentDetailModal from "@/components/live/AgentDetailModal";
 import { ActionApprovalsProvider, ActionApprovalBanner } from "@/components/live/ActionApprovals";
 import { ScanPromptComposer } from "@/components/live/ScanPromptComposer";
-import { severityCounts, type ParsedRunSummary } from "@/lib/local-run-parser";
+import type { ParsedRunSummary } from "@/lib/local-run-parser";
 import {
-  fetchAll,
+  createRunLoader,
+  createTranscriptLoader,
+  type Transcript,
+  type FindingsPage,
   fetchAuthStatus,
   fetchCapabilities,
-  fetchRunSummary,
   fetchRuns,
-  fetchTranscript,
-  fetchVulnerabilities,
   forgetAuth,
   parseMcpConnectionStatus,
   type AuthStatus,
@@ -52,7 +52,6 @@ export type View = "overview" | "issues" | "agents" | "history" | "email" | "fee
 const TRUST_BANNER =
   "Your findings stay on your machine. They're rendered here locally in your browser and never uploaded or stored by Strix.";
 
-const SEVERITY_ORDER: VulnerabilitySeverity[] = ["critical", "high", "medium", "low"];
 const POLL_MS = 500;
 
 export default function App() {
@@ -96,80 +95,73 @@ export default function App() {
       });
   }, [refreshAuth, refreshRuns]);
 
-  // Live polling, scoped to the active run. Re-runs when the active run changes
-  // so switching to a past run (?run=<name>) reloads its data; a finished run
-  // does a single full fetch and stops.
-  const finishedRef = useRef(false);
-  useEffect(() => {
-    let cancelled = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    finishedRef.current = false;
+  const [page, setPage] = useState(1);
+  const loader = useMemo(() => createRunLoader(activeRun), [activeRun]);
+  const requestedPage = view === "issues" ? page : 0;
+  const showAgents = view === "agents";
+  const requestedId = requestedPage ? selectedId : null;
 
-    const schedule = () => {
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const tick = async () => {
+      try {
+        const next = await loader(requestedPage, requestedId, showAgents, signal);
+        if (signal.aborted) return;
+        setError(null);
+        setRun(next);
+        if (requestedPage && next.findings.page !== requestedPage) setPage(next.findings.page);
+        if (requestedId && !next.findings.detail) setSelectedId(null);
+        if (next.finished) return;
+      } catch (e) {
+        if (signal.aborted) return;
+        setError(e instanceof Error ? e.message : "Could not load run data.");
+      }
       timer = setTimeout(tick, POLL_MS);
     };
-
-    const tick = async () => {
-      if (cancelled) return;
-      try {
-        const { summary, raw, finished } = await fetchRunSummary(activeRun);
-        if (cancelled) return;
-        if (finished && !finishedRef.current) {
-          finishedRef.current = true;
-          const full = await fetchAll(activeRun);
-          if (!cancelled) setRun(full);
-          return; // stop polling
-        }
-        const [transcript, vulnerabilities] = await Promise.all([
-          fetchTranscript(activeRun).catch(() => ({ agents: [], events: [] })),
-          fetchVulnerabilities(summary.runId, activeRun).catch(() => [] as Vulnerability[]),
-        ]);
-        if (cancelled) return;
-        setRun((prev) => ({
-          summary,
-          raw,
-          finished,
-          transcript,
-          vulnerabilities,
-          reportMarkdown: prev?.reportMarkdown ?? null,
-        }));
-        schedule();
-      } catch (e) {
-        if (cancelled) return;
-        setError(e instanceof Error ? e.message : "Could not load run data.");
-        schedule();
-      }
-    };
-
-    (async () => {
-      try {
-        const full = await fetchAll(activeRun);
-        if (cancelled) return;
-        setRun(full);
-        if (full.finished) {
-          finishedRef.current = true;
-        } else {
-          schedule();
-        }
-      } catch (e) {
-        if (cancelled) return;
-        setError(e instanceof Error ? e.message : "Could not load run data.");
-        schedule();
-      }
-    })();
-
+    void tick();
     return () => {
-      cancelled = true;
-      if (timer) clearTimeout(timer);
+      controller.abort();
+      clearTimeout(timer);
     };
-  }, [activeRun]);
+  }, [loader, requestedPage, requestedId, showAgents]);
 
-  const counts = useMemo(
-    () => (run ? severityCounts(run.vulnerabilities) : null),
-    [run]
-  );
-  const selected = run?.vulnerabilities.find((v) => v.id === selectedId) ?? null;
-  const agentCount = run?.transcript.agents.length ?? 0;
+  const counts = run?.findings.counts;
+  const selected = run?.findings.detail;
+  const agentCount = run?.agentCount ?? 0;
+  const finished = run?.finished;
+  const [transcript, setTranscript] = useState<Transcript | null>(null);
+  const [transcriptError, setTranscriptError] = useState(false);
+  const loadTranscript = useMemo(() => createTranscriptLoader(activeRun), [activeRun]);
+  // A slow first transcript must never block page navigation. Finished reports
+  // only need the graph when the user actually opens the Agents tab.
+  const needsTranscript = agentCount > 0 && (!finished || showAgents);
+  useEffect(() => {
+    if (!needsTranscript) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const tick = async () => {
+      try {
+        const result = await loadTranscript(signal);
+        if (signal.aborted) return;
+        setTranscript(result);
+        setTranscriptError(false);
+        if (finished) return;
+      } catch {
+        if (signal.aborted) return;
+        setTranscriptError(true);
+      }
+      timer = setTimeout(tick, POLL_MS);
+    };
+    void tick();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [needsTranscript, finished, loadTranscript]);
+
   const verified = auth?.verified === true;
 
   // The run's persisted MCP roster (from run.json via /api/run), plus the set of
@@ -180,18 +172,18 @@ export default function App() {
   // still running. This mirrors the terminal UI's MCP panel exactly.
   const mcpConnections = useMemo(
     () => (run ? parseMcpConnectionStatus(run.raw) : []),
-    [run]
+    [run?.raw]
   );
   const mcpInUse = useMemo(() => {
     const inUse = new Set<string>();
-    for (const event of run?.transcript.events ?? []) {
+    for (const event of transcript?.events ?? []) {
       if (event.type !== "tool") continue;
       const connection = event.data?.mcp_connection;
       if (typeof connection !== "string" || !connection) continue;
       if (event.data?.status === "running") inUse.add(connection);
     }
     return inUse;
-  }, [run]);
+  }, [transcript]);
 
   // Per-run guard for the default view: land on Agents while a scan is live,
   // Overview once it finishes. Applied at most once per run and never once the
@@ -225,13 +217,22 @@ export default function App() {
   }, []);
 
   const selectRun = useCallback((name: string) => {
+    if (activeRun === name) {
+      setView("overview");
+      setSelectedId(null);
+      return;
+    }
+    setPage(1);
+    setView("overview");
     setActiveRun(name);
     setSelectedId(null);
     setRun(null);
+    setTranscript(null);
+    setTranscriptError(false);
     setError(null);
     // Reset the guard so the per-run default applies to the newly selected run.
     initialViewAppliedRef.current = false;
-  }, []);
+  }, [activeRun]);
 
   const goEmail = useCallback((skipDisclosure: boolean, surface: string) => {
     trackCta("email_report", surface);
@@ -262,7 +263,7 @@ export default function App() {
   }, [refreshAuth, refreshRuns]);
 
   return (
-    <ActionApprovalsProvider key={activeRun ?? "current"} runName={activeRun} enabled={!!run && !run.finished} transcript={run?.transcript}>
+    <ActionApprovalsProvider key={activeRun ?? "current"} runName={activeRun} enabled={!!run && !run.finished} transcript={transcript ?? undefined}>
     <div className="min-h-screen bg-black text-white flex">
       <Sidebar
         view={view}
@@ -274,7 +275,7 @@ export default function App() {
           if (v === "history") openHistory();
           else userSetView(v);
         }}
-        issuesCount={run?.vulnerabilities.length ?? 0}
+        issuesCount={run?.findings.total ?? 0}
         agentCount={agentCount}
         mcpConnections={mcpConnections}
         mcpInUse={mcpInUse}
@@ -327,7 +328,7 @@ export default function App() {
         </div>
 
         <div className="max-w-[88rem] mx-auto px-3 sm:px-6 py-8 sm:py-12 space-y-6">
-          {error && !run && view !== "history" && view !== "email" && (
+          {error && view !== "history" && view !== "email" && (
             <div className="rounded-lg px-4 py-3 flex gap-3 items-start border border-red-500/30 bg-red-500/5">
               <AlertCircle className="w-5 h-5 flex-shrink-0 mt-0.5 text-red-400" aria-hidden="true" />
               <p className="text-sm text-red-300">{error}</p>
@@ -386,7 +387,7 @@ export default function App() {
                   Pentest Overview
                 </TabButton>
                 <TabButton active={view === "issues"} onClick={() => userSetView("issues")}>
-                  Issues{run.vulnerabilities.length > 0 ? ` (${run.vulnerabilities.length})` : ""}
+                  Issues{run.findings.total > 0 ? ` (${run.findings.total})` : ""}
                 </TabButton>
                 {agentCount > 0 && (
                   <TabButton active={view === "agents"} onClick={() => userSetView("agents")}>
@@ -399,14 +400,22 @@ export default function App() {
                 <OverviewTab
                   summary={run.summary}
                   counts={counts}
-                  total={run.vulnerabilities.length}
+                  total={run.findings.total}
                   reportMarkdown={run.reportMarkdown}
                   raw={run.raw}
                   finished={run.finished}
                   onOpenEmail={openEmailFromOverview}
                 />
               ) : view === "agents" && agentCount > 0 ? (
-                <AgentsTab run={run} canSteer={canSteer} />
+                transcript ? (
+                  <AgentsTab run={run} transcript={transcript} canSteer={canSteer} />
+                ) : (
+                  <p role="status" className="text-sm text-[#aaa]">
+                    {transcriptError ? "Could not load the transcript. Retrying…" : "Loading transcript…"}
+                  </p>
+                )
+              ) : run.findings.page !== requestedPage || (selected?.id ?? null) !== requestedId ? (
+                <p role="status" className="text-sm text-[#aaa]">Loading findings…</p>
               ) : selected ? (
                 <div className="space-y-4">
                   <button
@@ -419,7 +428,8 @@ export default function App() {
                 </div>
               ) : (
                 <FindingsList
-                  vulnerabilities={run.vulnerabilities}
+                  findings={run.findings}
+                  onPage={setPage}
                   finished={run.finished}
                   onSelect={(id) => setSelectedId(id)}
                 />
@@ -552,18 +562,19 @@ function Meta({ label }: { label: string }) {
 }
 
 function FindingsList({
-  vulnerabilities,
+  findings,
   finished,
   onSelect,
+  onPage,
 }: {
-  vulnerabilities: Vulnerability[];
+  findings: FindingsPage;
   finished: boolean;
   onSelect: (id: string) => void;
+  onPage: (page: number) => void;
 }) {
-  const sorted = [...vulnerabilities].sort(
-    (a, b) => SEVERITY_ORDER.indexOf(a.severity) - SEVERITY_ORDER.indexOf(b.severity)
-  );
-  if (sorted.length === 0) {
+  const { page, pageSize, total, items } = findings;
+  const pages = Math.ceil(total / pageSize);
+  if (total === 0) {
     return (
       <div className="space-y-4">
         <div className="rounded-xl border border-[#222] bg-[rgba(255,255,255,0.02)] p-8 text-center text-sm text-[#888]">
@@ -589,7 +600,28 @@ function FindingsList({
   }
   return (
     <div className="space-y-2">
-      {sorted.map((v) => (
+      {pages > 1 && (
+        <nav aria-label="Findings pages" className="flex items-center justify-between gap-3 py-2 text-sm text-[#bbb] flex-wrap">
+          <span aria-live="polite">{(page - 1) * pageSize + 1}–{Math.min(page * pageSize, total)} of {total.toLocaleString()} findings</span>
+          <div className="flex items-center gap-2">
+            <button className="rounded-md border border-[#444] px-3 py-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-default" disabled={page === 1} onClick={() => onPage(page - 1)}>Previous</button>
+            <label className="flex items-center gap-1.5">
+              Page
+              <input key={page} type="number" min={1} max={pages} defaultValue={page}
+                className="w-20 rounded-md border border-[#444] bg-[#111] px-2 py-1.5 text-white"
+                onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }}
+                onBlur={(e) => {
+                  const value = e.currentTarget.valueAsNumber;
+                  if (Number.isInteger(value) && value >= 1 && value <= pages) onPage(value);
+                  else e.currentTarget.value = String(page);
+                }} />
+              of {pages}
+            </label>
+            <button className="rounded-md border border-[#444] px-3 py-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-default" disabled={page === pages} onClick={() => onPage(page + 1)}>Next</button>
+          </div>
+        </nav>
+      )}
+      {items.map((v) => (
         <button
           key={v.id}
           onClick={() => onSelect(v.id)}
@@ -597,7 +629,7 @@ function FindingsList({
         >
           <span className={`w-2.5 h-2.5 rounded-full flex-shrink-0 ${getSeverityDot(v.severity)}`} aria-hidden="true" />
           <span className="flex-1 min-w-0">
-            <span className="block text-sm font-medium text-white truncate">{v.title}</span>
+            <span className="block text-sm font-medium text-white truncate">{v.title || "Untitled finding"}</span>
             {v.target && (
               <span className="block text-xs text-[#666] font-mono truncate">{v.target}</span>
             )}
@@ -778,8 +810,8 @@ function TabButton({
   );
 }
 
-function AgentsTab({ run, canSteer }: { run: LoadedRun; canSteer: boolean }) {
-  const { agents, events } = run.transcript;
+function AgentsTab({ run, transcript, canSteer }: { run: LoadedRun; transcript: Transcript; canSteer: boolean }) {
+  const { agents, events } = transcript;
   const graphAgents = useMemo(() => buildGraphAgents(agents, events), [agents, events]);
   // Clicking a graph node opens the agent's transcript in a modal; no node selected means no modal.
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -844,7 +876,7 @@ function AgentsTab({ run, canSteer }: { run: LoadedRun; canSteer: boolean }) {
         open={selectedAgent !== null}
         agent={selectedAgent}
         events={events}
-        approvalHistory={run.transcript.approval_history}
+        approvalHistory={transcript.approval_history}
         steerable={steerable}
         onClose={() => setSelectedId(null)}
       />

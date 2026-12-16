@@ -7,9 +7,8 @@ Design notes:
 - The browser polls the JSON endpoints (~1s) rather than using SSE: a finished
   run stops polling, and short-lived polls survive sleep/network blips without
   server-side connection state, which suits a stdlib ThreadingHTTPServer.
-- All reads happen per-request straight from disk, so the same server serves a
-  live in-progress run and a finished one identically; the SPA distinguishes
-  them via the ``finished`` flag on /api/run.
+- The viewer indexes finding offsets and revalidates local files on each poll.
+  The full-array endpoint remains available to older clients.
 """
 
 from __future__ import annotations
@@ -26,8 +25,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 
-from strix.core.paths import run_record_path
+from strix.core.paths import run_record_path, runtime_state_dir
 from strix.interface.viewer import auth
+from strix.interface.viewer.findings import Findings, signature, validator
 from strix.interface.viewer.transcript import (
     build_run_state,
     primary_target,
@@ -63,9 +63,15 @@ def _iter_run_dirs(base_dir: Path) -> list[Path]:
     return run_dirs
 
 
-def run_list_entry(run_dir: Path) -> dict[str, Any]:
+def run_list_entry(run_dir: Path, findings: Findings | None = None) -> dict[str, Any]:
     """Compact summary of a single run for the history list."""
     record = read_run_summary(run_dir)
+    try:
+        counts = (
+            findings.counts(run_dir) if findings else severity_counts(read_vulnerabilities(run_dir))
+        )
+    except (OSError, ValueError):
+        counts = severity_counts([])
     return {
         "name": record.get("run_name") or run_dir.name,
         "target": primary_target(record),
@@ -74,11 +80,13 @@ def run_list_entry(run_dir: Path) -> dict[str, Any]:
         "start_time": record.get("start_time"),
         "end_time": record.get("end_time"),
         "finished": bool(record.get("finished")),
-        "severity_counts": severity_counts(read_vulnerabilities(run_dir)),
+        "severity_counts": counts,
     }
 
 
-def build_runs_payload(base_dir: Path, *, verified: bool) -> dict[str, Any]:
+def build_runs_payload(
+    base_dir: Path, *, verified: bool, findings: Findings | None = None
+) -> dict[str, Any]:
     """The /api/runs payload. Gates the run list behind email verification.
 
     The count is always advertised so the UI can tease the history, but the
@@ -88,7 +96,11 @@ def build_runs_payload(base_dir: Path, *, verified: bool) -> dict[str, Any]:
     count = len(run_dirs)
     if not verified:
         return {"locked": True, "count": count, "runs": []}
-    return {"locked": False, "count": count, "runs": [run_list_entry(d) for d in run_dirs]}
+    return {
+        "locked": False,
+        "count": count,
+        "runs": [run_list_entry(d, findings) for d in run_dirs],
+    }
 
 
 def resolve_run_dir(base_dir: Path, run_param: str | None, default_run_dir: Path) -> Path | None:
@@ -114,6 +126,31 @@ def resolve_run_dir(base_dir: Path, run_param: str | None, default_run_dir: Path
 SESSION_COOKIE_PREFIX = "strix_viewer_session"
 
 
+def _agent_count(run_dir: Path) -> int:
+    try:
+        agents = json.loads(
+            (runtime_state_dir(run_dir) / "agents.json").read_text(encoding="utf-8")
+        )
+    except (ValueError, OSError):
+        return 0
+    statuses = agents.get("statuses") if isinstance(agents, dict) else None
+    return len(statuses) if isinstance(statuses, dict) else 0
+
+
+def _snapshot_files(path: str, run_dir: Path, viewer: bool) -> list[Path]:
+    if path == "/api/report":
+        return [run_dir / "penetration_test_report.md"]
+    files = [run_record_path(run_dir)]
+    state_dir = runtime_state_dir(run_dir)
+    if viewer or path == "/api/transcript":
+        files.append(state_dir / "agents.json")
+    if path == "/api/transcript":
+        from strix.interface.tui.approval_history import _history_path
+
+        files.extend([state_dir / "agents.db", state_dir / "agents.db-wal", _history_path(run_dir)])
+    return files
+
+
 class _ViewerState:
     def __init__(
         self,
@@ -125,6 +162,7 @@ class _ViewerState:
     ) -> None:
         self.run_dir = run_dir
         self.assets_dir = assets_dir
+        self.findings = Findings()
         # The strix_runs directory that holds the launched run; used to
         # enumerate and resolve other runs for the history list.
         self.base_dir = run_dir.parent
@@ -169,7 +207,7 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
                     self._handle_api(path, parse_qs(parts.query))
                 else:
                     self._handle_static(path, parse_qs(parts.query))
-            except BrokenPipeError:
+            except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
                 # The browser closed the connection mid-response (e.g. it
                 # navigated away between polls). Not an error.
                 logger.debug("viewer client disconnected during %s", path)
@@ -254,7 +292,9 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
             # teaser).
             if path == "/api/runs":
                 unlocked = self._has_session() and auth.is_verified()
-                payload = build_runs_payload(state.base_dir, verified=unlocked)
+                payload = build_runs_payload(
+                    state.base_dir, verified=unlocked, findings=state.findings
+                )
                 self._send_json(HTTPStatus.OK, payload)
                 return
             if path == "/api/capabilities":
@@ -287,14 +327,12 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
                 self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "unverified"})
                 return
 
-            if path == "/api/run":
-                self._send_json(HTTPStatus.OK, read_run_summary(run_dir))
+            if path == "/api/findings":
+                self._findings_page(run_dir, query)
+            elif path in {"/api/run", "/api/report", "/api/transcript"}:
+                self._snapshot(path, run_dir, query.get("viewer") == ["1"])
             elif path == "/api/vulnerabilities":
                 self._send_json(HTTPStatus.OK, read_vulnerabilities(run_dir))
-            elif path == "/api/report":
-                self._send_json(HTTPStatus.OK, {"markdown": read_report_markdown(run_dir)})
-            elif path == "/api/transcript":
-                self._send_json(HTTPStatus.OK, build_run_state(run_dir))
             elif path == "/api/approvals":
                 live = (
                     run_dir.resolve() == state.run_dir.resolve()
@@ -310,6 +348,49 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
                 )
             else:
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "unknown endpoint"})
+
+        def _findings_page(self, run_dir: Path, query: dict[str, list[str]]) -> None:
+            number = query.get("page", ["1"])[0]
+            if not number.isascii() or not number.isdecimal() or len(number) > 9:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid page"})
+                return
+            selected = query.get("selected", [None])[0]
+            try:
+                tag, payload = state.findings.page(
+                    run_dir, int(number), selected, self.headers.get("If-None-Match")
+                )
+            except (OSError, ValueError):
+                self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "findings unavailable"})
+                return
+            if payload is None:
+                self._unchanged(tag)
+            else:
+                self._send_json(HTTPStatus.OK, payload, tag)
+
+        def _snapshot(self, path: str, run_dir: Path, viewer: bool) -> None:
+            # Authorization and history gates above apply even to conditional GETs.
+            files = _snapshot_files(path, run_dir, viewer)
+            tag = validator(path, files, [signature(f) for f in files])
+            if self.headers.get("If-None-Match") == tag:
+                self._unchanged(tag)
+                return
+            if path == "/api/run":
+                payload = read_run_summary(run_dir)
+                if viewer:
+                    payload["viewer_agent_count"] = _agent_count(run_dir)
+            elif path == "/api/report":
+                payload = {"markdown": read_report_markdown(run_dir)}
+            else:
+                payload = build_run_state(run_dir)
+            # Do not attach a validator to a snapshot that raced a file replacement.
+            stable = tag == validator(path, files, [signature(f) for f in files])
+            self._send_json(HTTPStatus.OK, payload, tag if stable else None)
+
+        def _unchanged(self, tag: str) -> None:
+            self.send_response(HTTPStatus.NOT_MODIFIED)
+            self.send_header("ETag", tag)
+            self.send_header("Cache-Control", "private, no-store")
+            self.end_headers()
 
         def _handle_auth_status(self) -> None:
             # The cached verified email is only disclosed to a caller holding this
@@ -596,9 +677,12 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
                 return None
             return candidate if candidate.is_file() else None
 
-        def _send_json(self, status: HTTPStatus, payload: Any) -> None:
+        def _send_json(self, status: HTTPStatus, payload: Any, tag: str | None = None) -> None:
             body = json.dumps(payload).encode("utf-8")
             self.send_response(status)
+            if tag:
+                self.send_header("ETag", tag)
+                self.send_header("Cache-Control", "private, no-store")
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
