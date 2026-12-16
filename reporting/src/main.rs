@@ -16,6 +16,7 @@ mod relay;
 mod render;
 mod rows;
 mod sarif;
+mod terminal;
 mod tracker;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -198,12 +199,14 @@ fn run() -> Result<()> {
             }
             return bundle::write(Path::new(&args[2]), Path::new(&args[4]));
         }
-        Some("format-coverage" | "format-sections")
+        Some("format-coverage" | "format-sections" | "format-terminal")
             if args.len() == 1 && !io::stdin().is_terminal() =>
         {
             let input = serde_json::from_reader(io::stdin().lock())?;
             let mut out = BufWriter::new(io::stdout().lock());
-            if args[0] == "format-coverage" {
+            if args[0] == "format-terminal" {
+                serde_json::to_writer(&mut out, &terminal::render(&input)?)?;
+            } else if args[0] == "format-coverage" {
                 serde_json::to_writer_pretty(&mut out, &coverage::document(&input)?)?;
             } else {
                 out.write_all(render::sections(&input).as_bytes())?;
