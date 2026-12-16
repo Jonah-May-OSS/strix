@@ -301,10 +301,40 @@ pub fn render(input: &Value) -> Result<Spans> {
     Ok(output)
 }
 
+/// Read one self-contained snapshot at a time. Flush before waiting for the next.
+pub fn stats_stream(reader: impl std::io::BufRead, mut writer: impl std::io::Write) -> Result<()> {
+    for line in reader.lines() {
+        let snapshot: Value = serde_json::from_str(&line?)?;
+        if !matches!(snapshot["kind"].as_str(), Some("live" | "final")) {
+            return Err("expected terminal statistics".into());
+        }
+        serde_json::to_writer(&mut writer, &render(&snapshot)?)?;
+        writer.write_all(b"\n")?;
+        writer.flush()?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn stream_is_framed_and_rejects_findings() -> Result<()> {
+        let mut output = Vec::new();
+        let mut requests = String::new();
+        let mut expected = Vec::new();
+        for kind in ["live", "final"] {
+            let input = json!({"kind":kind, "model":"sample\nmodel", "severities":["low"]});
+            writeln!(requests, "{input}")?;
+            expected.push(serde_json::to_string(&render(&input)?)?);
+        }
+        requests.push_str(r#"{"kind":"finding","report":{}}"#);
+        assert!(stats_stream(requests.as_bytes(), &mut output).is_err());
+        assert_eq!(String::from_utf8(output)?, expected.join("\n") + "\n");
+        Ok(())
+    }
+
     #[test]
     fn matches_python_text_and_style_ranges() -> Result<()> {
         let cases: Vec<Value> = serde_json::from_str(include_str!("terminal_cases.json"))?;

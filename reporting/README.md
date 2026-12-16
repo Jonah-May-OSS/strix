@@ -105,7 +105,11 @@ The native binary is in `reporting/target/release`. The distributed Linux x86-64
 
 ## Application report output
 
-The app sends records to the packaged Rust reporter through private pipes. For terminal reports Rust returns literal text and style names for Rich. The CLI caches the last statistics display and sends only the displayed model names, counters, subscription flag and severity values. Finding details are rendered separately and never enter that cache. Rust stages Markdown, CSV and JSON together in a private directory. Once rendering succeeds the app replaces each destination file atomically. A failure during publication can leave files from different generations. Previously published Markdown stays untouched unless the caller marks it for regeneration.
+The app sends records to the packaged Rust reporter through private pipes. For terminal reports Rust returns literal text and style names for Rich. The CLI caches the last statistics display and sends only the displayed model names, counters, subscription flag and severity values. Finding details are rendered separately and never enter that cache.
+
+The first statistics request starts a private `terminal-stats` worker. Each changed snapshot is one JSON line, with one flushed line of styled text in response. The worker exits at EOF or application shutdown. A later request starts a replacement if the worker has already exited. Use a matching app and reporter build when setting `STRIX_REPORT_BIN`.
+
+Rust stages Markdown, CSV and JSON together in a private directory. Once rendering succeeds the app replaces each destination file atomically. A failure during publication can leave files from different generations. Previously published Markdown stays untouched unless the caller marks it for regeneration.
 
 Rust formats executive sections and the supplied coverage snapshot. The full SARIF serializer preserves rule indexes, fingerprints, coverage notices, repository provenance and suggested fixes from the supplied records. Its compatibility fixture in `src/sarif/parity.json` was generated with the Python writer at `b1f6875a`. This differs from the streaming findings-only export above. Explicit fence languages are retained. Untagged code uses plain text without language detection.
 

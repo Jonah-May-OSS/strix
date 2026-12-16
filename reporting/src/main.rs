@@ -199,6 +199,9 @@ fn run() -> Result<()> {
             }
             return bundle::write(Path::new(&args[2]), Path::new(&args[4]));
         }
+        Some("terminal-stats") if args.len() == 1 && !io::stdin().is_terminal() => {
+            return terminal::stats_stream(io::stdin().lock(), BufWriter::new(io::stdout().lock()));
+        }
         Some("format-coverage" | "format-sections" | "format-terminal")
             if args.len() == 1 && !io::stdin().is_terminal() =>
         {

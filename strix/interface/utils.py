@@ -20,7 +20,7 @@ from rich.panel import Panel
 from rich.text import Text
 
 from strix.config import load_settings
-from strix.interface.viewer.native import run_native
+from strix.interface.viewer.native import run_native, terminal_stats
 from strix.report.writer import reporter_path
 from strix.telemetry import report_error
 from strix.utils.api_spec import detect_spec_format
@@ -78,7 +78,7 @@ def has_model_response(report_state: Any) -> bool:
 @lru_cache(maxsize=1)
 def _stats_response(binary: str, payload: bytes) -> bytes:
     # Cache only the last display snapshot, never finding bodies or mutable Rich objects.
-    return run_native([binary, "format-terminal"], payload)
+    return terminal_stats(binary, payload)
 
 
 def _stats_text(report_state: Any, *, live: bool) -> Text:

@@ -7,7 +7,8 @@ from unittest.mock import Mock
 import pytest
 
 from strix.interface import utils
-from strix.interface.viewer.native import run_native
+from strix.interface.viewer import native as reporter
+from strix.report.writer import reporter_path
 
 
 def test_finding_text_is_literal() -> None:
@@ -33,8 +34,8 @@ def test_status_snapshots_do_not_share_mutable_text(monkeypatch: pytest.MonkeyPa
     )
     settings = SimpleNamespace(llm=SimpleNamespace(model="sample", effort_models=[]))
     monkeypatch.setattr(utils, "load_settings", lambda: settings)
-    native = Mock(wraps=run_native)
-    monkeypatch.setattr(utils, "run_native", native)
+    native = Mock(wraps=reporter.terminal_stats)
+    monkeypatch.setattr(utils, "terminal_stats", native)
     first = utils.build_live_stats_text(state)
     first.append("modified")
     details["metadata"] = "changed metadata"
@@ -50,3 +51,24 @@ def test_status_snapshots_do_not_share_mutable_text(monkeypatch: pytest.MonkeyPa
     assert "Input Tokens 2.0K" in utils.build_live_stats_text(state).plain
     assert "Total: 1" in utils.build_final_stats_text(state).plain
     assert native.call_count == 3
+
+
+def test_statistics_worker_reuses_restarts_and_closes() -> None:
+    binary = reporter_path()
+    pipe = reporter._stats_pipe
+    request = b'{"kind":"final","severities":[]}'
+    try:
+        first = reporter.terminal_stats(binary, request)
+        child = pipe.process
+        assert child is not None
+        assert reporter.terminal_stats(binary, request) == first
+        assert pipe.process is child
+        child.kill()
+        child.wait(timeout=5)
+        assert reporter.terminal_stats(binary, request) == first
+        replacement = pipe.process
+        assert replacement is not None and replacement is not child
+    finally:
+        pipe.close()
+    assert replacement.poll() is not None
+    assert pipe.process is None

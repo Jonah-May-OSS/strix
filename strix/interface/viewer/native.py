@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import atexit
 import json
 import os
 import subprocess
@@ -85,11 +86,12 @@ def deliver_report(run_dir: Path, token: str) -> tuple[str, str]:
     return password, filename
 
 
-class ReportPages:
-    """Serialize read-only queries over one private pipe and reuse the Rust index."""
+class _ReportPipe:
+    """Serialize requests to a single read-only reporter command."""
 
-    def __init__(self, binary: Path) -> None:
-        self.binary = binary
+    def __init__(self, command: str) -> None:
+        self.command = command
+        self.binary: Path | None = None
         self.process: subprocess.Popen[bytes] | None = None
         self.lock = threading.Lock()
 
@@ -103,12 +105,16 @@ class ReportPages:
         with self.lock:
             self._stop()
 
-    def read(self, root: Path, page: int, selected: str | None) -> dict[str, Any]:
-        request = json.dumps({"root": str(root.absolute()), "page": page, "selected": selected})
+    def exchange(self, binary: Path, request: bytes) -> bytes:
         with self.lock:
+            if self.process is not None and (
+                self.binary != binary or self.process.poll() is not None
+            ):
+                self._stop()
             if self.process is None:
+                self.binary = binary
                 self.process = subprocess.Popen(  # noqa: S603 - trusted native reporter
-                    [str(self.binary), "viewer-pages"],
+                    [str(binary), self.command],
                     stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL,
@@ -117,20 +123,51 @@ class ReportPages:
             child = self.process
             if child.stdin is None or child.stdout is None:
                 self._stop()
-                raise ValueError("Missing viewer pipes")
+                raise ValueError("Missing report pipes")
             timer = threading.Timer(30, child.kill)
             timer.daemon = True
             timer.start()
             try:
-                child.stdin.write(request.encode() + b"\n")
+                child.stdin.write(request + b"\n")
                 child.stdin.flush()
-                result = json.loads(child.stdout.readline())
-            except (ValueError, OSError):
+                line = child.stdout.readline()
+            except OSError:
                 self._stop()
                 raise
             finally:
                 timer.cancel()
-            if not isinstance(result, dict) or not isinstance(result.get("counts"), dict):
+            if not line.endswith(b"\n"):
                 self._stop()
-                raise ValueError("Invalid findings response")  # noqa: TRY004 - invalid wire format
-            return result
+                raise ValueError("Incomplete reporter response")
+            return line
+
+
+class ReportPages:
+    """Serialize read-only queries over one private pipe and reuse the Rust index."""
+
+    def __init__(self, binary: Path) -> None:
+        self.binary = binary
+        self.pipe = _ReportPipe("viewer-pages")
+
+    def close(self) -> None:
+        self.pipe.close()
+
+    def read(self, root: Path, page: int, selected: str | None) -> dict[str, Any]:
+        request = json.dumps({"root": str(root.absolute()), "page": page, "selected": selected})
+        try:
+            result = json.loads(self.pipe.exchange(self.binary, request.encode()))
+        except ValueError:
+            self.close()
+            raise
+        if not isinstance(result, dict) or not isinstance(result.get("counts"), dict):
+            self.close()
+            raise ValueError("Invalid findings response")  # noqa: TRY004 - invalid wire format
+        return result
+
+
+_stats_pipe = _ReportPipe("terminal-stats")
+atexit.register(_stats_pipe.close)
+
+
+def terminal_stats(binary: str, payload: bytes) -> bytes:
+    return _stats_pipe.exchange(Path(binary), payload)
