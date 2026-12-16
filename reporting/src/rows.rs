@@ -96,7 +96,7 @@ impl<'de, W: Write> Visitor<'de> for Rows<'_, W> {
     }
 }
 
-fn bucket(value: Option<&str>) -> usize {
+pub(crate) fn bucket(value: Option<&str>) -> usize {
     match value.unwrap_or("").trim().to_ascii_lowercase().as_str() {
         "critical" => 0,
         "high" => 1,

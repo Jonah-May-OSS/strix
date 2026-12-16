@@ -8,21 +8,30 @@ use std::{
 use serde::Deserializer;
 
 mod export;
+mod history;
+mod pdf;
 mod render;
 mod rows;
+mod tracker;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 const HELP: &str = "strix-report - offline reports from a local Strix findings array
 
 Usage:
+  strix-report view [RUN_DIRECTORY_OR_NAME]
+  strix-report list [RUNS_DIRECTORY]
+  strix-report search QUERY [RUNS_DIRECTORY]
+  strix-report export FORMAT INPUT [-o OUTPUT]
+  strix-report pdf INPUT -o FILE
   strix-report summary|json|markdown|csv|sarif|html INPUT [-o OUTPUT]
-  strix-report github INPUT FINDING_ID [-o OUTPUT]
-  strix-report jira INPUT FINDING_ID --project KEY [--issue-type Task] [-o OUTPUT]
+  strix-report github INPUT FINDING_ID [--repo OWNER/REPO] [-o OUTPUT]
+  strix-report jira INPUT FINDING_ID --project KEY [--site NAME.atlassian.net] [--issue-type Task] [-o OUTPUT]
 
 INPUT is a run directory, vulnerabilities.json file or - for stdin.
 Output defaults to stdout. Existing files are never overwritten.
-Ticket commands only produce JSON request bodies. Nothing is sent.
+Ticket commands preview by default. Sending requires a target and --submit SHA256.
+Encrypted PDF requires STRIX_PDF_PASSWORD. Use 12 or more characters.
 Reports can include sensitive evidence. Use HTML for safe offline viewing.
 ";
 
@@ -33,6 +42,8 @@ struct Options {
     id: String,
     project: String,
     issue_type: String,
+    target: Option<String>,
+    submit: Option<String>,
 }
 
 impl Options {
@@ -41,6 +52,8 @@ impl Options {
         let mode = args.next().ok_or(HELP)?;
         let mut positional = Vec::new();
         let mut output = None;
+        let mut target = None;
+        let mut submit = None;
         let mut project = None;
         let mut issue_type = None;
         while let Some(arg) = args.next() {
@@ -54,6 +67,18 @@ impl Options {
                 "--issue-type" if mode == "jira" && issue_type.is_none() => {
                     issue_type = Some(args.next().ok_or("missing Jira issue type")?)
                 }
+                "--repo" | "--site"
+                    if target.is_none()
+                        && matches!(
+                            (mode.as_str(), arg.as_str()),
+                            ("github", "--repo") | ("jira", "--site")
+                        ) =>
+                {
+                    target = Some(args.next().ok_or("missing tracker destination")?);
+                }
+                "--submit" if submit.is_none() && matches!(mode.as_str(), "github" | "jira") => {
+                    submit = Some(args.next().ok_or("missing preview digest")?);
+                }
                 "--" => {
                     positional.extend(args);
                     break;
@@ -65,9 +90,15 @@ impl Options {
             }
         }
         match (mode.as_str(), positional.len()) {
-            ("summary" | "json" | "markdown" | "csv" | "sarif" | "html", 1)
+            ("summary" | "json" | "markdown" | "csv" | "sarif" | "html" | "pdf", 1)
             | ("github" | "jira", 2) => {}
             _ => return Err(HELP.into()),
+        }
+        if mode == "pdf" && output.is_none() {
+            return Err("encrypted PDF requires -o FILE".into());
+        }
+        if submit.is_some() && (target.is_none() || output.is_some()) {
+            return Err("submission requires a destination and no -o".into());
         }
         let id = positional.get(1).cloned().unwrap_or_default();
         if positional.len() == 2 && id.trim().is_empty() {
@@ -91,6 +122,8 @@ impl Options {
             id,
             project,
             issue_type,
+            target,
+            submit,
         })
     }
 }
@@ -118,7 +151,25 @@ fn save(path: &Path, write: impl FnOnce(&mut File) -> Result<()>) -> Result<()> 
 }
 
 fn run() -> Result<()> {
-    let args: Vec<_> = env::args().skip(1).collect();
+    let mut args: Vec<_> = env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("view") if args.len() <= 2 => {
+            return strix_viewer::serve(&history::select(args.get(1))?)
+        }
+        Some("list") if args.len() <= 2 => return history::list(args.get(1), ""),
+        Some("search") if (2..=3).contains(&args.len()) && !args[1].trim().is_empty() => {
+            return history::list(args.get(2), args[1].trim())
+        }
+        Some("export")
+            if matches!(
+                args.get(1).map(String::as_str),
+                Some("summary" | "csv" | "pdf" | "html" | "json" | "markdown" | "sarif")
+            ) =>
+        {
+            args.remove(0);
+        }
+        _ => {}
+    }
     match args.first().map(String::as_str) {
         Some("-h" | "--help" | "help") => {
             print!("{HELP}");
@@ -148,11 +199,26 @@ fn run() -> Result<()> {
     let render = |sink: &mut dyn Write| -> Result<()> {
         let mut out = BufWriter::with_capacity(65536, sink);
         let mut de = serde_json::Deserializer::from_reader(input);
-        de.deserialize_seq(rows::Rows {
-            options: &options,
-            out: &mut out,
-        })?;
-        de.end()?;
+        if options.mode == "pdf" {
+            let mut report = pdf::Report::new(&options.input)?;
+            de.deserialize_seq(&mut report)?;
+            de.end()?;
+            report.finish(&mut out)?;
+        } else if matches!(options.mode.as_str(), "github" | "jira") {
+            let mut payload = Vec::new();
+            de.deserialize_seq(rows::Rows {
+                options: &options,
+                out: &mut payload,
+            })?;
+            de.end()?;
+            tracker::process(&options, &payload, &mut out)?;
+        } else {
+            de.deserialize_seq(rows::Rows {
+                options: &options,
+                out: &mut out,
+            })?;
+            de.end()?;
+        }
         out.flush()?;
         Ok(())
     };
@@ -172,3 +238,6 @@ fn main() -> std::process::ExitCode {
         }
     }
 }
+
+#[cfg(test)]
+mod tls_tests;

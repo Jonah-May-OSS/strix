@@ -218,10 +218,11 @@ dependencies, use `uv sync --frozen --no-dev --extra pdf`. The default wheel
 installation omits ReportLab, pypdf and their PDF-only dependencies. Browsing
 reports and previewing tickets work without them.
 
-## Standalone offline reporting
+## Standalone Rust reporting
 
 [Strix Report](reporting/README.md) reads existing findings without the Python runtime.
-Export printable HTML, Markdown, CSV, JSON or SARIF, or prepare a GitHub or Jira request body offline.
+Browse saved runs, search findings, and export encrypted PDF, HTML, Markdown, CSV, JSON or SARIF offline.
+GitHub and Jira submissions require a reviewed preview digest. The Rust client prefers hybrid post-quantum TLS and supports strict mode with `STRIX_REQUIRE_PQC=1`.
 The independent Rust tool is built separately from the Python package.
 
 ## Submit a local finding to GitHub or Jira
