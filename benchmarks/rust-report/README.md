@@ -1,6 +1,6 @@
 # Offline reporting benchmark
 
-This standalone Rust experiment reads a local JSON array and writes to stdout. It performs no network requests. It has no submission mode. The main application does not depend on it.
+The [standalone Rust reporter](../../reporting/README.md) reads a local JSON array and writes to stdout. It performs no network requests. It has no submission mode. The main application does not depend on it.
 
 ## Reproduce on Linux x86-64
 
@@ -12,14 +12,15 @@ export PYTHONPATH="$PWD"
 export STRIX_TELEMETRY=0
 export LITELLM_LOCAL_MODEL_COST_MAP=True
 export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
-cargo build --locked --release --target x86_64-unknown-linux-musl --manifest-path "$b/Cargo.toml"
-cp "$b/target/x86_64-unknown-linux-musl/release/report-bench" "$b/target/report-bench"
+cargo build --locked --release --target x86_64-unknown-linux-musl --manifest-path reporting/Cargo.toml
+mkdir -p "$b/target"
+cp reporting/target/x86_64-unknown-linux-musl/release/strix-report "$b/target/report-bench"
 cc -O2 -Wall -Wextra "$b/measure.c" -o "$b/target/measure"
 python "$b/fixtures.py"
 python "$b/compare.py" > "$b/target/results.csv"
 ```
 
-The executable accepts `summary FILE`, `json FILE`, `markdown FILE`, `github FILE ID` and `jira FILE ID`. For example, run `benchmarks/rust-report/target/report-bench summary benchmarks/rust-report/target/report-1000.json`. Ticket output is only the request body. Jira uses a fixed DEMO project and Task type. Always check the exit code before using output. A malformed input can leave partial streamed output.
+The executable accepts `summary FILE`, `json FILE`, `markdown FILE`, `github FILE ID` and `jira FILE ID --project DEMO`. For example, run `benchmarks/rust-report/target/report-bench summary benchmarks/rust-report/target/report-1000.json`. Ticket output is only the request body. The benchmark selects the DEMO project and Task type. Always check the exit code before using output. A malformed input can leave partial streamed output.
 
 ## What the comparison covers
 
@@ -31,7 +32,7 @@ Five fresh processes per cell alternate execution order after the correctness pa
 
 Rust streams records and holds at most a record plus bounded I/O buffers and the selected ticket. Python loads the complete array. This comparison measures two implementations and their import costs. It does not isolate the effect of the language. Large individual fields still increase memory use.
 
-Markdown covers ordinary text findings and dependency metadata. The prototype rejects rich code locations, proof-of-concept content and revision history. It is not a complete Markdown or PDF replacement. Arbitrary Unicode normalization, unusual numeric representations and malformed field types outside these fixtures can differ. The payloads are unsuitable as substitutes for reviewed production submissions.
+Markdown covers ordinary text findings and dependency metadata. The original benchmark omitted rich evidence and revision history. These now have separate Rust integration tests. Arbitrary Unicode normalization, unusual numeric representations and malformed field types outside these fixtures can differ. The payloads are unsuitable as substitutes for reviewed production submissions.
 
 ## Image comparison
 
@@ -46,7 +47,7 @@ The build context includes only the staged source files and static binary. The P
 
 ## Measured results
 
-Local Linux amd64 trial using Rust 1.100.0, static musl release, Python 3.12.16 with compiled project bytecode, and the Python reporting code at `6d01a305`. All 15 paired outputs matched. See [results.csv](results.csv) for the complete timing, CPU, memory and throughput measurements.
+Historical trial at `026d76f3` on Linux amd64 using Rust 1.100.0, static musl release, Python 3.12.16 with compiled project bytecode, and the Python reporting code at `6d01a305`. All 15 paired outputs matched. See [results.csv](results.csv) for the complete timing, CPU, memory and throughput measurements.
 
 | 50,000 records | Python ms | Rust ms | Speedup | Python peak MiB | Rust peak MiB | Rust rows/s |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |

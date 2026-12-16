@@ -25,8 +25,12 @@ def output_hash(command: list[str]) -> str:
         return hashlib.file_digest(out, "sha256").hexdigest()
 
 
+def rust_command(args: list[str]) -> list[str]:
+    return [str(BIN), *args, *(["--project", "DEMO"] if args[0] == "jira" else [])]
+
+
 def reject(*args: str) -> None:
-    result = subprocess.run([str(BIN), *args], capture_output=True, check=False)  # noqa: S603
+    result = subprocess.run(rust_command(list(args)), capture_output=True, check=False)  # noqa: S603
     if result.returncode != 1:
         raise RuntimeError(f"expected rejection for {args}")
 
@@ -40,13 +44,13 @@ def edge_checks() -> None:
         p.write_text('[{"id":"x"},{"id":"x"}]')
         reject("github", str(p), "x")
         reject("jira", str(p), "missing")
-        p.write_text('[{"id":"x","update_history":[{}]}]')
+        p.write_text('[{"id":"x","update_history":123}]')
         reject("markdown", str(p))
         for data in ([], [{"id": "x", "severity": " HIGH "}, {}, {"severity": "Info"}]):
             p.write_text(json.dumps(data))
             for mode in ("summary", "json", "markdown"):
                 args = [mode, str(p)]
-                assert output_hash([str(BIN), *args]) == output_hash([*PYTHON, *args])
+                assert output_hash(rust_command(args)) == output_hash([*PYTHON, *args])
         p.write_text(
             json.dumps(
                 [
@@ -63,7 +67,7 @@ def edge_checks() -> None:
         )
         for mode in ("github", "jira"):
             args = [mode, str(p), "x"]
-            assert output_hash([str(BIN), *args]) == output_hash([*PYTHON, *args])
+            assert output_hash(rust_command(args)) == output_hash([*PYTHON, *args])
 
 
 def compare(count: int, mode: str, repeats: int) -> None:
@@ -71,7 +75,7 @@ def compare(count: int, mode: str, repeats: int) -> None:
     args = [mode, str(path)]
     if mode in {"github", "jira"}:
         args.append(f"vuln-{count - 1:06d}")
-    commands = {"python": [*PYTHON, *args], "rust": [str(BIN), *args]}
+    commands = {"python": [*PYTHON, *args], "rust": rust_command(args)}
     hashes = {output_hash(cmd) for cmd in commands.values()}
     if len(hashes) != 1:
         raise RuntimeError(f"output mismatch for {count} {mode}")

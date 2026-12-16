@@ -33,7 +33,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "report-bench"
+name = "strix-report"
 version = "0.1.0"
 dependencies = [
  "serde",

@@ -46,6 +46,20 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - run: uv run --frozen pytest -q
 
+  standalone-report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: reporting
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+
   tui:
     runs-on: ubuntu-latest
     timeout-minutes: 15
