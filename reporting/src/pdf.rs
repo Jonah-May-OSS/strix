@@ -77,7 +77,8 @@ pub struct Report {
     pages: Vec<String>,
     y: f32,
     counts: [usize; 4],
-    uses_bold: bool,
+    fonts: std::collections::BTreeSet<&'static str>,
+    continuation: Option<String>,
     title: String,
 }
 
@@ -125,80 +126,8 @@ fn badge(value: &Value) -> &'static str {
     }
 }
 
-// Strip paired inline delimiters for plain PDF text. Never interpret HTML or
-// fetch links. Limit nesting and leave unmatched markers visible.
-#[derive(Default)]
-struct Inline {
-    text: String,
-    // Indexed by UTF-8 byte offset. Plain text needs no style buffer.
-    bold: Vec<bool>,
-}
-
-fn inline_text(line: &str) -> Inline {
-    let mut result = Inline::default();
-    parse_inline(line, 4, &mut result.text, &mut result.bold);
-    result
-}
-
-fn parse_inline(line: &str, depth: u8, out: &mut String, bold: &mut Vec<bool>) {
-    if depth == 0 {
-        out.push_str(line);
-        return;
-    }
-    let mut rest = line;
-    while let Some(i) = rest.find(['*', '_', '`', '\\']) {
-        let (prefix, tail) = rest.split_at(i);
-        out.push_str(prefix);
-        let marker = tail.as_bytes()[0];
-        if marker == b'\\' {
-            if let Some(c @ (b'*' | b'_' | b'`' | b'\\')) = tail.as_bytes().get(1) {
-                out.push(*c as char);
-                rest = &tail[2..];
-            } else {
-                out.push('\\');
-                rest = &tail[1..];
-            }
-            continue;
-        }
-        let n = tail.bytes().take_while(|b| *b == marker).count();
-        let (delimiter, after) = tail.split_at(n);
-        rest = after;
-        if n <= 3
-            && (marker == b'`'
-                || (!prefix.ends_with(char::is_alphanumeric)
-                    && !after.starts_with(char::is_whitespace)))
-        {
-            // Bound searches on long lines containing many unmatched markers.
-            let window = &after[..after.floor_char_boundary(2048.min(after.len()))];
-            if let Some((end, _)) = window.match_indices(delimiter).find(|(pos, _)| {
-                let before = &after[..*pos];
-                let next = &after[*pos + n..];
-                !before.is_empty()
-                    && !before.ends_with(marker as char)
-                    && !next.starts_with(marker as char)
-                    && (marker == b'`'
-                        || (!before.ends_with(char::is_whitespace)
-                            && !next.starts_with(char::is_alphanumeric)))
-            }) {
-                let body = &after[..end];
-                if marker == b'`' {
-                    out.push_str(body)
-                } else {
-                    let start = out.len();
-                    parse_inline(body, depth - 1, out, bold);
-                    if n >= 2 {
-                        bold.resize(out.len(), false);
-                        bold[start..].fill(true);
-                    }
-                }
-                rest = &after[end + n..];
-                continue;
-            }
-        }
-        out.push_str(delimiter);
-    }
-    out.push_str(rest);
-}
+mod layout;
+use layout::Style;
 
 fn unfence(code: &str) -> &str {
     let Some((first, rest)) = code.trim().split_once('\n') else {
@@ -257,7 +186,8 @@ impl Report {
             pages: vec![],
             y: 0.,
             counts: [0; 4],
-            uses_bold: false,
+            fonts: Default::default(),
+            continuation: None,
             title,
         };
         report.page();
@@ -283,7 +213,11 @@ impl Report {
             }
         }
         if !overview.trim().is_empty() {
-            report.section("Executive report", &overview);
+            if overview.trim_start().starts_with("# ") {
+                report.markdown(&overview);
+            } else {
+                report.section("Executive report", &overview);
+            }
         } else {
             for (label, key) in [
                 ("Executive summary", "executive_summary"),
@@ -316,6 +250,10 @@ impl Report {
         self.label(52., 799., 15., PAPER, "STRIX    /    Security report");
         self.label(443., 800., 10., PAPER, "CONFIDENTIAL");
         self.y = 729.;
+        if let Some(title) = self.continuation.clone() {
+            self.label(52., self.y, 9., TEAL, &title);
+            self.y -= 23.;
+        }
     }
 
     fn glyph(&self, c: char) -> Option<(u16, i64)> {
@@ -336,7 +274,7 @@ impl Report {
     }
 
     fn label(&mut self, x: f32, y: f32, size: f32, color: &str, text: &str) {
-        self.styled_label(x, y, size, color, text.chars().map(|c| (c, false)));
+        self.styled_label(x, y, size, color, text.chars().map(|c| (c, Style::Plain)));
     }
 
     fn styled_label(
@@ -345,21 +283,15 @@ impl Report {
         y: f32,
         size: f32,
         color: &str,
-        chars: impl Iterator<Item = (char, bool)>,
+        chars: impl Iterator<Item = (char, Style)>,
     ) {
         let mut page = String::new();
         write!(page, "{color} rg BT {x} {y:.2} Td ").unwrap();
         let mut previous = None;
-        for (c, bold) in chars {
+        for (c, style) in chars {
             let code = win_ansi(c);
-            let font = match (code, bold) {
-                (None, _) => "U",
-                (Some(_), true) => {
-                    self.uses_bold = true;
-                    "B"
-                }
-                _ => "F",
-            };
+            let font = if code.is_some() { style.key() } else { "U" };
+            self.fonts.insert(font);
             if previous != Some(font) {
                 if previous.is_some() {
                     page.push_str("> Tj ");
@@ -385,108 +317,30 @@ impl Report {
         self.pages.last_mut().unwrap().push_str(&page);
     }
 
-    fn paragraph(&mut self, text: &str, size: f32, color: &str) {
-        self.styled_paragraph(text, &[], size, color);
-    }
-
-    fn styled_paragraph(&mut self, text: &str, bold: &[bool], size: f32, color: &str) {
-        let mut line = Vec::new();
-        let mut width = 0.;
-        let mut offset = 0;
-        let mut visible = Vec::new();
-        for word in text.split_inclusive(char::is_whitespace) {
-            visible.clear();
-            for c in word.chars() {
-                let strong = bold.get(offset).copied().unwrap_or(false);
-                offset += c.len_utf8();
-                let c = if c.is_whitespace() { ' ' } else { c };
-                if self.glyph(c).is_some() {
-                    visible.push((c, strong));
-                } else {
-                    visible.extend(c.escape_unicode().map(|ch| (ch, strong)));
-                }
-            }
-            let advance = |report: &Self, (c, strong): (char, bool)| {
-                let units = match (strong, win_ansi(c)) {
-                    (true, Some(code)) => i64::from(BOLD_WIDTHS[code as usize]),
-                    _ => report.glyph(c).unwrap().1,
-                };
-                units as f32 * size / 1000.
-            };
-            let w = visible.iter().map(|&ch| advance(self, ch)).sum::<f32>();
-            if width > 0. && width + w > WIDTH {
-                self.flush_line(&mut line, size, color);
-                width = 0.;
-            }
-            for &ch in &visible {
-                let cw = advance(self, ch);
-                if width + cw > WIDTH {
-                    self.flush_line(&mut line, size, color);
-                    width = 0.;
-                }
-                width += cw;
-                line.push(ch);
-            }
-        }
-        self.flush_line(&mut line, size, color);
-    }
-
-    fn flush_line(&mut self, line: &mut Vec<(char, bool)>, size: f32, color: &str) {
-        while line.last().is_some_and(|(c, _)| c.is_whitespace()) {
-            line.pop();
-        }
-        if !line.is_empty() {
-            if self.y < 72. {
-                self.page();
-            }
-            self.styled_label(52., self.y, size, color, line.drain(..));
-            self.y -= size * 1.43;
-        }
-    }
-
-    fn markdown(&mut self, text: &str) {
-        let mut fence = None;
-        for line in text.lines() {
-            let ticks = line.chars().take_while(|c| *c == '`').count();
-            if ticks >= 3 && fence.is_none_or(|n| n == ticks) {
-                fence = if fence.is_none() { Some(ticks) } else { None };
-                self.y -= 5.;
-                continue;
-            }
-            if fence.is_some() {
-                self.paragraph(line, 8.5, MUTED);
-            } else if line.trim().is_empty() {
-                self.y -= 5.;
-            } else if line.starts_with('#') {
-                if self.y < 120. {
-                    self.page();
-                }
-                self.y -= 5.;
-                self.paragraph(line.trim_start_matches('#').trim(), 13., TEAL);
-            } else {
-                let content = inline_text(line);
-                self.styled_paragraph(&content.text, &content.bold, 10., INK);
-            }
-        }
-    }
-
     fn add(&mut self, row: &Value) -> Result<()> {
         let level = crate::rows::bucket(row["severity"].as_str());
         self.counts[level] += 1;
         let n = self.counts.iter().sum::<usize>();
+        self.continuation = None;
         if self.y < 335. || (n == 1 && self.pages.len() > 1) {
             self.page();
         }
         self.y -= 14.;
         let severity = badge(&row["severity"]);
         self.paragraph(&format!("FINDING {n:03}    /    {severity}"), 9., TEAL);
-        self.y -= 4.;
-        let markdown = match row["poc_script_code"].as_str() {
-            Some(code) => render::markdown_with_code(row, unfence(code))?,
-            None => render::markdown(row)?,
-        };
+        self.y -= 8.;
+        let code = render::text(&row["poc_script_code"]);
+        let markdown = render::finding_body(row, unfence(&code))?;
         let (heading, body) = markdown.split_once('\n').unwrap_or((&markdown, ""));
-        self.paragraph(heading.trim_start_matches("# "), 16., INK);
+        let title = heading.trim_start_matches("# ");
+        self.heading(title);
+        self.y -= 3.;
+        let short: String = title
+            .chars()
+            .take(40)
+            .map(|c| if win_ansi(c).is_some() { c } else { ' ' })
+            .collect();
+        self.continuation = Some(format!("FINDING {n:03}    /    {short}    (continued)"));
         let detail = body
             .lines()
             .enumerate()
@@ -498,6 +352,8 @@ impl Report {
             .collect::<Vec<_>>()
             .join("\n");
         self.markdown(&detail);
+        self.history(render::revisions(&row["update_history"])?);
+        self.continuation = None;
         self.y -= 12.;
         Ok(())
     }
@@ -586,11 +442,16 @@ impl Report {
             "Type"=>"Font", "Subtype"=>"Type1", "BaseFont"=>"Helvetica", "Encoding"=>"WinAnsiEncoding"
         });
         let fonts = &mut dictionary! {"F"=>standard};
-        if self.uses_bold {
-            let bold=doc.add_object(dictionary!{
-                "Type"=>"Font","Subtype"=>"Type1","BaseFont"=>"Helvetica-Bold","Encoding"=>"WinAnsiEncoding"
-            });
-            fonts.set("B", bold);
+        for (key, name) in [
+            ("B", "Helvetica-Bold"),
+            ("I", "Helvetica-Oblique"),
+            ("BI", "Helvetica-BoldOblique"),
+            ("C", "Courier"),
+        ] {
+            if self.fonts.contains(key) {
+                let id=doc.add_object(dictionary!{"Type"=>"Font","Subtype"=>"Type1","BaseFont"=>Object::Name(name.as_bytes().to_vec()),"Encoding"=>"WinAnsiEncoding"});
+                fonts.set(key, id);
+            }
         }
         #[cfg(feature = "unicode-font")]
         if !self.glyphs.is_empty() {
@@ -683,7 +544,7 @@ mod tests {
             ("**bold with *italic* inside**", "bold with italic inside"),
             ("*outer **bold** inner*", "outer bold inner"),
             (r"\*literal\*", "*literal*"),
-            ("******", "******"),
+            ("******", ""),
             ("`a * < &`", "a * < &"),
             ("**2026-12-16** — Updated", "2026-12-16 — Updated"),
             (
@@ -693,18 +554,22 @@ mod tests {
             ("file_name_here", "file_name_here"),
             (
                 "![alt](https://example.invalid/image.png)",
-                "![alt](https://example.invalid/image.png)",
+                "alt (https://example.invalid/image.png)",
             ),
-            ("<https://example.invalid>", "<https://example.invalid>"),
+            ("<https://example.invalid>", "https://example.invalid"),
         ] {
-            assert_eq!(inline_text(input).text, expected)
+            assert_eq!(layout::plain_text(input), expected)
         }
     }
     #[test]
     fn history_dates_switch_back_to_regular_after_bold() -> Result<()> {
         let mut report = Report::new(Path::new("unused.json"), "fixture-password".into())?;
-        report.markdown("**2026-12-16** — Reviewer updated: severity");
-        assert!(report.pages[0].contains("/B 10 Tf <323032362D31322D3136> Tj /F 10 Tf"));
+        for date in ["2026-12-16", "**2026-12-16**", " **2026-12-16** "] {
+            report.add(&json!({"title":"Ownership review","description":"entry\n".repeat(50),"update_history":[{"timestamp":date,"agent_name":"Reviewer","fields":["severity"]}]}))?;
+            let last = report.pages.last().unwrap();
+            assert!(last.contains("/B 10 Tf <323032362D31322D3136> Tj /F 10 Tf"));
+            assert!(!last.contains("2A2A"));
+        }
         let mut bytes = vec![];
         report.finish(&mut bytes)?;
         let doc = Document::load_mem_with_options(

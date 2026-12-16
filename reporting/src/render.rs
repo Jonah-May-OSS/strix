@@ -122,46 +122,66 @@ fn locations(out: &mut String, row: &Value) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn history(md: &mut String, v: &Value) -> Result<(), &'static str> {
+pub struct Revision<'a> {
+    pub timestamp: &'a str,
+    pub summary: String,
+    pub details: Vec<(&'static str, String)>,
+}
+
+pub fn revisions(v: &Value) -> Result<Vec<Revision<'_>>, &'static str> {
     if v.is_null() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let items = v.as_array().ok_or("expected update_history array")?;
-    if !items.is_empty() {
-        md.push_str("\n## Update History\n");
-    }
-    for item in items {
-        if !item.is_object() {
-            return Err("invalid history entry");
-        }
-        let author = item["agent_name"]
-            .as_str()
-            .or(item["agent_id"].as_str())
-            .unwrap_or("an agent");
-        let when = item["timestamp"].as_str().unwrap_or("unknown");
-        let fields = text(&item["fields"]).replace('\n', ", ");
-        writeln!(md, "\n**{when}** — {author} updated: {fields}").unwrap();
-        for (key, label) in [
-            ("dropped_fields", "Dropped as superseded"),
-            ("previous_severity", "Previous severity"),
-            ("previous_cvss", "Previous CVSS"),
-            ("previous_confidence", "Previous confidence"),
-            ("reason", "Reason"),
-        ] {
-            let value = text(&item[key]);
-            if !value.is_empty() {
-                writeln!(md, "  {label}: {}", value.replace('\n', ", ")).unwrap();
+    items
+        .iter()
+        .map(|item| {
+            if !item.is_object() {
+                return Err("invalid history entry");
             }
-        }
-    }
-    Ok(())
+            let author = item["agent_name"]
+                .as_str()
+                .or(item["agent_id"].as_str())
+                .unwrap_or("an agent");
+            let fields = text(&item["fields"]).replace('\n', ", ");
+            let details = [
+                ("dropped_fields", "Dropped as superseded"),
+                ("previous_severity", "Previous severity"),
+                ("previous_cvss", "Previous CVSS"),
+                ("previous_confidence", "Previous confidence"),
+                ("reason", "Reason"),
+            ]
+            .into_iter()
+            .filter_map(|(key, label)| {
+                let value = text(&item[key]);
+                (!value.is_empty()).then(|| (label, value.replace('\n', ", ")))
+            })
+            .collect();
+            Ok(Revision {
+                timestamp: item["timestamp"].as_str().unwrap_or("unknown"),
+                summary: format!("{author} updated: {fields}"),
+                details,
+            })
+        })
+        .collect()
 }
 
 pub fn markdown(row: &Value) -> Result<String, &'static str> {
-    markdown_with_code(row, &text(&row["poc_script_code"]))
+    let mut md = finding_body(row, &text(&row["poc_script_code"]))?;
+    let entries = revisions(&row["update_history"])?;
+    if !entries.is_empty() {
+        md.push_str("\n## Update History\n");
+    }
+    for entry in entries {
+        writeln!(md, "\n**{}** — {}", entry.timestamp, entry.summary).unwrap();
+        for (label, value) in entry.details {
+            writeln!(md, "  {label}: {value}").unwrap();
+        }
+    }
+    Ok(md)
 }
 
-pub fn markdown_with_code(row: &Value, code: &str) -> Result<String, &'static str> {
+pub fn finding_body(row: &Value, code: &str) -> Result<String, &'static str> {
     let dep = &row["dependency_metadata"];
     let title = row["title"].as_str().unwrap_or("Untitled Vulnerability");
     let id = row["id"].as_str().unwrap_or("unknown");
@@ -254,6 +274,5 @@ pub fn markdown_with_code(row: &Value, code: &str) -> Result<String, &'static st
             writeln!(md, "\n## {label}\n\n{s}").unwrap();
         }
     }
-    history(&mut md, &row["update_history"])?;
     Ok(md)
 }
