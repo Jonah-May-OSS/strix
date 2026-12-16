@@ -782,6 +782,7 @@ def test_missing_pdf_extra_returns_actionable_error(
     monkeypatch.setattr(
         "strix.interface.viewer.auth.read_auth", lambda: {"email": "a@b.com", "token": "t"}
     )
+    monkeypatch.setenv("STRIX_REPORT_BIN", "unavailable")
     monkeypatch.delitem(sys.modules, "strix.interface.viewer.report_pdf", raising=False)
     monkeypatch.setitem(sys.modules, "pypdf", None)
     httpd, url, token = serve(run_dir, open_browser=False)

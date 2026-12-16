@@ -6,11 +6,14 @@ import json
 import logging
 import os
 import subprocess
-import sys
-from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from strix.core.paths import run_record_path
+from strix.interface.viewer.native import executable, run_native
+
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 logger = logging.getLogger(__name__)
@@ -44,24 +47,23 @@ def native_transcript(run_dir: Path) -> bytes | None:
     Never search the working directory or PATH for a program to read a report.
     The reader emits one complete object and never receives approval history.
     """
-    configured = os.getenv("STRIX_TRANSCRIPT_BIN")
-    name = "strix-transcript.exe" if os.name == "nt" else "strix-transcript"
-    binary = Path(configured) if configured else Path(sys.executable).with_name(name)
-    if not binary.is_absolute() or not binary.is_file():
-        return None
+    report = (
+        None
+        if os.getenv("STRIX_TRANSCRIPT_BIN")
+        else executable("strix-report", "STRIX_REPORT_BIN")
+    )
+    if report is not None:
+        command = [str(report), "transcript"]
+    else:
+        binary = executable("strix-transcript", "STRIX_TRANSCRIPT_BIN")
+        if binary is None:
+            return None
+        command = [str(binary)]
     try:
-        result = subprocess.run(  # noqa: S603 - trusted absolute executable, no shell
-            [str(binary), str(run_dir.absolute())],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            timeout=30,
-            check=True,
-        )
+        body = run_native([*command, str(run_dir.absolute())])
     except (OSError, subprocess.SubprocessError):
         logger.warning("Native transcript reader failed, using Python replay")
         return None
-    body = result.stdout
     if not body.startswith(b'{"agents":[') or not body.endswith(b"]}"):
         logger.warning("Unexpected native transcript format, using Python replay")
         return None

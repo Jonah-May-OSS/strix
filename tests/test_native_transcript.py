@@ -61,7 +61,8 @@ def test_native_response(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
 
 
 @pytest.mark.skipif(
-    not os.getenv("STRIX_TRANSCRIPT_BIN"), reason="set STRIX_TRANSCRIPT_BIN to the built reader"
+    not (os.getenv("STRIX_TRANSCRIPT_BIN") or os.getenv("STRIX_REPORT_BIN")),
+    reason="set STRIX_REPORT_BIN or STRIX_TRANSCRIPT_BIN",
 )
 def test_native_matches_python_with_open_wal(tmp_path: Path) -> None:
     state = tmp_path / ".state"

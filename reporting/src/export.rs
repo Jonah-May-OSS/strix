@@ -84,7 +84,7 @@ pub fn finish(mode: &str, w: &mut impl Write, counts: [u64; 4]) -> Result<()> {
     Ok(())
 }
 
-fn csv(s: &str) -> String {
+pub(crate) fn csv(s: &str) -> String {
     let risky = s.starts_with(['\t', '\n', '\r'])
         || s.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
             .starts_with(['=', '+', '-', '@']);

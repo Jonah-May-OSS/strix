@@ -158,3 +158,85 @@ fn pdf_requires_password_and_publishes_only_complete_output() {
     assert!(!f.invoke(&args).status.success());
     assert!(!dest.exists());
 }
+
+#[test]
+fn pdf_private_pipes() {
+    use std::{io::Write, process::Stdio};
+    let f = Fixture::new("pipes");
+    let pipe = |path: &str, password: &[u8]| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_strix-report"))
+            .current_dir(&f.0)
+            .args(["pdf", path, "--password-stdin", "-o", "-"])
+            .env_remove("STRIX_PDF_PASSWORD")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(password).unwrap();
+        child.wait_with_output().unwrap()
+    };
+    for (input, password) in [("example", "short"), ("-", "private-test-value")] {
+        let result = pipe(input, password.as_bytes());
+        assert!(!result.status.success());
+        assert!(result.stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&result.stderr).contains(password));
+    }
+    fs::remove_file(f.0.join("example/vulnerabilities.json")).unwrap();
+    let result = pipe("example", b"private-test-value\r\n");
+    assert!(result.status.success());
+    let mut doc = lopdf::Document::load_mem(&result.stdout).unwrap();
+    assert!(doc.is_encrypted());
+    doc.decrypt("private-test-value").unwrap();
+    assert!(!f.0.join("-").exists());
+}
+
+#[test]
+fn bundle_rebuilds_index_and_preserves_saved_artifacts() {
+    let f = Fixture::new("bundle");
+    let run = f.0.join("example");
+    let dest = f.0.join("saved");
+    let args = ["export", "bundle", "example", "-o", "saved"];
+    fs::write(run.join("vulnerabilities.json"),r#"[{"id":"b","title":"Older","severity":"low"},{"id":"a","title":"=demo","severity":"critical"}]"#).unwrap();
+    fs::write(run.join(".state"), "private").unwrap();
+    let original = r#"{"version":"2.1.0","runs":[{"properties":{"custom":true}}]}"#;
+    fs::write(run.join("findings.sarif"), original).unwrap();
+    assert!(f.invoke(&args).status.success());
+    assert!(!dest.join(".state").exists());
+    assert!(dest.join("vulnerabilities/b.md").is_file());
+    assert_eq!(
+        fs::read_to_string(dest.join("findings.sarif")).unwrap(),
+        original
+    );
+    let csv = fs::read_to_string(dest.join("vulnerabilities.csv")).unwrap();
+    assert!(csv
+        .lines()
+        .nth(1)
+        .unwrap()
+        .contains("\"a\",\"'=demo\",\"CRITICAL\""));
+    assert_eq!(f.json(&["json", "saved"]), f.json(&["json", "example"]));
+    assert!(!f.invoke(&args).status.success());
+    assert!(dest.join("findings.html").is_file());
+}
+
+#[test]
+fn bundle_rejects_unsafe_or_incomplete_input() {
+    let f = Fixture::new("bundle-errors");
+    let run = f.0.join("example");
+    let args = ["export", "bundle", "example", "-o", "saved"];
+    for data in [
+        r#"[{"id":"../bad"}]"#,
+        r#"[{"id":"COM1"}]"#,
+        r#"[{"id":"a"},{"id":"A"}]"#,
+        r#"[{"id":"a"}] trailing"#,
+    ] {
+        fs::write(run.join("vulnerabilities.json"), data).unwrap();
+        assert!(!f.invoke(&args).status.success());
+        assert!(!f.0.join("saved").exists());
+    }
+    fs::write(run.join("vulnerabilities.json"), "[]").unwrap();
+    assert!(f.invoke(&args).status.success());
+    let sarif: Value =
+        serde_json::from_slice(&fs::read(f.0.join("saved/findings.sarif")).unwrap()).unwrap();
+    assert_eq!(sarif["runs"][0]["results"], json!([]));
+}

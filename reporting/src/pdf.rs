@@ -9,7 +9,6 @@ use serde::de::{SeqAccess, Visitor};
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
-    env,
     fmt::{self, Write as _},
     fs,
     io::Write,
@@ -36,9 +35,7 @@ pub struct Report {
 }
 
 impl Report {
-    pub fn new(input: &Path) -> Result<Self> {
-        let password = env::var("STRIX_PDF_PASSWORD")
-            .map_err(|_| "set STRIX_PDF_PASSWORD for encrypted export")?;
+    pub fn new(input: &Path, password: String) -> Result<Self> {
         if !(12..=127).contains(&password.len())
             || !password.bytes().all(|c| c.is_ascii_graphic() || c == b' ')
             || password.trim().len() < 12

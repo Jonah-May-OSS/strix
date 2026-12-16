@@ -45,7 +45,8 @@ const OTP_START_ERRORS: Record<string, string> = {
 };
 
 const SEND_ERRORS: Record<string, string> = {
-  pdf_unavailable: "PDF support is missing. Install strix-agent[pdf] in the viewer environment and restart the viewer.",
+  pdf_unavailable: "Install strix-report or strix-agent[pdf] and restart the viewer.",
+  pdf_generation_failed: "The encrypted PDF could not be generated. No report was sent.",
   forbidden: "This email was unsubscribed from Strix, so we cannot send to it.",
   too_large: "This report is too large to email. Try a smaller run.",
   strict_tls_unavailable: STRICT_TLS_ERROR,

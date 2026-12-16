@@ -28,6 +28,12 @@ Run `strix-report view` to open the most recently modified run under `./strix_ru
 
 `list [DIRECTORY]` emits JSON summaries of direct child directories with a run.json, newest first by file modification time. `search QUERY [DIRECTORY]` matches names, targets, status and finding IDs, titles, severity, targets, descriptions, CVEs and CWEs without case sensitivity. Results include a matching finding count. Both commands default to ./strix_runs. They stream one finding at a time and reject malformed reports.
 
+## Rebuild a saved report
+
+Run `strix-report export bundle RUN_DIRECTORY -o NEW_DIRECTORY` on a completed snapshot with a vulnerabilities.json array. It writes the array, one Markdown file per finding, a severity and timestamp sorted five-column vulnerabilities.csv index, and findings.html. It copies existing run.json, coverage.json, penetration_test_report.md and findings.sarif verbatim. Check that those files belong to the same snapshot. When SARIF is absent it builds a findings-only version. No transcript or private state directory is included. Report content can still be sensitive.
+
+Use a new directory under a trusted private parent. Only consume it after successful exit. A killed process can leave partial output. IDs must be unique ignoring ASCII case, use 1–160 ASCII letters, digits, hyphens or underscores and avoid reserved device names. The writer retains the index and IDs in memory while streaming finding bodies.
+
 ## Encrypted export
 
 Use `export FORMAT INPUT` or the shorter `FORMAT INPUT` for summary, JSON, Markdown, CSV, SARIF, HTML or PDF. To generate an AES-256 encrypted PDF, set a unique, randomly generated password of 12 to 127 printable ASCII characters. Keep passwords out of command history. In PowerShell 7, run the following.
@@ -41,7 +47,9 @@ try {
 }
 ```
 
-PDF requires a new output path. A run directory includes its saved executive report when present. A findings file or stdin produces a findings-only PDF. The embedded DejaVu Sans font covers many scripts. Unsupported body characters appear as Unicode escapes. Use the HTML export for browser font fallback or more complex scripts. Browser Print to PDF produces an unencrypted file. See [font license](DEJAVU-LICENSE.txt).
+For automation, use `strix-report pdf RUN_DIRECTORY --password-stdin -o -` with the password on a private input pipe and encrypted PDF bytes on a separate output pipe. The password and findings cannot share stdin. A PDF of a run with run.json but no findings file treats the missing list as empty. This does not establish coverage.
+
+File output requires a new path. A run directory includes its saved executive report when present. A findings file or stdin produces a findings-only PDF. The embedded DejaVu Sans font covers many scripts. Unsupported body characters appear as Unicode escapes. Use the HTML export for browser font fallback or more complex scripts. Browser Print to PDF produces an unencrypted file. See [font license](DEJAVU-LICENSE.txt).
 
 ## Review and submit a ticket
 
@@ -87,22 +95,13 @@ cargo build --release --locked --manifest-path reporting/Cargo.toml
 
 The native binary is in `reporting/target/release`. The distributed Linux x86-64 build targets glibc on Debian 12. The [benchmark harness](../benchmarks/rust-report/README.md) compares five operations with Python and includes generated workloads through 50,000 records.
 
-## Saved transcripts
+## Authenticated viewer integration
 
-The separate `strix-transcript` executable reads a local run directory and writes the viewer's `agents` and `events` arrays as JSON to stdout. It reads `run.json`, `.state/agents.json` and the SQLite message history in read-only mode, including committed WAL entries. The executable has no Python dependency. SQLite is bundled, so builds require a C compiler. Treat the output as private. It may contain messages, arguments, results and images.
+Set `STRIX_REPORT_BIN` to the absolute path of a trusted release build, or install the executable beside the Python interpreter. The viewer never searches PATH for it. It uses `strix-report transcript RUN_DIRECTORY` for replay and the private PDF pipes for email attachments. The viewer retains authorization, approval history and relay delivery. It supplies a fresh password locally and sends only the encrypted attachment to the relay. A failed native render stops delivery. Without a native executable the optional Python PDF dependencies are still needed.
 
-Build from the repository root and enable it for the viewer in the same shell.
-
-```powershell
-cargo build --locked --release --manifest-path reporting/transcript/Cargo.toml
-$env:STRIX_TRANSCRIPT_BIN = (Resolve-Path reporting/transcript/target/release/strix-transcript.exe).Path
-uv run pytest tests/test_native_transcript.py
-```
+The separate `STRIX_TRANSCRIPT_BIN` setting overrides native replay only. Replay falls back to Python if the reader is absent, fails or times out. The Rust reader opens the saved SQLite history read-only, including committed WAL entries. Treat transcript output as private. It may contain messages, arguments, results and images.
 
 ```sh
-cargo build --locked --release --manifest-path reporting/transcript/Cargo.toml
-export STRIX_TRANSCRIPT_BIN="$PWD/reporting/transcript/target/release/strix-transcript"
-uv run pytest tests/test_native_transcript.py
+export STRIX_REPORT_BIN="$PWD/reporting/target/release/strix-report"
+uv run pytest tests/test_native_transcript.py tests/test_native_pdf.py
 ```
-
-For standalone replay, pass a run directory as the only argument. The viewer uses the absolute path in `STRIX_TRANSCRIPT_BIN` or looks beside its Python interpreter when the variable is unset. Choose a trusted binary. If unavailable, unsuccessful or timed out after 30 seconds, replay falls back to Python. The viewer still checks access, revalidates files, and appends the user's separately stored approval history. A changed transcript requires a full replay. Memory grows with the encoded transcript and its mutable tool events.

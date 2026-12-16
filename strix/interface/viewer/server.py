@@ -17,6 +17,7 @@ import json
 import logging
 import mimetypes
 import secrets
+import subprocess
 import threading
 import webbrowser
 from http import HTTPStatus
@@ -28,6 +29,7 @@ from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 from strix.core.paths import run_record_path, runtime_state_dir
 from strix.interface.viewer import auth
 from strix.interface.viewer.findings import Findings, signature, validator
+from strix.interface.viewer.native import encrypted_report
 from strix.interface.viewer.transcript import (
     build_run_state,
     native_transcript,
@@ -496,16 +498,17 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
                 self._send_json(HTTPStatus.CONFLICT, {"error": "run_not_finished"})
                 return
 
-            try:
-                from strix.interface.viewer.report_pdf import build_encrypted_report
-            except ModuleNotFoundError as exc:
-                if exc.name not in {"reportlab", "pypdf", "PIL"}:
-                    raise
-                self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "pdf_unavailable"})
-                return
-
-            pdf_bytes, password, filename = build_encrypted_report(run_dir)
             run_name = str(summary.get("run_name") or run_dir.name)
+            try:
+                pdf_bytes, password, filename = encrypted_report(run_dir, run_name)
+            except (ModuleNotFoundError, OSError, subprocess.SubprocessError, ValueError) as exc:
+                code = "pdf_generation_failed"
+                if isinstance(exc, ModuleNotFoundError):
+                    if exc.name not in {"reportlab", "pypdf", "PIL"}:
+                        raise
+                    code = "pdf_unavailable"
+                self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": code})
+                return
             target = primary_target(summary) or "unknown target"
             try:
                 # The password is intentionally NOT passed here; only the

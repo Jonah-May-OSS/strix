@@ -1,12 +1,13 @@
 use std::{
     env,
     fs::{self, File, OpenOptions},
-    io::{self, BufRead, BufReader, BufWriter, Write},
+    io::{self, BufRead, BufReader, BufWriter, IsTerminal, Read, Write},
     path::{Path, PathBuf},
 };
 
 use serde::Deserializer;
 
+mod bundle;
 mod export;
 mod history;
 mod pdf;
@@ -22,8 +23,10 @@ Usage:
   strix-report view [RUN_DIRECTORY_OR_NAME]
   strix-report list [RUNS_DIRECTORY]
   strix-report search QUERY [RUNS_DIRECTORY]
+  strix-report export bundle RUN_DIRECTORY -o NEW_DIRECTORY
   strix-report export FORMAT INPUT [-o OUTPUT]
-  strix-report pdf INPUT -o FILE
+  strix-report pdf INPUT [--password-stdin] -o FILE
+  strix-report transcript RUN_DIRECTORY
   strix-report summary|json|markdown|csv|sarif|html INPUT [-o OUTPUT]
   strix-report github INPUT FINDING_ID [--repo OWNER/REPO] [-o OUTPUT]
   strix-report jira INPUT FINDING_ID --project KEY [--site NAME.atlassian.net] [--issue-type Task] [-o OUTPUT]
@@ -31,7 +34,7 @@ Usage:
 INPUT is a run directory, vulnerabilities.json file or - for stdin.
 Output defaults to stdout. Existing files are never overwritten.
 Ticket commands preview by default. Sending requires a target and --submit SHA256.
-Encrypted PDF requires STRIX_PDF_PASSWORD. Use 12 or more characters.
+Encrypted PDF requires STRIX_PDF_PASSWORD or --password-stdin. Use 12 or more characters.
 Reports can include sensitive evidence. Use HTML for safe offline viewing.
 ";
 
@@ -44,6 +47,7 @@ struct Options {
     issue_type: String,
     target: Option<String>,
     submit: Option<String>,
+    password_stdin: bool,
 }
 
 impl Options {
@@ -54,10 +58,12 @@ impl Options {
         let mut output = None;
         let mut target = None;
         let mut submit = None;
+        let mut password_stdin = false;
         let mut project = None;
         let mut issue_type = None;
         while let Some(arg) = args.next() {
             match arg.as_str() {
+                "--password-stdin" if mode == "pdf" && !password_stdin => password_stdin = true,
                 "-o" | "--output" if output.is_none() => {
                     output = Some(PathBuf::from(args.next().ok_or("missing output path")?))
                 }
@@ -100,6 +106,9 @@ impl Options {
         if submit.is_some() && (target.is_none() || output.is_some()) {
             return Err("submission requires a destination and no -o".into());
         }
+        if password_stdin && positional[0] == "-" {
+            return Err("cannot read password and findings from the same input".into());
+        }
         let id = positional.get(1).cloned().unwrap_or_default();
         if positional.len() == 2 && id.trim().is_empty() {
             return Err("empty finding ID".into());
@@ -124,6 +133,7 @@ impl Options {
             issue_type,
             target,
             submit,
+            password_stdin,
         })
     }
 }
@@ -153,6 +163,15 @@ fn save(path: &Path, write: impl FnOnce(&mut File) -> Result<()>) -> Result<()> 
 fn run() -> Result<()> {
     let mut args: Vec<_> = env::args().skip(1).collect();
     match args.first().map(String::as_str) {
+        Some("export") if args.get(1).is_some_and(|m| m == "bundle") => {
+            if args.len() != 5 || !matches!(args[3].as_str(), "-o" | "--output") || args[4] == "-" {
+                return Err(HELP.into());
+            }
+            return bundle::write(Path::new(&args[2]), Path::new(&args[4]));
+        }
+        Some("transcript") if args.len() == 2 => {
+            return strix_viewer::replay(Path::new(&args[1]), BufWriter::new(io::stdout().lock()))
+        }
         Some("view") if args.len() <= 2 => {
             return strix_viewer::serve(&history::select(args.get(1))?)
         }
@@ -187,7 +206,21 @@ fn run() -> Result<()> {
     } else {
         options.input.clone()
     };
-    let reader: Box<dyn io::Read> = if path == Path::new("-") {
+    let pdf = options.mode == "pdf";
+    let pipe = pdf && options.output.as_deref() == Some(Path::new("-"));
+    if pipe && io::stdout().is_terminal() {
+        return Err("redirect encrypted PDF output to a file or pipe".into());
+    }
+    if pdf && options.input.is_dir() && path.try_exists()? && !path.symlink_metadata()?.is_file() {
+        return Err("expected a regular findings file".into());
+    }
+    let reader: Box<dyn io::Read> = if pdf
+        && options.input.is_dir()
+        && !path.try_exists()?
+        && options.input.join("run.json").is_file()
+    {
+        Box::new(&b"[]"[..])
+    } else if path == Path::new("-") {
         Box::new(io::stdin().lock())
     } else {
         Box::new(File::open(&path).map_err(|e| format!("cannot open {} ({e})", path.display()))?)
@@ -200,7 +233,24 @@ fn run() -> Result<()> {
         let mut out = BufWriter::with_capacity(65536, sink);
         let mut de = serde_json::Deserializer::from_reader(input);
         if options.mode == "pdf" {
-            let mut report = pdf::Report::new(&options.input)?;
+            let password = if options.password_stdin {
+                if io::stdin().is_terminal() {
+                    return Err("pipe the password through standard input".into());
+                }
+                let mut value = String::new();
+                io::stdin().take(130).read_to_string(&mut value)?;
+                if value.ends_with('\n') {
+                    value.pop();
+                    if value.ends_with('\r') {
+                        value.pop();
+                    }
+                }
+                value
+            } else {
+                env::var("STRIX_PDF_PASSWORD")
+                    .map_err(|_| "set STRIX_PDF_PASSWORD for encrypted export")?
+            };
+            let mut report = pdf::Report::new(&options.input, password)?;
             de.deserialize_seq(&mut report)?;
             de.end()?;
             report.finish(&mut out)?;
@@ -222,7 +272,7 @@ fn run() -> Result<()> {
         out.flush()?;
         Ok(())
     };
-    if let Some(path) = &options.output {
+    if let Some(path) = options.output.as_ref().filter(|_| !pipe) {
         save(path, |file| render(file))
     } else {
         render(&mut io::stdout().lock())

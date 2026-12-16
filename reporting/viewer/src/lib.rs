@@ -11,6 +11,7 @@ use std::{
     sync::Mutex,
     time::SystemTime,
 };
+pub use strix_transcript::replay;
 use tiny_http::{Header, Method, Request, Response, Server};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -209,7 +210,7 @@ impl Viewer {
         }
         let mut body = Vec::new();
         match path {
-            "/api/transcript" => strix_transcript::replay(&self.root, &mut body)?,
+            "/api/transcript" => replay(&self.root, &mut body)?,
             "/api/report" => {
                 serde_json::to_writer(&mut body, &json!({"markdown":read(&self.root,REPORT)?}))?
             }
