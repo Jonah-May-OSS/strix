@@ -129,21 +129,6 @@ fn badge(value: &Value) -> &'static str {
 mod layout;
 use layout::Style;
 
-fn unfence(code: &str) -> &str {
-    let Some((first, rest)) = code.trim().split_once('\n') else {
-        return code;
-    };
-    let n = first.bytes().take_while(|c| *c == b'`').count();
-    if n >= 3 {
-        if let Some((body, last)) = rest.rsplit_once('\n') {
-            if last.trim() == &first[..n] {
-                return body.trim_end_matches('\r');
-            }
-        }
-    }
-    code
-}
-
 impl Report {
     pub fn new(input: &Path, password: String) -> Result<Self> {
         if !(12..=127).contains(&password.len())
@@ -330,7 +315,7 @@ impl Report {
         self.paragraph(&format!("FINDING {n:03}    /    {severity}"), 9., TEAL);
         self.y -= 8.;
         let code = render::text(&row["poc_script_code"]);
-        let markdown = render::finding_body(row, unfence(&code))?;
+        let markdown = render::finding_body(row, &code)?;
         let (heading, body) = markdown.split_once('\n').unwrap_or((&markdown, ""));
         let title = heading.trim_start_matches("# ");
         self.heading(title);
@@ -584,13 +569,6 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn stored_fences() {
-        assert_eq!(unfence("```python\nx = 1\n```"), "x = 1");
-        assert_eq!(unfence("```python\r\nx = 1\r\n```"), "x = 1");
-        assert_eq!(unfence("x = 1"), "x = 1");
-        assert_eq!(unfence("```\nx\n````"), "```\nx\n````");
-    }
     #[test]
     fn untrusted_text_stays_in_hex_strings() -> Result<()> {
         let mut report = Report::new(Path::new("unused.json"), "fixture-password".into())?;

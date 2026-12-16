@@ -224,7 +224,7 @@ strix report export bundle strix_runs/example -o saved-report
 
 The Rust reporter also exports encrypted PDF, HTML, Markdown, CSV, JSON and SARIF.
 The authenticated viewer uses it for finding pages, transcript replay and encrypted delivery.
-These features and ticket submission require the Rust executable.
+Local report generation, the viewer and ticket submission require the Rust executable.
 For an editable checkout, [build and configure the reporter](reporting/README.md#authenticated-viewer-integration).
 Building a wheel requires Cargo and a C compiler in addition to Go.
 

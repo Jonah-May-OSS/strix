@@ -8,12 +8,14 @@ use std::{
 use serde::Deserializer;
 
 mod bundle;
+mod coverage;
 mod export;
 mod history;
 mod pdf;
 mod relay;
 mod render;
 mod rows;
+mod sarif;
 mod tracker;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -195,6 +197,31 @@ fn run() -> Result<()> {
                 return Err(HELP.into());
             }
             return bundle::write(Path::new(&args[2]), Path::new(&args[4]));
+        }
+        Some("format-coverage" | "format-sections")
+            if args.len() == 1 && !io::stdin().is_terminal() =>
+        {
+            let input = serde_json::from_reader(io::stdin().lock())?;
+            let mut out = BufWriter::new(io::stdout().lock());
+            if args[0] == "format-coverage" {
+                serde_json::to_writer_pretty(&mut out, &coverage::document(&input)?)?;
+            } else {
+                out.write_all(render::sections(&input).as_bytes())?;
+            }
+            return Ok(out.flush()?);
+        }
+        Some("format-sarif") if args.len() == 1 && !io::stdin().is_terminal() => {
+            return sarif::serialize(io::stdin().lock(), BufWriter::new(io::stdout().lock()));
+        }
+        Some("stage-findings") if args.len() == 2 && !io::stdin().is_terminal() => {
+            return bundle::stage(io::stdin().lock(), Path::new(&args[1]));
+        }
+        Some("format-executive") if args.len() == 1 && !io::stdin().is_terminal() => {
+            let mut body = String::new();
+            io::stdin().read_to_string(&mut body)?;
+            return Ok(io::stdout().lock().write_all(
+                render::executive(&body, time::OffsetDateTime::now_utc())?.as_bytes(),
+            )?);
         }
         Some("viewer-data") if args.len() == 3 && args[1] == "history" => {
             return history::viewer_history(Path::new(&args[2]))

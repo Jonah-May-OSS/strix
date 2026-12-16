@@ -3,6 +3,7 @@
 
 import csv
 import json
+import os
 import shutil
 import statistics
 import subprocess
@@ -12,18 +13,25 @@ from pathlib import Path
 
 
 ROOT = Path("benchmarks/rust-report/target")
-REFERENCE = """
+WRITER = """
+import json, sys
+from pathlib import Path
+from strix.report.writer import write_vulnerabilities
+source, dest = map(Path, sys.argv[1:])
+dest.mkdir()
+write_vulnerabilities(dest, json.loads(source.read_bytes()), set())
+"""
+REFERENCE = (
+    """
 import json, sys
 from pathlib import Path
 baseline = Path("benchmarks/rust-report/target/baseline").resolve()
 if not (baseline / "strix").is_dir():
     raise SystemExit("Extract the Python baseline as described in the benchmark README")
 sys.path.insert(0, str(baseline))
-from strix.report.writer import write_vulnerabilities
-source, dest = map(Path, sys.argv[1:])
-dest.mkdir()
-write_vulnerabilities(dest, json.loads(source.read_bytes()), set())
 """
+    + WRITER
+)
 
 
 def check(left: Path, right: Path) -> None:
@@ -49,9 +57,12 @@ def compare(run: Path, size: int) -> None:
         "python": [sys.executable, "-c", REFERENCE, str(source), str(run / "python")],
         "rust": [str(ROOT / "report-bench"), "export", "bundle", str(run), "-o", str(run / "rust")],
     }
+    os.environ["STRIX_REPORT_BIN"] = str((ROOT / "report-bench").resolve())
+    commands["bridge"] = [sys.executable, "-c", WRITER, str(source), str(run / "bridge")]
     for cmd in commands.values():
         subprocess.run(cmd, check=True)  # noqa: S603
     check(run / "python", run / "rust")
+    check(run / "python", run / "bridge")
     samples: dict[str, list[list[float]]] = {key: [] for key in commands}
     for i in range(5):
         for key in list(commands)[:: 1 if i % 2 == 0 else -1]:

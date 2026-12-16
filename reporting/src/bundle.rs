@@ -36,6 +36,24 @@ pub fn write(input: &Path, dest: &Path) -> Result<()> {
     if reader.fill_buf()?.starts_with(&[0xef, 0xbb, 0xbf]) {
         reader.consume(3);
     }
+    produce(reader, Some(input), dest, None)
+}
+
+/// The private pipe carries one line of previously published IDs, then the
+/// complete JSON array. Only the new Markdown files are staged.
+pub fn stage(mut input: impl BufRead, dest: &Path) -> Result<()> {
+    let mut first = String::new();
+    input.read_line(&mut first)?;
+    let saved: HashSet<String> = serde_json::from_str(&first)?;
+    produce(input, None, dest, Some(saved))
+}
+
+fn produce(
+    reader: impl BufRead,
+    input: Option<&Path>,
+    dest: &Path,
+    saved: Option<HashSet<String>>,
+) -> Result<()> {
     let dir = &mut fs::DirBuilder::new();
     #[cfg(unix)]
     {
@@ -46,23 +64,29 @@ pub fn write(input: &Path, dest: &Path) -> Result<()> {
     let result = (|| -> Result<()> {
         dir.create(dest.join("vulnerabilities"))?;
         let mut saved_sarif = false;
-        for name in [
-            "run.json",
-            "penetration_test_report.md",
-            "coverage.json",
-            "findings.sarif",
-        ] {
-            let mut file = match source(&input.join(name)) {
-                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-                other => other?,
-            };
-            let mut out = output(&dest.join(name))?;
-            io::copy(&mut file, &mut out)?;
-            out.flush()?;
-            saved_sarif |= name == "findings.sarif";
+        if let Some(input) = input {
+            for name in [
+                "run.json",
+                "penetration_test_report.md",
+                "coverage.json",
+                "findings.sarif",
+            ] {
+                let mut file = match source(&input.join(name)) {
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                    other => other?,
+                };
+                let mut out = output(&dest.join(name))?;
+                io::copy(&mut file, &mut out)?;
+                out.flush()?;
+                saved_sarif |= name == "findings.sarif";
+            }
         }
         let mut de = serde_json::Deserializer::from_reader(reader);
-        de.deserialize_seq(Bundle { dest, saved_sarif })?;
+        de.deserialize_seq(Bundle {
+            dest,
+            saved_sarif,
+            saved,
+        })?;
         de.end()?;
         Ok(())
     })();
@@ -76,6 +100,7 @@ pub fn write(input: &Path, dest: &Path) -> Result<()> {
 struct Bundle<'a> {
     dest: &'a Path,
     saved_sarif: bool,
+    saved: Option<HashSet<String>>,
 }
 
 fn valid_id(id: &str) -> bool {
@@ -106,7 +131,7 @@ impl<'de> Visitor<'de> for Bundle<'_> {
             ("html", "findings.html"),
             ("sarif", "findings.sarif"),
         ] {
-            if self.saved_sarif && mode == "sarif" {
+            if (self.saved.is_some() && mode != "json") || (self.saved_sarif && mode == "sarif") {
                 continue;
             }
             let mut out = output(&self.dest.join(name)).map_err(A::Error::custom)?;
@@ -119,11 +144,13 @@ impl<'de> Visitor<'de> for Bundle<'_> {
                 return Err(A::Error::custom("unsafe or duplicate finding ID"));
             }
             let name = format!("vulnerabilities/{id}.md");
-            let mut file = output(&self.dest.join(&name)).map_err(A::Error::custom)?;
-            let md = render::markdown(&row).map_err(A::Error::custom)?;
-            file.write_all(md.as_bytes())
-                .and_then(|_| file.flush())
-                .map_err(A::Error::custom)?;
+            if !self.saved.as_ref().is_some_and(|s| s.contains(id)) {
+                let mut file = output(&self.dest.join(&name)).map_err(A::Error::custom)?;
+                let md = render::markdown(&row).map_err(A::Error::custom)?;
+                file.write_all(md.as_bytes())
+                    .and_then(|_| file.flush())
+                    .map_err(A::Error::custom)?;
+            }
             let severity = row["severity"].as_str().unwrap_or_default();
             let level = rows::bucket(Some(severity));
             counts[level] += 1;
@@ -158,5 +185,39 @@ impl<'de> Visitor<'de> for Bundle<'_> {
             write!(file, "{line}\r\n").map_err(A::Error::custom)?;
         }
         file.flush().map_err(A::Error::custom)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn incremental_indexes_and_csv_guards() -> Result<()> {
+        let dest = std::env::temp_dir().join(format!("writer-{}", std::process::id()));
+        let mut data =
+            vec![json!({"id":"existing","title":"Inventory","severity":"low","timestamp":"today"})];
+        for (n, prefix) in ["=", "+", "@", "-", "\t", "\r", "  ="].iter().enumerate() {
+            data.push(
+                json!({"id":format!("item-{n}"),"severity":"high","title":format!("{prefix}1+1")}),
+            );
+        }
+        stage(format!("[\"existing\"]\n{}", json!(data)).as_bytes(), &dest)?;
+        assert!(!dest.join("vulnerabilities/existing.md").exists());
+        let csv = fs::read_to_string(dest.join("vulnerabilities.csv"))?;
+        assert!(csv.ends_with("\"vulnerabilities/existing.md\"\r\n"));
+        assert!(!csv.contains("\r\r\n"));
+        assert!(csv.contains("\"Inventory\""));
+        for (n, prefix) in ["=", "+", "@", "-", "\t", "\r", "  ="].iter().enumerate() {
+            assert!(csv.contains(&format!("\"'{prefix}1+1\"")));
+            assert!(dest.join(format!("vulnerabilities/item-{n}.md")).is_file());
+        }
+        assert_eq!(
+            serde_json::from_slice::<Value>(&fs::read(dest.join("vulnerabilities.json"))?)?,
+            json!(data)
+        );
+        fs::remove_dir_all(&dest)?;
+        Ok(())
     }
 }

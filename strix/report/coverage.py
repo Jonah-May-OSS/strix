@@ -29,10 +29,9 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from strix.report.writer import atomic_write_text
+from strix.report.writer import atomic_write_text, format_record
 from strix.skills import get_available_skills
 
 
@@ -43,22 +42,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 COVERAGE_FILENAME = "coverage.json"
-COVERAGE_SCHEMA_VERSION = 1
-
-#: Ledger outcomes rendered for a reader who has never seen our enum.
-OUTCOME_LABELS: dict[str, str] = {
-    "reported": "Finding reported",
-    "no_issue_found": "No issue identified",
-    "ruled_out": "Ruled out",
-    "not_applicable": "Not applicable",
-    "needs_follow_up": "Requires further review",
-}
-
-#: Statuses that mean the agent stopped early rather than finishing its task.
-_INCOMPLETE_AGENT_STATUSES = frozenset({"crashed", "stopped", "running", "waiting"})
-
-#: Run statuses that mean the scan itself did not run to completion.
-_INCOMPLETE_RUN_STATUSES = frozenset({"failed", "interrupted", "stopped", "running"})
 
 #: Only this skill category names a vulnerability class. ``tooling`` and
 #: ``reconnaissance`` skills describe how an agent works, not what it hunts,
@@ -321,55 +304,6 @@ def _unresolved_gaps(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ]
 
 
-def _completeness(
-    run_record: dict[str, Any],
-    agents: list[dict[str, Any]],
-    exit_reason: str | None,
-) -> dict[str, Any]:
-    """Whether this record can be read as a complete account of the scan.
-
-    Any of these makes it partial, and the caveats say which: the run did not
-    reach ``completed``, an agent was still live or died when the scan ended,
-    or the run stopped for a reason other than the root agent deciding it was
-    done (budget ceilings are the common case).
-    """
-    status = str(run_record.get("status") or "unknown")
-    caveats: list[str] = []
-
-    if status in _INCOMPLETE_RUN_STATUSES:
-        caveats.append(
-            f"The scan ended with status '{status}' rather than completing, so coverage "
-            "reflects only the work finished before it stopped."
-        )
-    unfinished = [agent for agent in agents if agent["status"] in _INCOMPLETE_AGENT_STATUSES]
-    if unfinished:
-        names = ", ".join(sorted(str(agent["agent_name"]) for agent in unfinished))
-        caveats.append(
-            f"{len(unfinished)} agent(s) did not finish cleanly ({names}); any surface they "
-            "held is under-covered."
-        )
-    if exit_reason and exit_reason not in {"finished_by_tool", "completed"}:
-        caveats.append(
-            f"The run terminated via '{exit_reason}' rather than the root agent finishing, "
-            "so remaining scope was not reached."
-        )
-
-    return {
-        "complete": not caveats,
-        "scan_status": status,
-        "exit_reason": exit_reason,
-        "caveats": caveats,
-    }
-
-
-def _outcome_counts(entries: list[dict[str, Any]]) -> dict[str, int]:
-    counts: dict[str, int] = {}
-    for entry in entries:
-        outcome = str(entry.get("outcome", ""))
-        counts[outcome] = counts.get(outcome, 0) + 1
-    return {label: counts[label] for label in OUTCOME_LABELS if label in counts}
-
-
 def build_coverage_document(
     *,
     run_record: dict[str, Any],
@@ -380,64 +314,21 @@ def build_coverage_document(
 ) -> dict[str, Any]:
     """Assemble the ``coverage.json`` document."""
     agents = agents_from_graph(agent_graph)
-    skills_exercised = sorted(
-        {_skill_leaf(skill) for agent in agents for skill in agent["skills"] if skill}
-    )
-
-    ledger = [
-        {
-            "surface": entry.get("surface", ""),
-            "risk_area": entry.get("risk_area", ""),
-            "outcome": entry.get("outcome", ""),
-            "outcome_label": OUTCOME_LABELS.get(str(entry.get("outcome", "")), ""),
-            "evidence": entry.get("evidence", ""),
-            "recorded_by": entry.get("agent_name", ""),
-            "recorded_at": entry.get("created_at", ""),
-            "updated_at": entry.get("updated_at", ""),
-            "previous_outcomes": [
-                str(previous.get("outcome", ""))
-                for previous in entry.get("history", [])
-                if isinstance(previous, dict)
-            ],
-            "source": "agent_reported",
-        }
-        for entry in entries
-    ]
-
     gaps = [
         *_unresolved_gaps(entries),
         *skill_coverage_gaps(entries, agents),
         *_silent_agent_gaps(entries, agents),
     ]
 
-    return {
-        "schema_version": COVERAGE_SCHEMA_VERSION,
-        "generated_at": datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC"),
-        "run_id": run_record.get("run_id"),
-        "run_name": run_record.get("run_name"),
-        "scope": {
-            "targets": run_record.get("targets_info") or [],
-            "scan_mode": run_record.get("scan_mode"),
-            "scope_mode": run_record.get("scope_mode"),
-            "diff_scope": run_record.get("diff_scope"),
-            "instruction": run_record.get("instruction") or "",
-        },
-        "summary": {
-            "surfaces_reviewed": len(ledger),
-            "outcomes": _outcome_counts(entries),
-            "findings_filed": len(vulnerability_reports),
-            "gaps": len(gaps),
-        },
-        "machine_observed": {
-            "agents": agents,
-            "skills_exercised": skills_exercised,
-            "findings_filed": len(vulnerability_reports),
-            "source": "runtime",
-        },
-        "completeness": _completeness(run_record, agents, exit_reason),
-        "entries": ledger,
+    payload = {
+        "run": run_record,
+        "agents": agents,
+        "entries": entries,
+        "findings": len(vulnerability_reports),
         "gaps": gaps,
+        "exit_reason": exit_reason,
     }
+    return dict(json.loads(format_record("format-coverage", payload)))
 
 
 def write_coverage(run_dir: Path, document: dict[str, Any]) -> Path:

@@ -103,6 +103,12 @@ For an executable with no bundled font, add `--no-default-features` to the build
 
 The native binary is in `reporting/target/release`. The distributed Linux x86-64 build targets glibc on Debian 12. The [benchmark harness](../benchmarks/rust-report/README.md) compares five operations with Python and includes generated workloads through 50,000 records.
 
+## Application report output
+
+The app sends records to the packaged Rust reporter through private pipes. Rust stages Markdown, CSV and JSON together in a private directory. Once rendering succeeds the app replaces each destination file atomically. A failure during publication can leave files from different generations. Previously published Markdown stays untouched unless the caller marks it for regeneration.
+
+Rust formats executive sections and the supplied coverage snapshot. The full SARIF serializer preserves rule indexes, fingerprints, coverage notices, repository provenance and suggested fixes from the supplied records. Its compatibility fixture in `src/sarif/parity.json` was generated with the Python writer at `b1f6875a`. This differs from the streaming findings-only export above. Explicit fence languages are retained. Untagged code uses plain text without language detection.
+
 ## Authenticated viewer integration
 
 For source checkouts, run `cargo build --release --locked --manifest-path reporting/Cargo.toml` and set `STRIX_REPORT_BIN` to the absolute path of that trusted build. By default, the viewer checks the bundled executable first and then the folder containing its Python interpreter. The viewer never searches PATH for it. It keeps one Rust process per viewer for paged findings and counts. Private pipes carry queries after the viewer's access checks. The process reuses the index until the file or run changes and exits when the viewer closes. Rust also returns the authorized run record, executive report, finding array and verified history. The viewer uses `strix-report transcript RUN_DIRECTORY` for replay. The authenticated viewer checks the browser session, machine verification and run selection before calling the private `deliver` command. The verification token, configured HTTPS relay URL and hybrid TLS policy go through stdin. Rust rechecks the run's terminal status and end time, generates a random password, encrypts the PDF and submits the attachment with its filename, run name, target and token. The password returns only over the local response pipe. The standalone offline viewer never initiates delivery.

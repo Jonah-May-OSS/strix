@@ -139,7 +139,6 @@ module = [
     "pydantic_settings.*",
     "pypdf.*",
     "yaml.*",
-    "pygments.*",
 ]
 ignore_missing_imports = true
 disable_error_code = ["import-untyped"]

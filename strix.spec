@@ -98,10 +98,6 @@ hiddenimports = [
     'defusedxml.ElementTree',
 
     # Syntax highlighting
-    'pygments',
-    'pygments.lexers',
-    'pygments.styles',
-    'pygments.util',
 
     # Tiktoken (for token counting)
     'tiktoken',
@@ -181,7 +177,6 @@ hiddenimports += collect_submodules('google.auth')
 hiddenimports += collect_submodules('google.oauth2')
 hiddenimports += collect_submodules('rich')
 hiddenimports += collect_submodules('pydantic')
-hiddenimports += collect_submodules('pygments')
 excludes = [
     'reportlab', 'pypdf',
     # Sandbox-only packages

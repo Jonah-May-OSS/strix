@@ -40,6 +40,12 @@ Rust streams records and holds at most a record plus bounded I/O buffers and the
 
 Markdown covers ordinary text findings and dependency metadata. The original benchmark omitted rich evidence and revision history. These now have separate Rust integration tests. Arbitrary Unicode normalization, unusual numeric representations and malformed field types outside these fixtures can differ. The payloads are unsuitable as substitutes for reviewed production submissions.
 
+## Application writer handoff
+
+The [application writer trial](artifact-bridge.csv) uses the pinned Python revision above, the current Python caller with the Rust writer, and the standalone Rust bundle command. The application paths read the fixture in Python and publish the finding files. The standalone bundle also emits HTML and findings-only SARIF. All three matched for each Markdown file, the parsed CSV rows and the parsed JSON on these fixtures.
+
+On Linux x86-64 with warm tmpfs and five fresh processes per median, the 1,000-record application write went from 785.5 ms to 213.6 ms. Reported peak RSS went from 52.8 MiB to 21.9 MiB. Linux wait4 reports a process high-water mark and does not sum the simultaneous memory of the Python parent and Rust child. The trial excludes live data collection, the full SARIF serializer and the cost of a running application. The new handoff uses an extra process per batch. Results include cold Python imports and do not predict repeated writes in a warm session.
+
 ## Saved-report cutover
 
 The [encrypted PDF run](cutover-pdf.csv) compares the archived Python renderer at `39eda160` with the Rust build using Helvetica and Helvetica-Bold. On Linux x86-64, the 100-record median fell from 723.8 ms to 19.6 ms and peak RSS fell from 47.7 MiB to 5.2 MiB. The PDF grew from 37,853 to 56,255 bytes. These five-run medians include process startup and encryption. The fixtures check password handling and title extraction. They do not measure visual fidelity. The viewer and streaming trials matched all three page selections and all 15 output pairs respectively.
