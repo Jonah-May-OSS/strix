@@ -29,7 +29,7 @@ from strix.core.paths import run_record_path, runtime_state_dir
 from strix.interface.viewer import auth
 from strix.interface.viewer.findings import Findings, signature, validator
 from strix.interface.viewer.native import deliver_report, saved_data
-from strix.interface.viewer.transcript import native_transcript, read_run_summary
+from strix.interface.viewer.transcript import native_transcript, runtime_status
 
 
 if TYPE_CHECKING:
@@ -281,7 +281,7 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
                     run_dir.resolve() == state.run_dir.resolve()
                     and state.approval_state is not None
                     and state.approval_decide is not None
-                    and read_run_summary(run_dir).get("status")
+                    and runtime_status(run_dir)
                     not in {"completed", "stopped", "failed", "interrupted"}
                 )
                 payload = state.approval_state() if live and state.approval_state else {}
@@ -443,15 +443,8 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "unknown run"})
                 return
 
-            summary = read_run_summary(run_dir)
-            # Emailing only makes sense for a completed run; a live scan would
-            # send a partial report. The UI hides the entry point, but fail
-            # closed here too so the endpoint can't be driven mid-scan.
-            if not summary.get("finished", False):
-                self._send_json(HTTPStatus.CONFLICT, {"error": "run_not_finished"})
-                return
-
             try:
+                # Rust checks completion before rendering or contacting the relay.
                 password, filename = deliver_report(run_dir, record["token"])
             except (OSError, ValueError) as exc:
                 code = (
@@ -520,9 +513,9 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
             ):
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid_decision"})
                 return
-            if body.get("run") not in (None, state.run_dir.name) or read_run_summary(
+            if body.get("run") not in (None, state.run_dir.name) or runtime_status(
                 state.run_dir
-            ).get("status") in {"completed", "stopped", "failed", "interrupted"}:
+            ) in {"completed", "stopped", "failed", "interrupted"}:
                 self._send_json(HTTPStatus.CONFLICT, {"error": "approvals_unavailable"})
                 return
             if not state.approval_decide(approval_id, approved):

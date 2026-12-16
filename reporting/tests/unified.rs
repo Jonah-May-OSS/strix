@@ -307,3 +307,60 @@ fn invalid_unicode_cannot_publish_partial_pdf() {
     assert!(!result.status.success());
     assert!(!fixture.0.join("invalid.pdf").exists());
 }
+
+#[test]
+fn saved_summary_labels_require_a_terminal_status_and_end_time() {
+    let f = Fixture::new("labels");
+    let path = f.0.join("example/run.json");
+    for (status, end, label, finished) in [
+        ("completed", "now", "[#22c55e]finished[/]", true),
+        ("failed", "now", "[#ef4444]failed[/]", true),
+        ("interrupted", "now", "[#eab308]interrupted[/]", true),
+        ("stopped", "now", "[#eab308]stopped[/]", true),
+        ("running", "now", "[#eab308]live[/]", false),
+        ("completed", "", "[#eab308]live[/]", false),
+    ] {
+        fs::write(&path,json!({"status":status,"end_time":end,"finished":!finished,"state_label":"untrusted","extra":42}).to_string()).unwrap();
+        let row = f.json(&["viewer-data", "display", "example"]);
+        assert_eq!(row["finished"], finished);
+        assert_eq!(row["state_label"], label);
+        assert_eq!(row["extra"], 42);
+    }
+    fs::write(&path, "").unwrap();
+    assert_eq!(
+        f.json(&["viewer-data", "run", "example"])["finished"],
+        false
+    );
+}
+
+#[test]
+fn summary_listing_uses_instruction_then_highest_severity_and_handles_damage() {
+    let f = Fixture::new("summaries");
+    let dir = f.0.join("example");
+    let list = || f.json(&["viewer-data", "summaries", "."])[0].clone();
+    fs::write(dir.join("vulnerabilities.json"),r#"[{"severity":"low","title":"minor"},{"severity":"critical","title":"First on x via y"},{"severity":"critical","title":"Second"}]"#).unwrap();
+    let first = list();
+    assert_eq!(first["title"], "First");
+    assert_eq!(first["findings"], 3);
+    assert_eq!(first["target"], "demo.invalid");
+    fs::write(
+        dir.join("run.json"),
+        r#"{"instruction":"  task\nmore","targets_info":[{"original":"a"},{},{"original":"b"}]}"#,
+    )
+    .unwrap();
+    let second = list();
+    assert_eq!(second["target"], "a +1 more");
+    assert_eq!(second["title"], "task");
+    fs::write(
+        dir.join("run.json"),
+        r#"{"workspace_mount":"demo","instruction":"  "}"#,
+    )
+    .unwrap();
+    assert_eq!(list()["target"], "demo (workspace)");
+    fs::write(dir.join("run.json"), "{").unwrap();
+    fs::write(dir.join("vulnerabilities.json"), "[]bad").unwrap();
+    let broken = list();
+    assert_eq!(broken["status"], "unknown");
+    assert_eq!(broken["findings"], 0);
+    assert_eq!(broken["title"], "");
+}

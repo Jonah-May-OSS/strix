@@ -19,6 +19,10 @@ struct Run {
 }
 
 fn runs(base: &Path) -> Result<Vec<Run>> {
+    enumerate(base, false)
+}
+
+fn enumerate(base: &Path, skip_unreadable: bool) -> Result<Vec<Run>> {
     let mut result = vec![];
     for item in fs::read_dir(base)? {
         let item = item?;
@@ -26,11 +30,16 @@ fn runs(base: &Path) -> Result<Vec<Run>> {
             continue;
         }
         let path = item.path();
-        let Some(meta) = regular(&path.join("run.json"))? else {
-            continue;
+        let modified = match regular(&path.join("run.json"))
+            .and_then(|meta| Ok(meta.map(|m| m.modified()).transpose()?))
+        {
+            Ok(Some(time)) => time,
+            Ok(None) => continue,
+            Err(_) if skip_unreadable => continue,
+            Err(error) => return Err(error),
         };
         result.push(Run {
-            modified: meta.modified()?,
+            modified,
             name: item.file_name().to_string_lossy().into_owned(),
             path,
         });
@@ -131,8 +140,7 @@ fn scan(run: &Run, query: &str, viewer: bool) -> Result<Option<Value>> {
         .collect();
     let status = record["status"].as_str().unwrap_or("unknown");
     if viewer {
-        let finished = matches!(status, "completed" | "stopped" | "failed" | "interrupted")
-            && record["end_time"].as_str().is_some_and(|s| !s.is_empty());
+        let finished = strix_viewer::finished(&record);
         return Ok(Some(json!({
             "name":record["run_name"].as_str().filter(|v|!v.is_empty()).unwrap_or(&run.name),
             "target":targets.iter().find(|s|!s.is_empty()),
@@ -190,5 +198,115 @@ pub fn viewer_history(base: &Path) -> Result<()> {
             "locked":false, "count":entries.len(), "runs":entries
         }),
     )?;
+    Ok(())
+}
+
+// For the saved-run picker only. A damaged artifact must not hide other entries.
+struct Titles;
+impl<'de> Visitor<'de> for Titles {
+    type Value = (usize, String);
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("a findings array")
+    }
+    fn visit_seq<A: SeqAccess<'de>>(
+        self,
+        mut seq: A,
+    ) -> std::result::Result<Self::Value, A::Error> {
+        let (mut total, mut best, mut title) = (0, 5, String::new());
+        while let Some(row) = seq.next_element::<Value>()? {
+            total += 1;
+            if !row.is_object() {
+                continue;
+            }
+            let rank = match row["severity"].as_str() {
+                Some("critical") => 0,
+                Some("high") => 1,
+                Some("medium") => 2,
+                Some("low") => 3,
+                _ => 4,
+            };
+            if rank < best {
+                best = rank;
+                let raw = row["title"].as_str().unwrap_or("");
+                let end = [" via ", " on ", " ("]
+                    .iter()
+                    .filter_map(|marker| raw.find(marker))
+                    .min()
+                    .unwrap_or(raw.len());
+                title = raw[..end].to_owned();
+            }
+        }
+        Ok((total, title))
+    }
+}
+
+fn title_and_count(path: &Path) -> Result<(usize, String)> {
+    let Some(meta) = regular(path)? else {
+        return Ok(Default::default());
+    };
+    // Use slice parsing for small artifacts, stream larger arrays one row at a time.
+    const LIMIT: u64 = 4 * 1024 * 1024;
+    let file = fs::File::open(path)?;
+    if meta.len() <= LIMIT {
+        use std::io::Read;
+        let mut data = Vec::with_capacity(meta.len() as usize);
+        file.take(LIMIT + 1).read_to_end(&mut data)?;
+        if data.len() as u64 > LIMIT {
+            return Err("findings changed during read".into());
+        }
+        let mut de = serde_json::Deserializer::from_slice(&data);
+        let result = de.deserialize_seq(Titles)?;
+        de.end()?;
+        return Ok(result);
+    }
+    let mut de = serde_json::Deserializer::from_reader(BufReader::new(file));
+    let result = de.deserialize_seq(Titles)?;
+    de.end()?;
+    Ok(result)
+}
+
+fn picker_row(run: &Run) -> Value {
+    let record: Value = fs::File::open(run.path.join("run.json"))
+        .ok()
+        .and_then(|f| serde_json::from_reader(BufReader::new(f)).ok())
+        .unwrap_or_default();
+    let field = |key: &str| record[key].as_str().filter(|v| !v.is_empty());
+    let instruction = field("user_instruction")
+        .or_else(|| field("instruction"))
+        .unwrap_or("")
+        .trim()
+        .split(['\n', '\r', '\u{2028}', '\u{2029}'])
+        .next()
+        .unwrap_or("");
+    let mut originals = record["targets_info"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| item["original"].as_str().filter(|s| !s.is_empty()));
+    let target = if let Some(first) = originals.next() {
+        match originals.count() {
+            0 => first.to_owned(),
+            n => format!("{first} +{n} more"),
+        }
+    } else if let Some(mount) = field("workspace_mount") {
+        format!("{mount} (workspace)")
+    } else {
+        instruction.to_owned()
+    };
+    let (findings, short) =
+        title_and_count(&run.path.join("vulnerabilities.json")).unwrap_or_default();
+    let title = if instruction.is_empty() {
+        short.as_str()
+    } else {
+        instruction
+    };
+    json!({"run_name":run.name,"target":target,"started_at":field("start_time").unwrap_or(""),
+        "ended_at":field("end_time").unwrap_or(""),"status":field("status").unwrap_or("unknown"),
+        "findings":findings,"title":title})
+}
+
+pub fn summaries(base: &Path) -> Result<()> {
+    let rows: Vec<_> = enumerate(base, true)?.iter().map(picker_row).collect();
+    serde_json::to_writer(std::io::stdout().lock(), &rows)?;
     Ok(())
 }

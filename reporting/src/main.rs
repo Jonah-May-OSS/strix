@@ -229,6 +229,9 @@ fn run() -> Result<()> {
                 render::executive(&body, time::OffsetDateTime::now_utc())?.as_bytes(),
             )?);
         }
+        Some("viewer-data") if args.len() == 3 && args[1] == "summaries" => {
+            return history::summaries(Path::new(&args[2]))
+        }
         Some("viewer-data") if args.len() == 3 && args[1] == "history" => {
             return history::viewer_history(Path::new(&args[2]))
         }

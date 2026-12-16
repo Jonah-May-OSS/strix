@@ -58,11 +58,7 @@ fn deliver(
         return Err("missing metadata".into());
     }
     let record: Value = serde_json::from_slice(&fs::read(path)?)?;
-    if !matches!(
-        record["status"].as_str(),
-        Some("completed" | "failed" | "stopped" | "interrupted")
-    ) || record["end_time"].as_str().is_none_or(str::is_empty)
-    {
+    if !strix_viewer::finished(&record) {
         return Ok(json!({"error":"run_not_finished"}));
     }
     let name = record["run_name"]

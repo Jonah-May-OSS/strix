@@ -161,3 +161,22 @@ def test_title_is_the_instruction_else_the_most_severe_finding(tmp_path: Path) -
         "focus on auth",
         "SQL injection",
     ]
+
+
+def test_large_saved_summary_matches_small_artifact(tmp_path: Path) -> None:
+    base = tmp_path / "strix_runs"
+    _write_run(base, "saved", {}, modified=1)
+    path = base / "saved" / "vulnerabilities.json"
+    rows = [{"severity": "low", "title": "First"}, {"severity": "high", "title": "Second (extra)"}]
+    path.write_text(json.dumps(rows), encoding="utf-8")
+    [small] = list_run_summaries(cwd=tmp_path)
+    assert small.findings == 2
+    assert small.title == "Second"
+    rows[0]["description"] = "x" * (4 * 1024 * 1024)
+    path.write_text(json.dumps(rows), encoding="utf-8")
+    assert list_run_summaries(cwd=tmp_path) == [small]
+    with path.open("a", encoding="utf-8") as file:
+        file.write("trailing")
+    [damaged] = list_run_summaries(cwd=tmp_path)
+    assert damaged.findings == 0
+    assert damaged.title == ""

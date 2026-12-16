@@ -77,6 +77,14 @@ fn read(root: &Path, name: &str) -> Result<String> {
     }
 }
 
+/// A saved report is complete only with a terminal status and an end time.
+pub fn finished(record: &Value) -> bool {
+    matches!(
+        record["status"].as_str(),
+        Some("completed" | "stopped" | "failed" | "interrupted")
+    ) && record["end_time"].as_str().is_some_and(|s| !s.is_empty())
+}
+
 fn summary_with_graph(root: &Path, include_graph: bool) -> Result<Value> {
     let record = read(root, RUN)?;
     let mut run: Value = if record.is_empty() {
@@ -99,12 +107,7 @@ fn summary_with_graph(root: &Path, include_graph: bool) -> Result<Value> {
             .as_object()
             .map_or(0, |v| v.len())
     };
-    let done = record.is_empty()
-        || (matches!(
-            run["status"].as_str(),
-            Some("completed" | "stopped" | "failed" | "interrupted")
-        ) && run["end_time"].as_str().is_some_and(|s| !s.is_empty()));
-    run["finished"] = json!(done);
+    run["finished"] = json!((include_graph && record.is_empty()) || finished(&run));
     if include_graph {
         run["viewer_agent_count"] = json!(count);
     }
@@ -115,7 +118,7 @@ fn summary_with_graph(root: &Path, include_graph: bool) -> Result<Value> {
 pub fn saved(root: &Path, kind: &str, mut out: impl Write) -> Result<()> {
     let root = root.canonicalize()?;
     let names: &[&str] = match kind {
-        "run" => &[RUN],
+        "run" | "display" => &[RUN],
         "viewer" => &[RUN, GRAPH],
         "report" => &[REPORT],
         "vulnerabilities" => &[FINDINGS],
@@ -136,13 +139,23 @@ pub fn saved(root: &Path, kind: &str, mut out: impl Write) -> Result<()> {
         }
         out.write_all(rows.as_bytes())?;
     } else {
-        let data = match kind {
+        let mut data = match kind {
             "report" => json!({"markdown":read(&root,REPORT)?}),
             _ if before[0].is_none() => json!({"finished":false}),
             _ => summary_with_graph(&root, kind == "viewer")?,
         };
         if snapshot(&root, names)? != before {
             return Err("report changed".into());
+        }
+        if kind == "display" {
+            let label = match (data["finished"].as_bool(), data["status"].as_str()) {
+                (Some(true), Some("failed")) => "[#ef4444]failed[/]",
+                (Some(true), Some("stopped")) => "[#eab308]stopped[/]",
+                (Some(true), Some("interrupted")) => "[#eab308]interrupted[/]",
+                (Some(true), Some("completed")) => "[#22c55e]finished[/]",
+                _ => "[#eab308]live[/]",
+            };
+            data["state_label"] = json!(label);
         }
         serde_json::to_writer(&mut out, &data)?;
     }

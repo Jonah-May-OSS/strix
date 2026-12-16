@@ -68,6 +68,15 @@ def run_view(argv: list[str]) -> None:
 
     run_dir = _resolve_run_dir(args.run, console)
 
+    try:
+        summary = read_run_summary(run_dir)
+        state_label = summary["state_label"]
+    except (OSError, ValueError, KeyError) as exc:
+        console.print(
+            "[bold red]Cannot read this run. Check run.json and the strix-report installation.[/]"
+        )
+        raise SystemExit(1) from exc
+
     httpd, url, token = serve(
         run_dir,
         host=args.host,
@@ -80,14 +89,12 @@ def run_view(argv: list[str]) -> None:
     open_url = authorized_url(url, token)
 
     run_name = run_dir.name
-    summary = read_run_summary(run_dir)
     live = not summary.get("finished", False)
 
     from strix.telemetry import posthog
 
     posthog.viewer_opened(source="cli", live=live)
 
-    state_label = _state_label(summary)
     console.print()
     console.print(f"Serving [bold white]{run_name}[/] ({state_label}) at:")
     # Print the URL alone on its own line with soft_wrap so Rich never inserts a
@@ -105,18 +112,6 @@ def run_view(argv: list[str]) -> None:
     finally:
         httpd.shutdown()
         httpd.server_close()
-
-
-def _state_label(summary: dict[str, object]) -> str:
-    if not summary.get("finished", False):
-        return "[#eab308]live[/]"
-
-    status = summary.get("status")
-    if status == "failed":
-        return "[#ef4444]failed[/]"
-    if status in {"stopped", "interrupted"}:
-        return f"[#eab308]{status}[/]"
-    return "[#22c55e]finished[/]"
 
 
 def _resolve_run_dir(run: str | None, console: Console) -> Path:
