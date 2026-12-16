@@ -161,8 +161,14 @@ mod tests {
         .unwrap();
         let data: Value = serde_json::from_slice(&captured).unwrap();
         assert_eq!(data.as_object().unwrap().len(), 5);
+        assert_eq!(data["filename"], "strix-report-sample.pdf");
+        assert_eq!(data["run_name"], "sample");
+        assert_eq!(data["target"], "unknown target");
         assert_eq!(data["token"], "fixture");
         let password = result["password"].as_str().unwrap();
+        assert_eq!(password.len(), 32);
+        let next = deliver(&root, request(), |_, _, _| Ok(200)).unwrap();
+        assert_ne!(next["password"], password);
         assert!(!String::from_utf8(captured).unwrap().contains(password));
         let mut doc = lopdf::Document::load_mem(
             &STANDARD

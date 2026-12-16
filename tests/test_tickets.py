@@ -38,8 +38,6 @@ def report(tmp_path: Path) -> Path:
 
 @pytest.fixture(autouse=True)
 def post(monkeypatch: pytest.MonkeyPatch) -> Mock:
-    # Exercise the legacy source-only client without launching a real sender.
-    monkeypatch.setenv("STRIX_REPORT_BIN", "disabled")
     mock = Mock()
     monkeypatch.setattr(requests, "post", mock)
     for key in ("GITHUB_TOKEN", "JIRA_EMAIL", "JIRA_API_TOKEN", "STRIX_REQUIRE_PQC"):
@@ -48,38 +46,27 @@ def post(monkeypatch: pytest.MonkeyPatch) -> Mock:
 
 
 def preview(
-    args: list[str], capsys: pytest.CaptureFixture[str], post: Mock
+    args: list[str], capfd: pytest.CaptureFixture[str], post: Mock
 ) -> tuple[dict[str, Any], str]:
     assert run_ticket(args) == 0
     post.assert_not_called()
-    output = capsys.readouterr()
+    output = capfd.readouterr()
     assert "OMIT_" not in output.out
     return json.loads(output.out), output.err.split()[-1]
 
 
-def test_github(
-    report: Path, capsys: pytest.CaptureFixture[str], post: Mock, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_github(report: Path, capfd: pytest.CaptureFixture[str], post: Mock) -> None:
     args = ["github", str(report.parent), "vuln-0001", "--repo", "org/demo"]
-    draft, digest = preview(args, capsys, post)
+    draft, digest = preview(args, capfd, post)
     assert draft["url"] == "https://api.github.com/repos/org/demo/issues"
     assert "\n    ![image]" in draft["payload"]["body"]
     assert "Upgrade\n    Verify" in draft["payload"]["body"]
-    monkeypatch.setenv("GITHUB_TOKEN", "example")
-    post.return_value.status_code = 201
-    post.return_value.json.return_value = {"number": 42}
-    assert run_ticket([*args, "--submit", digest]) == 0
-    assert capsys.readouterr().out.strip() == "https://github.com/org/demo/issues/42"
-    post.assert_called_once()
-    assert post.call_args.args == (draft["url"],)
-    assert post.call_args.kwargs["headers"]["Authorization"] == "Bearer example"
-    assert post.call_args.kwargs["json"] == draft["payload"]
-    assert post.call_args.kwargs["allow_redirects"] is False
+    assert len(digest) == 64
+    assert run_ticket([*args, "--submit", digest]) == 1
+    post.assert_not_called()
 
 
-def test_jira(
-    report: Path, capsys: pytest.CaptureFixture[str], post: Mock, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_jira(report: Path, capfd: pytest.CaptureFixture[str], post: Mock) -> None:
     args = [
         "jira",
         str(report),
@@ -91,31 +78,25 @@ def test_jira(
         "--issue-type",
         "Bug",
     ]
-    draft, digest = preview(args, capsys, post)
+    draft, digest = preview(args, capfd, post)
     assert draft["url"] == "https://demo.atlassian.net/rest/api/3/issue"
     fields = draft["payload"]["fields"]
     assert fields["project"] == {"key": "SEC"}
     assert fields["issuetype"] == {"name": "Bug"}
     assert fields["description"]["type"] == "doc"
     assert fields["description"]["version"] == 1
-    monkeypatch.setenv("JIRA_EMAIL", "demo@example.org")
-    monkeypatch.setenv("JIRA_API_TOKEN", "example")
-    post.return_value.status_code = 201
-    post.return_value.json.return_value = {"key": "SEC-12"}
-    assert run_ticket([*args, "--submit", digest]) == 0
-    assert capsys.readouterr().out.strip() == "https://demo.atlassian.net/browse/SEC-12"
-    assert post.call_args.kwargs["auth"] == ("demo@example.org", "example")
-    assert post.call_args.kwargs["json"] == draft["payload"]
+    assert len(digest) == 64
+    assert run_ticket([*args, "--submit", digest]) == 1
+    post.assert_not_called()
 
 
 def test_changed_preview_and_missing_credentials(
-    report: Path, capsys: pytest.CaptureFixture[str], post: Mock, monkeypatch: pytest.MonkeyPatch
+    report: Path, capfd: pytest.CaptureFixture[str], post: Mock
 ) -> None:
     args = ["github", str(report), "vuln-0001", "--repo", "org/demo"]
-    _, digest = preview(args, capsys, post)
+    _, digest = preview(args, capfd, post)
     submit = ["--submit", digest]
     assert run_ticket(args + submit) == 1
-    monkeypatch.setenv("GITHUB_TOKEN", "example")
     assert run_ticket([*args[:-1], "other/demo", *submit]) == 1
     report.write_text(report.read_text().replace("Update dependency", "Changed"))
     assert run_ticket(args + submit) == 1
@@ -137,22 +118,9 @@ def test_bad_site(report: Path, post: Mock, site: str) -> None:
     post.assert_not_called()
 
 
-@pytest.mark.parametrize("status", [302, 403, 422, 500, 201, None])
-def test_submit_failure(
-    report: Path,
-    capsys: pytest.CaptureFixture[str],
-    post: Mock,
-    monkeypatch: pytest.MonkeyPatch,
-    status: int | None,
+def test_missing_binary_never_uses_python_sender(
+    report: Path, post: Mock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    args = ["github", str(report), "vuln-0001", "--repo", "org/demo"]
-    _, digest = preview(args, capsys, post)
-    monkeypatch.setenv("GITHUB_TOKEN", "example")
-    if status:
-        post.return_value.status_code = status
-        post.return_value.json.return_value = {}
-    else:
-        post.side_effect = requests.Timeout("private details")
-    assert run_ticket([*args, "--submit", digest]) == 1
-    post.assert_called_once()
-    assert "private details" not in capsys.readouterr().err
+    monkeypatch.setenv("STRIX_REPORT_BIN", "unavailable")
+    assert run_ticket(["github", str(report), "vuln-0001", "--repo", "org/demo"]) == 1
+    post.assert_not_called()

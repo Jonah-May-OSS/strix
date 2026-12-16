@@ -42,28 +42,24 @@ def run_native(command: list[str], data: bytes | None = None) -> bytes:
     ).stdout
 
 
-def saved_data(root: Path, kind: str) -> bytes | None:
+def saved_data(root: Path, kind: str) -> bytes:
     """Return an authorized snapshot as JSON without loading it into Python objects."""
     binary = executable("strix-report", "STRIX_REPORT_BIN")
     if binary is None:
-        return None
+        raise FileNotFoundError("Install strix-report or configure STRIX_REPORT_BIN")
     try:
         return run_native([str(binary), "viewer-data", kind, str(root.absolute())])
     except subprocess.SubprocessError as exc:
         raise ValueError("Report unavailable") from exc
 
 
-def deliver_report(run_dir: Path, token: str, run_name: str, target: str) -> tuple[str, str]:
+def deliver_report(run_dir: Path, token: str) -> tuple[str, str]:
     """Send once after the viewer has authorized this completed run."""
     from strix.interface.viewer import auth  # noqa: PLC0415
 
     binary = executable("strix-report", "STRIX_REPORT_BIN")
     if binary is None:
-        from strix.interface.viewer.report_pdf import build_encrypted_report  # noqa: PLC0415
-
-        body, secret, name = build_encrypted_report(run_dir)
-        auth.report_send(token, body, name, run_name, target)
-        return secret, name
+        raise FileNotFoundError("Install strix-report or configure STRIX_REPORT_BIN")
 
     mode = os.getenv("STRIX_REQUIRE_PQC", "0")
     url = auth.relay_url()
@@ -74,7 +70,7 @@ def deliver_report(run_dir: Path, token: str, run_name: str, target: str) -> tup
         raw = run_native([str(binary), "deliver", str(run_dir.absolute()), "--submit"], request)
         result = json.loads(raw)
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
-        # Delivery may already have happened. Never retry via the Python sender.
+        # Delivery may already have happened. Do not retry automatically.
         raise auth.RelayError("unavailable") from exc
     if not isinstance(result, dict):
         raise auth.RelayError("unavailable")

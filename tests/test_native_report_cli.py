@@ -7,15 +7,11 @@ import json
 import os
 import subprocess
 import sys
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import pytest
 
 from strix.interface.viewer import findings, native
-
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 
 pytestmark = pytest.mark.skipif(not os.getenv("STRIX_REPORT_BIN"), reason="needs native reporter")
@@ -90,7 +86,7 @@ def test_packaged_binary_precedes_sibling(tmp_path: Path, monkeypatch: pytest.Mo
 
 
 def test_reuse_native_index(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(findings, "_objects", lambda *_: pytest.fail("Python parsed findings"))
+    monkeypatch.setattr(Path, "read_text", lambda *_: pytest.fail("Python parsed findings"))
     path = tmp_path / "vulnerabilities.json"
     path.write_text('[{"id":"a","title":"Inventory","severity":"high"}]')
     cache = findings.Findings()

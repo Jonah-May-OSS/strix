@@ -1,5 +1,5 @@
 # ruff: noqa: INP001
-"""Adapter for the actual reporting functions at the repository root."""
+"""Adapter for the actual reporting functions from the archived revision."""
 
 import argparse
 import json
@@ -8,6 +8,10 @@ from pathlib import Path
 
 
 def main() -> None:
+    baseline = Path("benchmarks/rust-report/target/baseline").resolve()
+    if not (baseline / "strix").is_dir():
+        raise SystemExit("Extract the Python baseline as described in the benchmark README")
+    sys.path.insert(0, str(baseline))
     mode, name, *extra = sys.argv[1:]
     path = Path(name)
     if mode in {"github", "jira"}:

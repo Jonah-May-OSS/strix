@@ -17,7 +17,6 @@ if TYPE_CHECKING:
 
 _PROBE = """
 import json, sys, time
-from pathlib import Path
 
 operation, directory = sys.argv[1:]
 start = time.perf_counter()
@@ -34,9 +33,13 @@ if operation == "ticket":
     else:
         raise RuntimeError("Preview failed to exit")
 else:
-    from strix.interface.viewer.report_pdf import build_encrypted_report
-    pdf, password, _ = build_encrypted_report(Path(directory))
-    assert password and pdf.startswith(b"%PDF-")
+    from strix.interface.viewer.native import executable, run_native
+    blocked.update({"requests", "reportlab", "pypdf"})
+    binary = executable("strix-report", "STRIX_REPORT_BIN")
+    assert binary
+    args = [str(binary), "pdf", directory, "--password-stdin", "-o", "-"]
+    pdf = run_native(args, b"fixture-password")
+    assert pdf.startswith(b"%PDF-") and b"/Encrypt" in pdf
 elapsed = time.perf_counter() - start
 unexpected = blocked.intersection(sys.modules)
 if unexpected:

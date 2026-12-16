@@ -3,6 +3,7 @@
 
 import json
 import os
+import runpy
 import shutil
 import statistics
 import sys
@@ -14,12 +15,13 @@ from strix.interface.viewer.findings import Findings
 
 
 ROOT = Path("benchmarks/rust-report/target")
+Baseline = runpy.run_path(str(ROOT / "baseline/strix/interface/viewer/findings.py"))["Findings"]
 NATIVE = (ROOT / "report-bench").resolve()
 
 
 def measure(root: Path, native: bool) -> tuple[list[float], str]:
     os.environ["STRIX_REPORT_BIN"] = str(NATIVE) if native else "disabled"
-    cache = Findings()
+    cache = Findings() if native else Baseline()
     times = []
     results = []
     try:
@@ -29,7 +31,8 @@ def measure(root: Path, native: bool) -> tuple[list[float], str]:
             times.append((time.perf_counter() - start) * 1000)
             results.append(data)
     finally:
-        cache.close()
+        if isinstance(cache, Findings):
+            cache.close()
     return times, json.dumps(results, sort_keys=True)
 
 

@@ -108,13 +108,7 @@ fn send(provider: &str, url: &str, body: &[u8]) -> Result<Vec<u8>> {
         .header("User-Agent", "strix-report")
         .send(body)
         .map_err(|_| "submission outcome unknown, check the tracker before retrying")?;
-    if response.status().as_u16() != 201 {
-        return Err(format!(
-            "tracker returned HTTP {}, check before retrying",
-            response.status().as_u16()
-        )
-        .into());
-    }
+    validate_status(response.status().as_u16())?;
     response
         .body_mut()
         .with_config()
@@ -123,7 +117,23 @@ fn send(provider: &str, url: &str, body: &[u8]) -> Result<Vec<u8>> {
         .map_err(|_| "created without a readable receipt, check the tracker before retrying".into())
 }
 
+fn validate_status(status: u16) -> Result<()> {
+    if status != 201 {
+        return Err(format!("tracker returned HTTP {}, check before retrying", status).into());
+    }
+    Ok(())
+}
+
 pub fn process(opts: &Options, payload: &[u8], out: &mut dyn Write) -> Result<()> {
+    process_with(opts, payload, out, send)
+}
+
+fn process_with(
+    opts: &Options,
+    payload: &[u8],
+    out: &mut dyn Write,
+    submit: impl FnOnce(&str, &str, &[u8]) -> Result<Vec<u8>>,
+) -> Result<()> {
     let Some(target) = &opts.target else {
         return Ok(out.write_all(payload)?);
     };
@@ -141,7 +151,7 @@ pub fn process(opts: &Options, payload: &[u8], out: &mut dyn Write) -> Result<()
             return Err("preview mismatch, review the destination and content again".into())
         }
         Some(_) => {
-            let response = send(&opts.mode, &url, payload)?;
+            let response = submit(&opts.mode, &url, payload)?;
             writeln!(out, "{}", receipt(&opts.mode, target, &response)?)?;
         }
     }
@@ -151,6 +161,65 @@ pub fn process(opts: &Options, payload: &[u8], out: &mut dyn Write) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn submit_only_reviewed_content() -> Result<()> {
+        for (args, url, response, link) in [
+            (
+                vec!["github", "file", "id", "--repo", "a/b"],
+                "https://api.github.com/repos/a/b/issues",
+                r#"{"number":2}"#,
+                "https://github.com/a/b/issues/2",
+            ),
+            (
+                vec![
+                    "jira",
+                    "file",
+                    "id",
+                    "--site",
+                    "demo.atlassian.net",
+                    "--project",
+                    "OPS",
+                ],
+                "https://demo.atlassian.net/rest/api/3/issue",
+                r#"{"key":"OPS-12"}"#,
+                "https://demo.atlassian.net/browse/OPS-12",
+            ),
+        ] {
+            let mut opts = Options::parse(args.into_iter().map(String::from).collect())?;
+            let payload = br#"{"summary":"Reviewed"}"#;
+            let mut out = vec![];
+            process_with(&opts, payload, &mut out, |_, _, _| {
+                panic!("preview submitted")
+            })?;
+            assert_eq!(serde_json::from_slice::<Value>(&out)?["url"], url);
+            opts.submit = Some(format!(
+                "{:x}",
+                Sha256::digest(out.strip_suffix(b"\n").unwrap())
+            ));
+            out.clear();
+            assert!(process_with(&opts, b"{}", &mut out, |_, _, _| panic!(
+                "changed payload submitted"
+            ))
+            .is_err());
+            process_with(&opts, payload, &mut out, |provider, destination, body| {
+                assert_eq!(provider, opts.mode);
+                assert_eq!(destination, url);
+                assert_eq!(body, payload);
+                Ok(response.as_bytes().to_vec())
+            })?;
+            assert_eq!(String::from_utf8(out)?.trim(), link);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn require_creation_status() {
+        for status in [200, 202, 302, 403, 422, 500] {
+            assert!(validate_status(status).is_err());
+        }
+        assert!(validate_status(201).is_ok());
+    }
+
     #[test]
     fn validate_receipts() {
         assert_eq!(

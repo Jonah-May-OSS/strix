@@ -10,7 +10,6 @@ import pytest
 import requests
 
 from strix.interface import report_tls
-from strix.interface.tickets import _submit
 from strix.interface.viewer import auth
 
 
@@ -24,8 +23,6 @@ def test_strict_reporting_never_retries_with_platform_tls(
     send = Mock(side_effect=AssertionError("unexpected HTTP request"))
     monkeypatch.setattr(requests.Session, "send", send)
     monkeypatch.setattr(ssl, "SSLContext", lambda _: Mock(spec=["minimum_version"]))
-    with pytest.raises(report_tls.ReportTLSError):
-        _submit("github", "https://api.github.com/repos/example/demo/issues", {})
     with pytest.raises(auth.RelayError) as caught:
         auth.otp_start("fixture@example.invalid")
     assert caught.value.code == "strict_tls_unavailable"

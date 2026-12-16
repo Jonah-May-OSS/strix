@@ -44,7 +44,8 @@ jobs:
       - uses: ./.github/actions/setup-python-env
         with:
           python-version: ${{ matrix.python-version }}
-      - run: uv run --frozen pytest -q
+      - run: cargo build --locked --manifest-path reporting/Cargo.toml
+      - run: STRIX_REPORT_BIN="$PWD/reporting/target/debug/strix-report" uv run --frozen pytest -q
 
   standalone-report:
     runs-on: ubuntu-latest

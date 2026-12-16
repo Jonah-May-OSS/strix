@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 import pytest
 
 from strix.interface.tui import approval_history
+from strix.interface.tui.live_view import TuiLiveView
 from strix.interface.viewer import server, transcript
 
 
@@ -26,7 +27,7 @@ def test_requires_trusted_absolute_binary(tmp_path: Path, monkeypatch: pytest.Mo
     assert transcript.native_transcript(tmp_path) is None
 
 
-def test_failed_reader_falls_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_failed_reader_returns_no_payload(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     broken = tmp_path / "broken"
     broken.write_bytes(b"not an executable")
     monkeypatch.setenv("STRIX_TRANSCRIPT_BIN", str(broken))
@@ -38,9 +39,6 @@ def test_native_response(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
     approval_history.record_approval_history(tmp_path, "demo", "Reviewed")
     monkeypatch.setattr(
         server, "native_transcript", lambda _: b'{"agents":[],"events":[{"id":"demo"}]}'
-    )
-    monkeypatch.setattr(
-        server, "build_run_state", lambda _: pytest.fail("unexpected Python replay")
     )
     httpd, url, token = server.serve(tmp_path, open_browser=False)
     conn = HTTPConnection("127.0.0.1", urlsplit(url).port, timeout=5)
@@ -123,7 +121,9 @@ def test_native_matches_python_with_open_wal(tmp_path: Path) -> None:
         native = transcript.native_transcript(tmp_path)
         assert native
         actual = json.loads(native)
-        expected = transcript.build_run_state(tmp_path)
+        view = TuiLiveView()
+        view.hydrate_from_run_dir(tmp_path)
+        expected = {"agents": list(view.agents.values()), "events": view.events}
         for data in (actual, expected):
             for agent in data["agents"]:
                 del agent["created_at"], agent["updated_at"]

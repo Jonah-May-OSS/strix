@@ -9,6 +9,7 @@ default = ["unicode-font"]
 unicode-font = ["dep:dejavu", "dep:ttf-parser"]
 
 [dependencies]
+time = { version = "0.3", features = ["parsing"] }
 strix-viewer = { path = "viewer" }
 lopdf = { version = "0.48", default-features = false }
 dejavu = { version = "2.37", optional = true }

@@ -294,3 +294,16 @@ fn viewer_data_is_scoped_and_preserves_saved_content() {
         .status
         .success());
 }
+
+#[test]
+fn invalid_unicode_cannot_publish_partial_pdf() {
+    let fixture = Fixture::new("unicode-error");
+    fs::write(
+        fixture.0.join("example/vulnerabilities.json"),
+        r#"[{},{"title":"\ud800"}]"#,
+    )
+    .unwrap();
+    let result = fixture.invoke(&["pdf", "example", "-o", "invalid.pdf"]);
+    assert!(!result.status.success());
+    assert!(!fixture.0.join("invalid.pdf").exists());
+}

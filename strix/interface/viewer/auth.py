@@ -11,7 +11,6 @@ expiry when a report is actually sent.
 
 from __future__ import annotations
 
-import base64
 import contextlib
 import json
 import logging
@@ -31,7 +30,6 @@ logger = logging.getLogger(__name__)
 AUTH_PATH = Path.home() / ".strix" / "viewer-auth.json"
 
 _OTP_TIMEOUT = 15
-_SEND_TIMEOUT = 30
 
 
 class RelayError(Exception):
@@ -226,37 +224,6 @@ def feedback_submit(email: str, message: str) -> None:
     raise RelayError("unavailable")
 
 
-def report_send(
-    token: str,
-    pdf_bytes: bytes,
-    filename: str,
-    run_name: str,
-    target: str,
-) -> None:
-    """Forward the encrypted PDF to the relay for delivery.
-
-    The report password is NEVER part of this payload; only the encrypted PDF
-    bytes travel to the relay.
-    """
-    payload = {
-        "token": token,
-        "pdf_base64": base64.b64encode(pdf_bytes).decode("ascii"),
-        "filename": filename,
-        "run_name": run_name,
-        "target": target,
-    }
-    status, _ = _post_json("/api/oss/report/send", payload, timeout=_SEND_TIMEOUT)
-    if status == 200:
-        return
-    if status == 401:
-        raise RelayError("reverify")
-    if status == 413:
-        raise RelayError("too_large")
-    if status == 403:
-        raise RelayError("forbidden")
-    raise RelayError("unavailable")
-
-
 __all__ = [
     "AUTH_PATH",
     "RelayError",
@@ -267,6 +234,5 @@ __all__ = [
     "otp_verify",
     "read_auth",
     "relay_url",
-    "report_send",
     "write_auth",
 ]

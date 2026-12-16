@@ -183,7 +183,7 @@ hiddenimports += collect_submodules('rich')
 hiddenimports += collect_submodules('pydantic')
 hiddenimports += collect_submodules('pygments')
 excludes = [
-    'reportlab', 'pypdf', 'strix.interface.viewer.report_pdf',
+    'reportlab', 'pypdf',
     # Sandbox-only packages
     'playwright',
     'playwright.sync_api',

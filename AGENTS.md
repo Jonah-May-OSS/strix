@@ -63,7 +63,8 @@ Target-specific workflows built on the same engine:
 
 - Python 3.12+, managed with `uv`. Install dev deps: `make dev-install`.
 - Lint/format/type-check/security, all in one: `make check-all` (ruff, mypy, bandit).
-- Tests: `uv run pytest`.
+- For reporting tests, build with `cargo build --locked --manifest-path reporting/Cargo.toml` and set `STRIX_REPORT_BIN` to the absolute path of the resulting `reporting/target/debug/strix-report` executable (add `.exe` on Windows). Run `uv run pytest`.
+- For component migrations, remove superseded Python implementations and dependencies in the same PR as the replacement. Port behavior tests to the new runtime, retain integration tests for Python callers, and benchmark against a pinned Git revision before requesting review.
 - Run from source: `uv run strix --target <target>`.
 - Layout: `strix/agents` (agent graph + prompts), `strix/tools` (proxy, browser, terminal, scanners), `strix/runtime` (Docker sandbox), `strix/report` (findings, SARIF), `strix/skills` (internal knowledge packs the pentest agents load — different from the consumer skills in `skills/`), `strix/interface` (CLI/TUI), `containers/` (sandbox image).
 - Pre-commit hooks: `make pre-commit` (or `uv run pre-commit install`).

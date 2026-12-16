@@ -15,6 +15,10 @@ ROOT = Path("benchmarks/rust-report/target")
 REFERENCE = """
 import json, sys
 from pathlib import Path
+baseline = Path("benchmarks/rust-report/target/baseline").resolve()
+if not (baseline / "strix").is_dir():
+    raise SystemExit("Extract the Python baseline as described in the benchmark README")
+sys.path.insert(0, str(baseline))
 from strix.report.writer import write_vulnerabilities
 source, dest = map(Path, sys.argv[1:])
 dest.mkdir()

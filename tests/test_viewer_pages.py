@@ -32,8 +32,11 @@ def test_summary_and_sorted_pages(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     assert summary and summary["total"] == 52 and summary["items"] == []
     assert summary["counts"] == {"critical": 1, "high": 50, "medium": 0, "low": 1}
     assert cache.counts(tmp_path) == summary["counts"]
-    monkeypatch.setattr(findings, "_index", lambda *_: pytest.fail("reindexed unchanged file"))
-    assert cache.page(tmp_path, 0, None, tag) == (tag, None)
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            findings.ReportPages, "read", lambda *_: pytest.fail("reindexed unchanged file")
+        )
+        assert cache.page(tmp_path, 0, None, tag) == (tag, None)
     page_tag, page = cache.page(tmp_path, 1, None, tag)
     assert page and len(page["items"]) == 50 and page_tag != tag
     assert page["items"][0]["id"] == "last"
@@ -75,14 +78,13 @@ def test_invalid_files_recover(tmp_path: Path, bad: str) -> None:
     assert cache.counts(tmp_path)["low"] == 0
 
 
-def test_boundaries_and_bom(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    text = ' [ {"title":"🌎 } 例","id":"a"},\r\n {"id":"b","title":"two"} ] '
+@pytest.mark.parametrize("padding", [0, 131068, 131072, 262144])
+def test_boundaries_and_bom(tmp_path: Path, padding: int) -> None:
+    text = " " * padding + ' [ {"title":"🌎 } 例","id":"a"},\r\n {"id":"b","title":"two"} ] '
     (tmp_path / "vulnerabilities.json").write_bytes(text.encode("utf-8-sig"))
-    for chunk in range(1, len(text) + 2):
-        monkeypatch.setattr(findings, "_CHUNK", chunk)
-        _, page = findings.Findings().page(tmp_path, 1, "b", None)
-        assert page and page["items"][0]["title"] == "🌎 } 例"
-        assert page["detail"]["title"] == "two"
+    _, page = findings.Findings().page(tmp_path, 1, "b", None)
+    assert page and page["items"][0]["title"] == "🌎 } 例"
+    assert page["detail"]["title"] == "two"
 
 
 def test_etags_follow_access_checks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

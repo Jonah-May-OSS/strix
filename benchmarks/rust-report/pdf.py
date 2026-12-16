@@ -19,6 +19,10 @@ ROOT = Path("benchmarks/rust-report/target")
 REFERENCE = """
 import sys
 from pathlib import Path
+baseline = Path("benchmarks/rust-report/target/baseline").resolve()
+if not (baseline / "strix").is_dir():
+    raise SystemExit("Extract the Python baseline as described in the benchmark README")
+sys.path.insert(0, str(baseline))
 from strix.interface.viewer.report_pdf import generate_report_pdf, encrypt_pdf
 sys.stdout.buffer.write(encrypt_pdf(generate_report_pdf(Path(sys.argv[1])), sys.stdin.read()))
 """

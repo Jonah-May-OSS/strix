@@ -32,8 +32,7 @@ def deliver(directory: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[int, dict
     )
     monkeypatch.setattr(auth, "relay_url", lambda: "https://example.invalid")
     relay = Mock()
-    monkeypatch.setattr(auth, "report_send", relay)
-    monkeypatch.setitem(sys.modules, "strix.interface.viewer.report_pdf", None)
+    monkeypatch.setattr(auth, "_post_json", relay)
     httpd, url, token = server.serve(directory, open_browser=False)
     conn = HTTPConnection("127.0.0.1", urlsplit(url).port, timeout=15)
     try:
@@ -123,7 +122,8 @@ def test_pdf_text_and_fonts(tmp_path: Path) -> None:
         fonts = resources["/Font"]
         if title.startswith("Résumé"):
             assert len(body) < 10000
-            assert list(fonts) == ["/F"]
+            assert set(fonts) == {"/F", "/B"}
+            assert fonts["/B"]["/BaseFont"] == "/Helvetica-Bold"
         if title.startswith("Report") and "/U" not in fonts:
             assert r"\u{394}" in text
         else:
@@ -138,22 +138,61 @@ def test_invalid_report_stops_before_delivery(
     (tmp_path / "vulnerabilities.json").write_text("[{}] trailing")
     monkeypatch.setattr(auth, "relay_url", lambda: "https://example.invalid")
     with pytest.raises(ValueError, match="Native rendering failed"):
-        native.deliver_report(tmp_path, "fixture", "sample", "fixture")
+        native.deliver_report(tmp_path, "fixture")
 
 
-def test_python_delivery_without_executable(
+def test_missing_native_renderer_stops_delivery(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from strix.interface.viewer import report_pdf  # noqa: PLC0415
-
     monkeypatch.setenv("STRIX_REPORT_BIN", "unavailable")
-    monkeypatch.setattr(
-        report_pdf, "build_encrypted_report", lambda _: (b"encrypted", "secret", "sample.pdf")
+    with pytest.raises(FileNotFoundError):
+        native.deliver_report(tmp_path, "fixture")
+
+
+@pytest.mark.skipif(not os.getenv("STRIX_REPORT_BIN"), reason="requires Rust reporter")
+def test_native_saved_sections(tmp_path: Path) -> None:
+    record = {
+        "run_name": "Inventory review",
+        "targets_info": [{"original": "catalog.example.invalid"}],
+        "status": "completed",
+        "scan_mode": "review",
+        "start_time": "2026-12-01T10:00:00Z",
+        "end_time": "2026-12-01T11:30:00Z",
+        "scan_results": {
+            "executive_summary": "Archived inventory",
+            "methodology": "Records sampled",
+            "technical_analysis": "Category review",
+            "recommendations": "Keep a retention log",
+        },
+    }
+    (tmp_path / "run.json").write_text(json.dumps(record))
+    (tmp_path / "vulnerabilities.json").write_text(
+        json.dumps([{"id": "a", "title": "One item", "description": "****** <b><i></b></i>"}])
     )
-    relay = Mock()
-    monkeypatch.setattr(auth, "report_send", relay)
-    assert native.deliver_report(tmp_path, "fixture", "sample", "target") == (
-        "secret",
-        "sample.pdf",
-    )
-    relay.assert_called_once_with("fixture", b"encrypted", "sample.pdf", "sample", "target")
+
+    def render() -> str:
+        body = native.run_native(
+            [os.environ["STRIX_REPORT_BIN"], "pdf", str(tmp_path), "--password-stdin", "-o", "-"],
+            b"private-test-password",
+        )
+        pdf = PdfReader(BytesIO(body))
+        assert pdf.decrypt("private-test-password")
+        return "\n".join(page.extract_text() for page in pdf.pages)
+
+    content = render()
+    for expected in [
+        "Inventory review",
+        "catalog.example.invalid",
+        "Archived inventory",
+        "Records sampled",
+        "Category review",
+        "Keep a retention log",
+        "****** <b><i></b></i>",
+        "2026-12-01T11:30:00Z",
+        "Duration: 1h 30m 0s",
+    ]:
+        assert expected in content
+    (tmp_path / "penetration_test_report.md").write_text("# Final approved copy")
+    content = render()
+    assert "Final approved copy" in content
+    assert "Archived inventory" not in content

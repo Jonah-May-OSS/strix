@@ -158,6 +158,10 @@ fn history(md: &mut String, v: &Value) -> Result<(), &'static str> {
 }
 
 pub fn markdown(row: &Value) -> Result<String, &'static str> {
+    markdown_with_code(row, &text(&row["poc_script_code"]))
+}
+
+pub fn markdown_with_code(row: &Value, code: &str) -> Result<String, &'static str> {
     let dep = &row["dependency_metadata"];
     let title = row["title"].as_str().unwrap_or("Untitled Vulnerability");
     let id = row["id"].as_str().unwrap_or("unknown");
@@ -230,14 +234,13 @@ pub fn markdown(row: &Value) -> Result<String, &'static str> {
         }
     }
     let note = text(&row["poc_description"]);
-    let code = text(&row["poc_script_code"]);
     if !note.is_empty() || !code.is_empty() {
         md.push_str("\n## Proof of Concept\n\n");
         if !note.is_empty() {
             writeln!(md, "{note}\n").unwrap();
         }
         if !code.is_empty() {
-            block(&mut md, &code, "text");
+            block(&mut md, code, "text");
         }
     }
     locations(&mut md, row)?;

@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
-import sys
 import urllib.error
 import urllib.request
 from typing import TYPE_CHECKING
@@ -13,13 +12,9 @@ from urllib.parse import urlsplit
 
 from strix.core.paths import latest_run_dir, runs_base_dir
 from strix.interface.viewer.cli import _state_label, run_view
+from strix.interface.viewer.native import saved_data
 from strix.interface.viewer.server import serve
-from strix.interface.viewer.transcript import (
-    build_run_state,
-    read_report_markdown,
-    read_run_summary,
-    read_vulnerabilities,
-)
+from strix.interface.viewer.transcript import native_transcript, read_run_summary
 
 
 if TYPE_CHECKING:
@@ -126,13 +121,15 @@ def test_viewer_cli_labels_terminal_statuses() -> None:
 
 def test_read_missing_artifacts_return_defaults(tmp_path: Path) -> None:
     run_dir = _make_run(tmp_path, "empty", status="running", end_time=None)
-    assert read_vulnerabilities(run_dir) == []
-    assert read_report_markdown(run_dir) == ""
+    assert json.loads(saved_data(run_dir, "vulnerabilities")) == []
+    assert json.loads(saved_data(run_dir, "report"))["markdown"] == ""
 
 
 def test_build_run_state_from_agents_json(tmp_path: Path) -> None:
     run_dir = _make_run(tmp_path, "graph", status="running", end_time=None)
-    state = build_run_state(run_dir)
+    body = native_transcript(run_dir)
+    assert body
+    state = json.loads(body)
     ids = {a["id"] for a in state["agents"]}
     assert ids == {"root", "child"}
     child = next(a for a in state["agents"] if a["id"] == "child")
@@ -200,7 +197,9 @@ def test_build_run_state_keeps_same_call_id_separate_per_agent(tmp_path: Path) -
             [(agent_id, json.dumps(message)) for agent_id, message in rows],
         )
 
-    state = build_run_state(run_dir)
+    body = native_transcript(run_dir)
+    assert body
+    state = json.loads(body)
     tools = [event for event in state["events"] if event["type"] == "tool"]
 
     assert len(tools) == 2
@@ -774,7 +773,7 @@ def test_server_rejects_path_traversal(tmp_path: Path, monkeypatch: pytest.Monke
         httpd.server_close()
 
 
-def test_missing_pdf_extra_returns_actionable_error(
+def test_missing_native_reporter_returns_actionable_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     run_dir = _make_run(tmp_path, "finished", status="completed", end_time="2026-01-01T00:00:00Z")
@@ -783,8 +782,6 @@ def test_missing_pdf_extra_returns_actionable_error(
         "strix.interface.viewer.auth.read_auth", lambda: {"email": "a@b.com", "token": "t"}
     )
     monkeypatch.setenv("STRIX_REPORT_BIN", "unavailable")
-    monkeypatch.delitem(sys.modules, "strix.interface.viewer.report_pdf", raising=False)
-    monkeypatch.setitem(sys.modules, "pypdf", None)
     httpd, url, token = serve(run_dir, open_browser=False)
     try:
         status, body = _post(url, "/api/report/send", {}, cookie=_session_cookie(url, token))
