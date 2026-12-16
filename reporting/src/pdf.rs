@@ -15,7 +15,35 @@ use std::{
     path::Path,
     sync::Arc,
 };
+#[cfg(feature = "unicode-font")]
 use ttf_parser::Face;
+
+// Standard Helvetica advances in thousandths of an em, indexed by WinAnsi byte.
+const WIDTHS: [u16; 256] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278, 556, 556, 556,
+    556, 556, 556, 556, 556, 556, 556, 278, 278, 584, 584, 584, 556, 1015, 667, 667, 722, 722, 667,
+    611, 778, 722, 278, 500, 667, 556, 833, 722, 778, 667, 778, 722, 667, 611, 722, 667, 944, 667,
+    667, 611, 278, 278, 278, 469, 556, 333, 556, 556, 500, 556, 556, 278, 556, 556, 222, 222, 500,
+    222, 833, 556, 556, 556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584,
+    0, 556, 0, 222, 556, 333, 1000, 556, 556, 333, 1000, 667, 333, 1000, 0, 611, 0, 0, 222, 222,
+    333, 333, 350, 556, 1000, 333, 1000, 500, 333, 944, 0, 500, 667, 278, 333, 556, 556, 556, 556,
+    260, 556, 333, 737, 370, 556, 584, 333, 737, 333, 400, 584, 333, 333, 333, 556, 537, 278, 333,
+    333, 365, 556, 834, 834, 834, 611, 667, 667, 667, 667, 667, 667, 1000, 722, 667, 667, 667, 667,
+    278, 278, 278, 278, 722, 722, 778, 778, 778, 778, 778, 584, 778, 722, 722, 722, 722, 667, 667,
+    611, 556, 556, 556, 556, 556, 556, 889, 500, 556, 556, 556, 556, 278, 278, 278, 278, 556, 556,
+    556, 556, 556, 556, 556, 584, 611, 556, 556, 556, 556, 500, 556, 500,
+];
+
+fn win_ansi(c: char) -> Option<u8> {
+    match c {
+        ' '..='~' | '\u{a0}'..='\u{ff}' => Some(c as u8),
+        _ => "€\0‚ƒ„…†‡ˆ‰Š‹Œ\0Ž\0\0‘’“”•–—˜™š›œ\0žŸ"
+            .chars()
+            .position(|ch| ch != '\0' && ch == c)
+            .map(|i| i as u8 + 128),
+    }
+}
 
 const INK: &str = "0.09 0.16 0.22";
 const MUTED: &str = "0.29 0.38 0.44";
@@ -25,7 +53,9 @@ const WIDTH: f32 = 491.0;
 
 pub struct Report {
     password: String,
+    #[cfg(feature = "unicode-font")]
     face: Face<'static>,
+    #[cfg(feature = "unicode-font")]
     glyphs: BTreeMap<u16, (char, i64)>,
     pages: Vec<String>,
     y: f32,
@@ -64,10 +94,13 @@ impl Report {
                 }
             }
         }
+        #[cfg(feature = "unicode-font")]
         let face = Face::parse(dejavu::sans::regular(), 0).map_err(|_| "invalid embedded font")?;
         let mut report = Self {
             password,
+            #[cfg(feature = "unicode-font")]
             face,
+            #[cfg(feature = "unicode-font")]
             glyphs: BTreeMap::new(),
             pages: vec![],
             y: 0.,
@@ -92,28 +125,54 @@ impl Report {
         self.y = 729.;
     }
 
-    fn glyph(&self, c: char) -> (u16, i64) {
-        let id = self.face.glyph_index(c).unwrap_or_default();
-        (
-            id.0,
-            (self.face.glyph_hor_advance(id).unwrap_or(1000) as f32 * 1000.
-                / self.face.units_per_em() as f32)
-                .round() as i64,
-        )
+    fn glyph(&self, c: char) -> Option<(u16, i64)> {
+        if let Some(code) = win_ansi(c) {
+            return Some((code.into(), WIDTHS[code as usize].into()));
+        }
+        #[cfg(feature = "unicode-font")]
+        {
+            let id = self.face.glyph_index(c)?;
+            let advance = self.face.glyph_hor_advance(id)? as f32;
+            Some((
+                id.0,
+                (advance * 1000. / self.face.units_per_em() as f32).round() as i64,
+            ))
+        }
+        #[cfg(not(feature = "unicode-font"))]
+        None
     }
 
     fn label(&mut self, x: f32, y: f32, size: f32, color: &str, text: &str) {
-        let mut hex = String::new();
+        let mut page = String::new();
+        write!(page, "{color} rg BT {x} {y:.2} Td ").unwrap();
+        let mut previous = None;
         for c in text.chars() {
-            let (id, width) = self.glyph(c);
-            self.glyphs.insert(id, (c, width));
-            write!(hex, "{id:04X}").unwrap();
+            let code = win_ansi(c);
+            let basic = code.is_some();
+            if previous != Some(basic) {
+                if previous.is_some() {
+                    page.push_str("> Tj ");
+                }
+                let font = if basic { "F" } else { "U" };
+                write!(page, "/{font} {size} Tf <").unwrap();
+                previous = Some(basic);
+            }
+            if let Some(code) = code {
+                write!(page, "{code:02X}").unwrap();
+            } else {
+                #[cfg(feature = "unicode-font")]
+                {
+                    let (id, width) = self.glyph(c).unwrap();
+                    self.glyphs.insert(id, (c, width));
+                    write!(page, "{id:04X}").unwrap();
+                }
+            }
         }
-        writeln!(
-            self.pages.last_mut().unwrap(),
-            "{color} rg BT /F {size} Tf {x} {y:.2} Td <{hex}> Tj ET"
-        )
-        .unwrap();
+        if previous.is_some() {
+            page.push_str("> Tj ");
+        }
+        page.push_str("ET\n");
+        self.pages.last_mut().unwrap().push_str(&page);
     }
 
     fn paragraph(&mut self, text: &str, size: f32, color: &str) {
@@ -125,13 +184,18 @@ impl Report {
             for c in word.chars() {
                 if c.is_whitespace() {
                     visible.push(' ');
-                } else if self.face.glyph_index(c).is_some() {
+                } else if self.glyph(c).is_some() {
                     visible.push(c);
                 } else {
                     write!(visible, "{}", c.escape_unicode()).unwrap();
                 }
             }
-            let w = visible.chars().map(|c| self.glyph(c).1).sum::<i64>() as f32 * size / 1000.;
+            let w = visible
+                .chars()
+                .map(|c| self.glyph(c).unwrap().1)
+                .sum::<i64>() as f32
+                * size
+                / 1000.;
             if width > 0. && width + w > WIDTH {
                 if self.y < 72. {
                     self.page();
@@ -142,7 +206,7 @@ impl Report {
                 width = 0.;
             }
             for c in visible.chars() {
-                let cw = self.glyph(c).1 as f32 * size / 1000.;
+                let cw = self.glyph(c).unwrap().1 as f32 * size / 1000.;
                 if width + cw > WIDTH {
                     if self.y < 72. {
                         self.page();
@@ -219,6 +283,7 @@ impl Report {
         Ok(())
     }
 
+    #[cfg(feature = "unicode-font")]
     fn font(&self, doc: &mut Document) -> lopdf::ObjectId {
         let bytes = dejavu::sans::regular();
         let file = doc.add_object(Stream::new(
@@ -262,14 +327,23 @@ impl Report {
         let mut pages = std::mem::take(&mut self.pages).into_iter();
         self.pages.push(pages.next().unwrap());
         self.label(52., 723., 23., INK, "Findings report");
-        let name = self
-            .title
-            .chars()
-            .filter(|c| self.face.glyph_index(*c).is_some())
-            .take(40)
-            .collect::<String>();
+        let mut name = String::new();
+        for c in self.title.chars().take(40) {
+            if name.len() > 64 {
+                name.push_str("...");
+                break;
+            }
+            if c.is_whitespace() {
+                name.push(' ');
+            } else if self.glyph(c).is_some() {
+                name.push(c);
+            } else {
+                write!(name, "{}", c.escape_unicode()).unwrap();
+            }
+        }
         if name != "Findings report" {
-            self.label(52., 701., 10., MUTED, &name);
+            self.y = 701.;
+            self.paragraph(&name, 10., MUTED);
         }
         for (i, (title, count)) in ["TOTAL", "CRITICAL", "HIGH", "MEDIUM", "LOW"]
             .into_iter()
@@ -289,7 +363,14 @@ impl Report {
         }
 
         let mut doc = Document::with_version("1.7");
-        let font = self.font(&mut doc);
+        let standard = doc.add_object(dictionary!{
+            "Type"=>"Font", "Subtype"=>"Type1", "BaseFont"=>"Helvetica", "Encoding"=>"WinAnsiEncoding"
+        });
+        let fonts = &mut dictionary! {"F"=>standard};
+        #[cfg(feature = "unicode-font")]
+        if !self.glyphs.is_empty() {
+            fonts.set("U", self.font(&mut doc));
+        }
         let pages = doc.new_object_id();
         let mut kids = vec![];
         for payload in self.pages {
@@ -299,7 +380,7 @@ impl Report {
             kids.push(id.into());
         }
         doc.objects.insert(pages,dictionary!{"Type"=>"Pages","Kids"=>kids,"Count"=>n as i64,
-            "MediaBox"=>vec![0.into(),0.into(),595.into(),842.into()],"Resources"=>dictionary!{"Font"=>dictionary!{"F"=>font}}}.into());
+            "MediaBox"=>vec![0.into(),0.into(),595.into(),842.into()],"Resources"=>dictionary!{"Font"=>fonts.clone()}}.into());
         let root = doc.add_object(dictionary! {"Type"=>"Catalog","Pages"=>pages});
         doc.trailer.set("Root", root);
         let mut random = [0u8; 64];

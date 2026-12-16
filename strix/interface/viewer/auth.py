@@ -134,6 +134,11 @@ def _app_url() -> str:
     return load_settings().viewer.app_url.rstrip("/")
 
 
+def relay_url() -> str:
+    """Return the viewer-configured relay base for native delivery."""
+    return _app_url()
+
+
 def _post_json(path: str, payload: dict[str, Any], *, timeout: int) -> tuple[int, dict[str, Any]]:
     """POST JSON to the relay. Returns (status, parsed body).
 
@@ -261,6 +266,7 @@ __all__ = [
     "otp_start",
     "otp_verify",
     "read_auth",
+    "relay_url",
     "report_send",
     "write_auth",
 ]

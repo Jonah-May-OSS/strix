@@ -49,7 +49,7 @@ try {
 
 For automation, use `strix-report pdf RUN_DIRECTORY --password-stdin -o -` with the password on a private input pipe and encrypted PDF bytes on a separate output pipe. The password and findings cannot share stdin. A PDF of a run with run.json but no findings file treats the missing list as empty. This does not establish coverage.
 
-File output requires a new path. A run directory includes its saved executive report when present. A findings file or stdin produces a findings-only PDF. The embedded DejaVu Sans font covers many scripts. Unsupported body characters appear as Unicode escapes. Use the HTML export for browser font fallback or more complex scripts. Browser Print to PDF produces an unencrypted file. See [font license](DEJAVU-LICENSE.txt).
+File output requires a new path. A run directory includes its saved executive report when present. A findings file or stdin produces a findings-only PDF. For WinAnsi text, including most Western European languages and common punctuation, the PDF uses the reader's standard Helvetica and carries no font file. The default build embeds DejaVu Sans only when the document needs glyphs outside WinAnsi that the font can draw. Unsupported characters appear as Unicode escapes. Use the HTML export for browser font fallback or more complex scripts. Browser Print to PDF produces an unencrypted file. See [font license](DEJAVU-LICENSE.txt).
 
 ## Review and submit a ticket
 
@@ -93,11 +93,15 @@ cargo test --locked --manifest-path reporting/Cargo.toml
 cargo build --release --locked --manifest-path reporting/Cargo.toml
 ```
 
+For an executable with no bundled font, add `--no-default-features` to the build and test commands. This removes DejaVu Sans and its parser. Characters outside WinAnsi, including Greek and Cyrillic, become visible Unicode escapes in these compact PDFs. Prefer the default build for multilingual reports.
+
 The native binary is in `reporting/target/release`. The distributed Linux x86-64 build targets glibc on Debian 12. The [benchmark harness](../benchmarks/rust-report/README.md) compares five operations with Python and includes generated workloads through 50,000 records.
 
 ## Authenticated viewer integration
 
-Set `STRIX_REPORT_BIN` to the absolute path of a trusted release build, or install the executable beside the Python interpreter. The viewer never searches PATH for it. It uses `strix-report transcript RUN_DIRECTORY` for replay and the private PDF pipes for email attachments. The viewer retains authorization, approval history and relay delivery. It supplies a fresh password locally and sends only the encrypted attachment to the relay. A failed native render stops delivery. Without a native executable the optional Python PDF dependencies are still needed.
+Set `STRIX_REPORT_BIN` to the absolute path of a trusted release build, or install the executable beside the Python interpreter. The viewer never searches PATH for it. It uses `strix-report transcript RUN_DIRECTORY` for replay. The authenticated viewer checks the browser session, machine verification and run selection before calling the private `deliver` command. The verification token, configured HTTPS relay URL and hybrid TLS policy go through stdin. Rust rechecks the run's terminal status and end time, generates a random password, encrypts the PDF and submits the attachment with its filename, run name, target and token. The password returns only over the local response pipe. The standalone offline viewer never initiates delivery.
+
+The native relay requires a trusted HTTPS endpoint and rejects redirects. It uses the Rust ticket client's TLS policy, including `STRIX_REQUIRE_PQC=1`. The child process does not inherit proxy settings or Python CA bundle overrides. A network failure can leave delivery uncertain. Check the mailbox before retrying. No Python retry follows a native failure. When the executable is absent, existing installations can still use the Python PDF extra and relay client.
 
 The separate `STRIX_TRANSCRIPT_BIN` setting overrides native replay only. Replay falls back to Python if the reader is absent, fails or times out. The Rust reader opens the saved SQLite history read-only, including committed WAL entries. Treat transcript output as private. It may contain messages, arguments, results and images.
 

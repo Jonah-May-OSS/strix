@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
+import json
 import os
-import secrets
 import subprocess
 import sys
 from pathlib import Path
@@ -17,7 +17,7 @@ def executable(name: str, setting: str) -> Path | None:
 
 
 def run_native(command: list[str], data: bytes | None = None) -> bytes:
-    # No tracker tokens, relay credentials or user-supplied PDF password are needed.
+    # Pass an explicit request on stdin. Never inherit other service credentials.
     environment = {
         key: os.environ[key] for key in ("SystemRoot", "WINDIR", "TEMP", "TMP") if key in os.environ
     }
@@ -33,23 +33,37 @@ def run_native(command: list[str], data: bytes | None = None) -> bytes:
     ).stdout
 
 
-def encrypted_report(run_dir: Path, run_name: str) -> tuple[bytes, str, str]:
-    """Keep encryption offline. Never transmit output from a failed native process."""
+def deliver_report(run_dir: Path, token: str, run_name: str, target: str) -> tuple[str, str]:
+    """Send once after the viewer has authorized this completed run."""
+    from strix.interface.viewer import auth  # noqa: PLC0415
+
     binary = executable("strix-report", "STRIX_REPORT_BIN")
     if binary is None:
         from strix.interface.viewer.report_pdf import build_encrypted_report  # noqa: PLC0415
 
-        return build_encrypted_report(run_dir)
+        body, secret, name = build_encrypted_report(run_dir)
+        auth.report_send(token, body, name, run_name, target)
+        return secret, name
 
-    password = secrets.token_urlsafe(24)
-    body = run_native(
-        [str(binary), "pdf", "--password-stdin", str(run_dir.absolute()), "-o", "-"],
-        password.encode("ascii"),
-    )
-    if (
-        not body.startswith(b"%PDF-")
-        or b"/Encrypt" not in body[-4096:]
-        or not body.rstrip().endswith(b"%%EOF")
-    ):
-        raise ValueError("Invalid native encrypted report")
-    return body, password, f"strix-report-{run_name}.pdf"
+    mode = os.getenv("STRIX_REQUIRE_PQC", "0")
+    url = auth.relay_url()
+    if mode not in {"0", "1"} or not url.startswith("https://"):
+        raise auth.RelayError("strict_tls_unavailable" if mode != "0" else "unavailable")
+    request = json.dumps({"token": token, "app_url": url, "strict": mode == "1"}).encode()
+    try:
+        raw = run_native([str(binary), "deliver", str(run_dir.absolute()), "--submit"], request)
+        result = json.loads(raw)
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        # Delivery may already have happened. Never retry via the Python sender.
+        raise auth.RelayError("unavailable") from exc
+    if not isinstance(result, dict):
+        raise auth.RelayError("unavailable")
+    error = result.get("error")
+    if error == "pdf_generation_failed":
+        raise ValueError("Native rendering failed")
+    if error:
+        raise auth.RelayError(str(error))
+    password, filename = result.get("password"), result.get("filename")
+    if not isinstance(password, str) or len(password) != 32 or not isinstance(filename, str):
+        raise auth.RelayError("unavailable")
+    return password, filename

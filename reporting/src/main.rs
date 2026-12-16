@@ -11,6 +11,7 @@ mod bundle;
 mod export;
 mod history;
 mod pdf;
+mod relay;
 mod render;
 mod rows;
 mod tracker;
@@ -160,6 +161,32 @@ fn save(path: &Path, write: impl FnOnce(&mut File) -> Result<()>) -> Result<()> 
     result
 }
 
+fn findings(source: &Path, pdf: bool) -> Result<BufReader<Box<dyn io::Read>>> {
+    let path = if source.is_dir() {
+        source.join("vulnerabilities.json")
+    } else {
+        source.to_owned()
+    };
+    if pdf && source.is_dir() && path.try_exists()? && !path.symlink_metadata()?.is_file() {
+        return Err("expected a regular findings file".into());
+    }
+    let reader: Box<dyn io::Read> =
+        if pdf && source.is_dir() && !path.try_exists()? && source.join("run.json").is_file() {
+            Box::new(&b"[]"[..])
+        } else if path == Path::new("-") {
+            Box::new(io::stdin().lock())
+        } else {
+            Box::new(
+                File::open(&path).map_err(|e| format!("cannot open {} ({e})", path.display()))?,
+            )
+        };
+    let mut input = BufReader::with_capacity(65536, reader);
+    if input.fill_buf()?.starts_with(&[0xef, 0xbb, 0xbf]) {
+        input.consume(3);
+    }
+    Ok(input)
+}
+
 fn run() -> Result<()> {
     let mut args: Vec<_> = env::args().skip(1).collect();
     match args.first().map(String::as_str) {
@@ -168,6 +195,9 @@ fn run() -> Result<()> {
                 return Err(HELP.into());
             }
             return bundle::write(Path::new(&args[2]), Path::new(&args[4]));
+        }
+        Some("deliver") if args.len() == 3 && args[2] == "--submit" => {
+            return relay::run(Path::new(&args[1]));
         }
         Some("transcript") if args.len() == 2 => {
             return strix_viewer::replay(Path::new(&args[1]), BufWriter::new(io::stdout().lock()))
@@ -201,34 +231,12 @@ fn run() -> Result<()> {
         _ => {}
     }
     let options = Options::parse(args)?;
-    let path = if options.input.is_dir() {
-        options.input.join("vulnerabilities.json")
-    } else {
-        options.input.clone()
-    };
     let pdf = options.mode == "pdf";
     let pipe = pdf && options.output.as_deref() == Some(Path::new("-"));
     if pipe && io::stdout().is_terminal() {
         return Err("redirect encrypted PDF output to a file or pipe".into());
     }
-    if pdf && options.input.is_dir() && path.try_exists()? && !path.symlink_metadata()?.is_file() {
-        return Err("expected a regular findings file".into());
-    }
-    let reader: Box<dyn io::Read> = if pdf
-        && options.input.is_dir()
-        && !path.try_exists()?
-        && options.input.join("run.json").is_file()
-    {
-        Box::new(&b"[]"[..])
-    } else if path == Path::new("-") {
-        Box::new(io::stdin().lock())
-    } else {
-        Box::new(File::open(&path).map_err(|e| format!("cannot open {} ({e})", path.display()))?)
-    };
-    let mut input = BufReader::with_capacity(65536, reader);
-    if input.fill_buf()?.starts_with(&[0xef, 0xbb, 0xbf]) {
-        input.consume(3);
-    }
+    let input = findings(&options.input, pdf)?;
     let render = |sink: &mut dyn Write| -> Result<()> {
         let mut out = BufWriter::with_capacity(65536, sink);
         let mut de = serde_json::Deserializer::from_reader(input);

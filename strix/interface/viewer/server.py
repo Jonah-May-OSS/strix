@@ -17,7 +17,6 @@ import json
 import logging
 import mimetypes
 import secrets
-import subprocess
 import threading
 import webbrowser
 from http import HTTPStatus
@@ -29,7 +28,7 @@ from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 from strix.core.paths import run_record_path, runtime_state_dir
 from strix.interface.viewer import auth
 from strix.interface.viewer.findings import Findings, signature, validator
-from strix.interface.viewer.native import encrypted_report
+from strix.interface.viewer.native import deliver_report
 from strix.interface.viewer.transcript import (
     build_run_state,
     native_transcript,
@@ -500,8 +499,10 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
 
             run_name = str(summary.get("run_name") or run_dir.name)
             try:
-                pdf_bytes, password, filename = encrypted_report(run_dir, run_name)
-            except (ModuleNotFoundError, OSError, subprocess.SubprocessError, ValueError) as exc:
+                password, filename = deliver_report(
+                    run_dir, record["token"], run_name, primary_target(summary) or "unknown target"
+                )
+            except (ModuleNotFoundError, OSError, ValueError) as exc:
                 code = "pdf_generation_failed"
                 if isinstance(exc, ModuleNotFoundError):
                     if exc.name not in {"reportlab", "pypdf", "PIL"}:
@@ -509,11 +510,6 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
                     code = "pdf_unavailable"
                 self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": code})
                 return
-            target = primary_target(summary) or "unknown target"
-            try:
-                # The password is intentionally NOT passed here; only the
-                # encrypted PDF bytes reach the relay.
-                auth.report_send(record["token"], pdf_bytes, filename, run_name, target)
             except auth.RelayError as exc:
                 self._send_relay_error(exc)
                 return
@@ -614,6 +610,7 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
 
         def _send_relay_error(self, exc: auth.RelayError) -> None:
             status_by_code = {
+                "run_not_finished": HTTPStatus.CONFLICT,
                 "rate_limited": HTTPStatus.TOO_MANY_REQUESTS,
                 "invalid_email": HTTPStatus.BAD_REQUEST,
                 "invalid_message": HTTPStatus.BAD_REQUEST,

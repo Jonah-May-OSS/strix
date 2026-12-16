@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 from http.client import HTTPConnection
 from io import BytesIO
@@ -29,6 +30,7 @@ def deliver(directory: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[int, dict
     monkeypatch.setattr(
         auth, "read_auth", lambda: {"token": "fixture", "email": "local@example.invalid"}
     )
+    monkeypatch.setattr(auth, "relay_url", lambda: "https://example.invalid")
     relay = Mock()
     monkeypatch.setattr(auth, "report_send", relay)
     monkeypatch.setitem(sys.modules, "strix.interface.viewer.report_pdf", None)
@@ -53,32 +55,105 @@ def deliver(directory: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[int, dict
         httpd.server_close()
 
 
-@pytest.mark.skipif(not os.getenv("STRIX_REPORT_BIN"), reason="requires the unified Rust binary")
 def test_native_pdf_delivery(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("STRIX_REPORT_BIN", sys.executable)
+    monkeypatch.setenv("STRIX_REQUIRE_PQC", "1")
+    receipt = {"password": "x" * 32, "filename": "strix-report-sample.pdf"}
+    bridge = Mock(return_value=json.dumps(receipt).encode())
+    monkeypatch.setattr(native, "run_native", bridge)
     status, result, relay = deliver(tmp_path, monkeypatch)
     assert status == 200
-    relay.assert_called_once()
-    token, body, filename, run, target = relay.call_args.args
-    assert (token, filename, run, target) == (
-        "fixture",
-        "strix-report-sample.pdf",
-        "sample",
-        "unknown target",
-    )
-    assert not relay.call_args.kwargs
-    assert result["password"].encode() not in body
-    pdf = PdfReader(BytesIO(body))
-    assert pdf.is_encrypted
-    assert pdf.decrypt("wrong") == 0
-    assert pdf.decrypt(result["password"]) != 0
-    assert "Inventory item" in pdf.pages[0].extract_text()
+    assert result == {"ok": True, **receipt}
+    relay.assert_not_called()
+    bridge.assert_called_once()
+    args, data = bridge.call_args.args
+    assert args[1:] == ["deliver", str(tmp_path), "--submit"]
+    assert json.loads(data) == {
+        "token": "fixture",
+        "app_url": "https://example.invalid",
+        "strict": True,
+    }
     assert sorted(p.name for p in tmp_path.iterdir()) == ["run.json", "vulnerabilities.json"]
 
 
-def test_plaintext_never_reaches_relay(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("response", "expected", "code"),
+    [
+        (b'{"error":"pdf_generation_failed"}', 503, "pdf_generation_failed"),
+        (b'{"error":"reverify"}', 401, "reverify"),
+        (b'{"error":"run_not_finished"}', 409, "run_not_finished"),
+        (b"%PDF-1.7 unencrypted %%EOF", 502, "unavailable"),
+        (None, 502, "unavailable"),
+    ],
+)
+def test_delivery_never_retries(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    response: bytes | None,
+    expected: int,
+    code: str,
+) -> None:
     monkeypatch.setenv("STRIX_REPORT_BIN", sys.executable)
-    monkeypatch.setattr(native, "run_native", lambda *_: b"%PDF-1.7 unencrypted %%EOF")
+    bridge = Mock(return_value=response)
+    if response is None:
+        bridge.side_effect = subprocess.TimeoutExpired("deliver", 120)
+    monkeypatch.setattr(native, "run_native", bridge)
     status, result, relay = deliver(tmp_path, monkeypatch)
-    assert status == 503
-    assert result["error"] == "pdf_generation_failed"
+    assert status == expected
+    assert result == {"error": code}
+    bridge.assert_called_once()
     relay.assert_not_called()
+
+
+@pytest.mark.skipif(not os.getenv("STRIX_REPORT_BIN"), reason="requires the unified Rust binary")
+def test_pdf_text_and_fonts(tmp_path: Path) -> None:
+    binary = os.environ["STRIX_REPORT_BIN"]
+    for title in ("Résumé — € “review”", "Report Δοκιμή пример"):
+        (tmp_path / "vulnerabilities.json").write_text(json.dumps([{"id": "1", "title": title}]))
+        body = native.run_native(
+            [binary, "pdf", str(tmp_path), "--password-stdin", "-o", "-"], b"local-test-password"
+        )
+        pdf = PdfReader(BytesIO(body))
+        assert pdf.is_encrypted
+        assert pdf.decrypt("wrong") == 0
+        assert pdf.decrypt("local-test-password") != 0
+        text = pdf.pages[0].extract_text()
+        resources = pdf.pages[0]["/Resources"]
+        assert isinstance(resources, dict)
+        fonts = resources["/Font"]
+        if title.startswith("Résumé"):
+            assert len(body) < 10000
+            assert list(fonts) == ["/F"]
+        if title.startswith("Report") and "/U" not in fonts:
+            assert r"\u{394}" in text
+        else:
+            assert title in text
+
+
+@pytest.mark.skipif(not os.getenv("STRIX_REPORT_BIN"), reason="requires the unified Rust binary")
+def test_invalid_report_stops_before_delivery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "run.json").write_text('{"status":"completed","end_time":"now"}')
+    (tmp_path / "vulnerabilities.json").write_text("[{}] trailing")
+    monkeypatch.setattr(auth, "relay_url", lambda: "https://example.invalid")
+    with pytest.raises(ValueError, match="Native rendering failed"):
+        native.deliver_report(tmp_path, "fixture", "sample", "fixture")
+
+
+def test_python_delivery_without_executable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from strix.interface.viewer import report_pdf  # noqa: PLC0415
+
+    monkeypatch.setenv("STRIX_REPORT_BIN", "unavailable")
+    monkeypatch.setattr(
+        report_pdf, "build_encrypted_report", lambda _: (b"encrypted", "secret", "sample.pdf")
+    )
+    relay = Mock()
+    monkeypatch.setattr(auth, "report_send", relay)
+    assert native.deliver_report(tmp_path, "fixture", "sample", "target") == (
+        "secret",
+        "sample.pdf",
+    )
+    relay.assert_called_once_with("fixture", b"encrypted", "sample.pdf", "sample", "target")

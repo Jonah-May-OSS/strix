@@ -240,3 +240,29 @@ fn bundle_rejects_unsafe_or_incomplete_input() {
         serde_json::from_slice(&fs::read(f.0.join("saved/findings.sarif")).unwrap()).unwrap();
     assert_eq!(sarif["runs"][0]["results"], json!([]));
 }
+
+#[test]
+fn fonts_follow_the_text() {
+    let f = Fixture::new("fonts");
+    for (tag, title) in [
+        ("latin", "Résumé — € “review”"),
+        ("mixed", "Résumé Δοκιμή пример"),
+    ] {
+        fs::write(
+            f.0.join("example/vulnerabilities.json"),
+            json!([{"id":"a","title":title}]).to_string(),
+        )
+        .unwrap();
+        let result = f.invoke(&["pdf", "example", "-o", tag]);
+        assert!(result.status.success());
+        let doc = lopdf::Document::load_with_password(f.0.join(tag), "Only-for-Tests-001").unwrap();
+        let embedded = doc
+            .objects
+            .values()
+            .any(|o| o.as_dict().is_ok_and(|d| d.has(b"FontFile2")));
+        assert_eq!(embedded, tag == "mixed" && cfg!(feature = "unicode-font"));
+        if !embedded {
+            assert!(fs::metadata(f.0.join(tag)).unwrap().len() < 10000);
+        }
+    }
+}

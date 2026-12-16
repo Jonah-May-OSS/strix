@@ -4,11 +4,15 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 
+[features]
+default = ["unicode-font"]
+unicode-font = ["dep:dejavu", "dep:ttf-parser"]
+
 [dependencies]
 strix-viewer = { path = "viewer" }
 lopdf = { version = "0.48", default-features = false }
-dejavu = "2.37"
-ttf-parser = "0.25"
+dejavu = { version = "2.37", optional = true }
+ttf-parser = { version = "0.25", optional = true }
 getrandom = "0.3"
 sha2 = "0.10"
 ureq = "3"
