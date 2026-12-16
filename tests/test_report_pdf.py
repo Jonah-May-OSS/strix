@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 from io import BytesIO
 from itertools import product
 from typing import TYPE_CHECKING
@@ -75,6 +77,26 @@ def test_generate_report_pdf_has_pdf_header(tmp_path: Path) -> None:
     pdf = generate_report_pdf(run_dir)
     assert pdf.startswith(b"%PDF-")
     assert len(pdf) > 1000
+
+
+def test_encrypted_report_does_not_load_live_ui_or_model_clients(tmp_path: Path) -> None:
+    # The test runner itself imports the TUI in conftest.py. Use a fresh interpreter.
+    run_dir = _make_run(tmp_path)
+    script = """
+import sys
+from pathlib import Path
+
+from strix.interface.viewer.report_pdf import build_encrypted_report
+
+pdf, _, _ = build_encrypted_report(Path(sys.argv[1]))
+assert pdf.startswith(b"%PDF-")
+unexpected = {"strix.interface.tui", "agents", "openai", "litellm"} & sys.modules.keys()
+if unexpected:
+    raise RuntimeError(f"Unexpected report imports: {sorted(unexpected)}")
+"""
+    subprocess.run(  # noqa: S603 - fixed script, fixture path passed as a separate argument
+        [sys.executable, "-c", script, str(run_dir)], check=True, timeout=60
+    )
 
 
 def test_generate_password_is_long_and_random() -> None:

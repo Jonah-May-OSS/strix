@@ -7,8 +7,6 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from strix.core.paths import run_record_path
-from strix.interface.tui.approval_history import read_approval_history
-from strix.interface.tui.live_view import TuiLiveView
 
 
 if TYPE_CHECKING:
@@ -46,6 +44,10 @@ def build_run_state(run_dir: Path) -> dict[str, Any]:
     Reuses the shared ``TuiLiveView`` projection so the viewer and the TUI
     share one parser for ``agents.json`` + ``agents.db`` and never drift.
     """
+    # PDF and summary readers do not need the live UI or its model clients.
+    from strix.interface.tui.approval_history import read_approval_history  # noqa: PLC0415
+    from strix.interface.tui.live_view import TuiLiveView  # noqa: PLC0415
+
     view = TuiLiveView()
     view.hydrate_from_run_dir(run_dir)
     return {
