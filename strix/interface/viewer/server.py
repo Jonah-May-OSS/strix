@@ -400,7 +400,13 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
                 self._send_json(HTTPStatus.CONFLICT, {"error": "run_not_finished"})
                 return
 
-            from strix.interface.viewer.report_pdf import build_encrypted_report
+            try:
+                from strix.interface.viewer.report_pdf import build_encrypted_report
+            except ModuleNotFoundError as exc:
+                if exc.name not in {"reportlab", "pypdf", "PIL"}:
+                    raise
+                self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "pdf_unavailable"})
+                return
 
             pdf_bytes, password, filename = build_encrypted_report(run_dir)
             run_name = str(summary.get("run_name") or run_dir.name)

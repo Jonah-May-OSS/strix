@@ -46,19 +46,22 @@ dependencies = [
   "cvss>=3.2",
   "caido-sdk-client>=0.2.0",
   "markdown-it-py>=3.0.0",
-  "reportlab>=4.0",
-  "pypdf>=5.0",
   # Cap <49: 49.x drops the universal2 macOS wheel (arm64-only), which breaks
   # the Intel macOS (macos-x86_64) release build's `uv sync --frozen`.
   "cryptography>=48.0.1,<49",
   "pyyaml>=6.0",
 ]
 
+[project.optional-dependencies]
+pdf = ["reportlab>=4.0", "pypdf>=5.0"]
+
 [project.scripts]
-strix = "strix.interface.main:main"
+strix = "strix.interface.entrypoint:main"
 
 [dependency-groups]
 dev = [
+  "reportlab>=4.0",
+  "pypdf>=5.0",
   "mypy>=1.16.0",
   "ruff>=0.11.13",
   "pyright>=1.1.401",

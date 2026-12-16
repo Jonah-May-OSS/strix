@@ -244,7 +244,7 @@ excludes = [
 ]
 
 a = Analysis(
-    ['strix/interface/main.py'],
+    ['strix/interface/entrypoint.py'],
     pathex=[str(project_root)],
     binaries=binaries,
     datas=datas,

@@ -209,6 +209,15 @@ See the [viewer documentation](https://docs.strix.ai/usage/viewer) for the optio
 
 ---
 
+### Optional PDF reports
+
+The standalone release and development environment include encrypted PDF support.
+For a Python package installation, install `strix-agent[pdf]` in the viewer's
+environment and restart the viewer. For a source checkout without development
+dependencies, use `uv sync --frozen --no-dev --extra pdf`. The default wheel
+installation omits ReportLab, pypdf and their PDF-only dependencies. Browsing
+reports and previewing tickets work without them.
+
 ## Submit a local finding to GitHub or Jira
 
 Use a run directory or its `vulnerabilities.json` file and the exact finding ID.

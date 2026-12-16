@@ -11,8 +11,6 @@ import sys
 from pathlib import Path
 from typing import Any
 
-import requests
-
 
 def _finding(path: Path, finding_id: str) -> dict[str, Any]:
     if path.is_dir():
@@ -87,6 +85,8 @@ def _required(name: str) -> str:
 
 
 def _submit(provider: str, url: str, payload: dict[str, Any]) -> str:
+    import requests  # noqa: PLC0415 - offline previews need only the standard library
+
     headers = {"Accept": "application/json"}
     auth = None
     if provider == "github":

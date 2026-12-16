@@ -117,5 +117,12 @@ jobs:
           uv pip install --python /tmp/strix-smoke/bin/python dist/*.whl
           /tmp/strix-smoke/bin/strix --version
           /tmp/strix-smoke/bin/strix --help >/dev/null
+      - name: Preview a ticket without the optional PDF packages
+        run: |
+          cd /tmp
+          strix-smoke/bin/python -c "from importlib.util import find_spec; assert find_spec('reportlab') is None and find_spec('pypdf') is None"
+          echo '[{"id":"sample","title":"Example"}]' > vulnerabilities.json
+          strix-smoke/bin/strix ticket github vulnerabilities.json sample --repo example/demo > preview.json
+          strix-smoke/bin/python -c "import json; assert json.load(open('preview.json'))['payload']['title'] == 'Example'"
       - name: Vertex AI and Bedrock dependencies install with the wheel
         run: /tmp/strix-smoke/bin/python -c "import google.auth.transport.requests, boto3"

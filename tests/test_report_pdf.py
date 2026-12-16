@@ -90,7 +90,10 @@ from strix.interface.viewer.report_pdf import build_encrypted_report
 
 pdf, _, _ = build_encrypted_report(Path(sys.argv[1]))
 assert pdf.startswith(b"%PDF-")
-unexpected = {"strix.interface.tui", "agents", "openai", "litellm"} & sys.modules.keys()
+unexpected = {
+    "strix.interface.tui", "strix.interface.main", "strix.interface.viewer.server",
+    "agents", "openai", "litellm",
+} & sys.modules.keys()
 if unexpected:
     raise RuntimeError(f"Unexpected report imports: {sorted(unexpected)}")
 """
