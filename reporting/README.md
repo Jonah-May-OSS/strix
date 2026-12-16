@@ -2,6 +2,8 @@
 
 A standalone offline command for reading existing findings. It needs no Python environment, account, API keys, containers or running services. It never runs a scan, submits a ticket or executes evidence. The included example uses fictional inventory records.
 
+For an interactive view of a saved run, use the [standalone Rust viewer](viewer/README.md). It embeds the browser interface and transcript reader.
+
 ## Try it
 
 From the extracted folder on Windows, run the following in PowerShell.

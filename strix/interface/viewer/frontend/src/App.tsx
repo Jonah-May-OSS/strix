@@ -1,3 +1,4 @@
+import { offline } from "@/lib/offline";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
@@ -85,6 +86,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (offline) return;
     void refreshAuth();
     void refreshRuns();
     // Capabilities never change over a session, so fetch once on mount.
@@ -263,7 +265,7 @@ export default function App() {
   }, [refreshAuth, refreshRuns]);
 
   return (
-    <ActionApprovalsProvider key={activeRun ?? "current"} runName={activeRun} enabled={!!run && !run.finished} transcript={transcript ?? undefined}>
+    <ActionApprovalsProvider key={activeRun ?? "current"} runName={activeRun} enabled={!offline && !!run && !run.finished} transcript={transcript ?? undefined}>
     <div className="min-h-screen bg-black text-white flex">
       <Sidebar
         view={view}
@@ -293,12 +295,12 @@ export default function App() {
         <div className="border-b border-[#222]">
           <div className="max-w-[88rem] mx-auto px-3 sm:px-6 py-4 flex items-center gap-1.5">
             <a
-              href={ctaUrl("https://app.strix.ai", "logo")}
+              href={offline ? undefined : ctaUrl("https://app.strix.ai", "logo")}
               target="_blank"
               rel="noopener noreferrer"
               onClick={() => trackCta("logo", "topbar")}
               className="flex items-center gap-1.5 opacity-90 transition-opacity hover:opacity-100 lg:hidden"
-              title="Open Strix Cloud"
+              title={offline ? "Offline viewer" : "Open Strix Cloud"}
             >
               <img src="./logo.png" alt="Strix" className="w-10 h-8 object-cover" />
               <div className="text-base text-white font-medium tracking-tight">Strix</div>
@@ -313,6 +315,7 @@ export default function App() {
                   onSelect={selectRun}
                 />
               )}
+              {offline ? <span className="text-xs text-[#888]">Offline viewer</span> : (
               <a
                 href={ctaUrl(SIGNUP_URL, "run_in_cloud")}
                 target="_blank"
@@ -322,7 +325,7 @@ export default function App() {
               >
                 Run in the cloud
                 <ArrowUpRight className="w-3 h-3" aria-hidden="true" />
-              </a>
+              </a>)}
             </div>
           </div>
         </div>
@@ -580,7 +583,7 @@ function FindingsList({
         <div className="rounded-xl border border-[#222] bg-[rgba(255,255,255,0.02)] p-8 text-center text-sm text-[#888]">
           {finished ? "No findings in this run." : "No findings yet. The pentest is still running…"}
         </div>
-        {finished && (
+        {!offline && finished && (
           <div className="rounded-xl border border-[#222] bg-[rgba(255,255,255,0.02)] p-5">
             <p className="text-sm font-medium text-white">Stay ahead of new exposures</p>
             <p className="mt-0.5 mb-3 text-xs text-[#666]">
@@ -737,13 +740,13 @@ function OverviewTab({
 
       {/* Primary CTA: the one primary on Overview. Hidden until the run is
           finished, since a live scan would only email a partial report. */}
-      {finished && (
+      {!offline && finished && (
         <div className="animate-card-in">
           <EmailReportCta onOpenEmail={onOpenEmail} />
         </div>
       )}
 
-      {finished && (
+      {!offline && finished && (
         <div className="animate-card-in rounded-xl border border-[#222] bg-[rgba(255,255,255,0.02)] p-5">
           <p className="text-sm font-semibold text-white">Strix Cloud</p>
           <p className="mt-0.5 text-xs text-[#666]">Run your next pentest in Strix Cloud.</p>
@@ -848,7 +851,7 @@ function AgentsTab({ run, transcript, canSteer }: { run: LoadedRun; transcript: 
       {/* Live steering: only in-process while the scan runs. Otherwise omitted. */}
       {steerable && <ScanPromptComposer agents={agents} />}
 
-      {/* Re-run always routes to Strix Cloud. */}
+      {!offline && (
       <div className="rounded-xl border border-[#222] bg-[rgba(255,255,255,0.02)] p-5">
         <p className="text-sm font-semibold text-white">Run this pentest with more depth</p>
         <p className="mt-0.5 text-xs text-[#666]">Run this pentest again in Strix Cloud.</p>
@@ -870,7 +873,7 @@ function AgentsTab({ run, transcript, canSteer }: { run: LoadedRun; transcript: 
             href={DEMO_URL}
           />
         </div>
-      </div>
+      </div>)}
 
       <AgentDetailModal
         open={selectedAgent !== null}

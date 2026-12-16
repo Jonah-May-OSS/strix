@@ -1,3 +1,4 @@
+import { viewerHeaders } from "@/lib/offline";
 import type { Vulnerability } from "@/types/issues";
 import {
   parseRunJson,
@@ -114,7 +115,7 @@ export interface LoadedRun {
 }
 
 async function getJson(path: string): Promise<unknown> {
-  const res = await fetch(path, { cache: "no-store" });
+  const res = await fetch(path, { cache: "no-store", headers: viewerHeaders() });
   if (!res.ok) throw new Error(`${path} responded ${res.status}`);
   return res.json();
 }
@@ -142,7 +143,7 @@ function conditional<Input, T>(decode: (value: Input) => T) {
     const res = await fetch(path, {
       cache: "no-store",
       signal,
-      headers: cached?.tag ? { "If-None-Match": cached.tag } : {},
+      headers: { ...viewerHeaders(), ...(cached?.tag ? { "If-None-Match": cached.tag } : {}) },
     });
     if (res.status === 304 && cached) return cached.value;
     if (!res.ok) throw new Error(`Could not load ${path.split("?")[0]} (HTTP ${res.status}).`);

@@ -1,3 +1,4 @@
+import { offline } from "@/lib/offline";
 // All upsell / sign-up CTAs route anonymous local-viewer users to the public
 // cloud sign-up. Open in a new tab so the local results stay put.
 export const SIGNUP_URL = "https://app.strix.ai/api/auth/signup";
@@ -20,6 +21,7 @@ export function ctaUrl(base: string, slug: string): string {
 // props are dropped so we only send what is set. NEVER pass PII here (no email,
 // code, or report content) - the props are limited to anonymous metadata.
 export function track(event: string, props: Record<string, string | undefined> = {}): void {
+  if (offline) return;
   try {
     const body: Record<string, string> = { event };
     for (const [key, value] of Object.entries(props)) {
