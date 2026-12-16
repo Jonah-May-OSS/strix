@@ -1,0 +1,487 @@
+{
+  "input": {
+    "reports": [
+      {
+        "id": "a",
+        "title": "Catalog entry",
+        "severity": "high",
+        "cwe": "cwe: 306",
+        "cve": "CVE-example",
+        "description": "Example",
+        "impact": "Mismatch",
+        "poc_script_code": "private",
+        "poc_description": "Local note",
+        "confidence": "medium",
+        "remediation_steps": "Correct entry",
+        "code_locations": [
+          {
+            "file": "src/catalog.rs",
+            "start_line": 5,
+            "end_line": 7,
+            "label": "Record",
+            "snippet": "name",
+            "fix_before": "one",
+            "fix_after": "two"
+          },
+          {
+            "file": "../outside",
+            "start_line": 1
+          }
+        ]
+      },
+      {
+        "id": "b",
+        "title": "Catalog entry two",
+        "severity": "low",
+        "cwe": "306",
+        "endpoint": "/inventory",
+        "method": "get",
+        "cvss": 3.75,
+        "dependency_metadata": {
+          "package_name": "example"
+        }
+      },
+      {
+        "id": "c",
+        "title": "Other",
+        "target": "inventory.example.invalid"
+      }
+    ],
+    "coverage": {
+      "entries": [
+        {
+          "surface": "sample",
+          "risk_area": "Data checks",
+          "outcome": "no_issue_found"
+        },
+        {
+          "surface": "sample",
+          "risk_area": "Data checks",
+          "outcome": "ruled_out"
+        },
+        {
+          "surface": "sample",
+          "risk_area": "Data checks",
+          "outcome": "not_applicable"
+        },
+        {
+          "surface": "sample",
+          "risk_area": "Data checks",
+          "outcome": "needs_follow_up"
+        },
+        {
+          "surface": "sample",
+          "risk_area": "Data checks",
+          "outcome": "reported"
+        }
+      ],
+      "completeness": {
+        "complete": false,
+        "caveats": [
+          "Review pending"
+        ]
+      }
+    },
+    "repository_context": {
+      "repositoryFullName": "example/repo",
+      "repositoryUri": "https://example.invalid/repo",
+      "ref": "main",
+      "branch": "main",
+      "commitSha": "aaaa"
+    },
+    "tool_version": "1.2.3"
+  },
+  "expected": {
+    "version": "2.1.0",
+    "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+    "runs": [
+      {
+        "tool": {
+          "driver": {
+            "name": "Strix",
+            "informationUri": "https://strix.ai",
+            "rules": [
+              {
+                "id": "CWE-306",
+                "name": "Catalog entry",
+                "shortDescription": {
+                  "text": "Catalog entry"
+                },
+                "fullDescription": {
+                  "text": "Example"
+                },
+                "defaultConfiguration": {
+                  "level": "error"
+                },
+                "help": {
+                  "text": "Example\n\nMismatch\n\nCorrect entry",
+                  "markdown": "Example\n\nMismatch\n\nCorrect entry"
+                },
+                "properties": {
+                  "security-severity": "8.0",
+                  "tags": [
+                    "security",
+                    "CWE-306",
+                    "CVE-example",
+                    "stride:S",
+                    "stride:E"
+                  ]
+                },
+                "helpUri": "https://cwe.mitre.org/data/definitions/306.html"
+              },
+              {
+                "id": "c",
+                "name": "Other",
+                "shortDescription": {
+                  "text": "Other"
+                },
+                "fullDescription": {
+                  "text": "Other"
+                },
+                "defaultConfiguration": {
+                  "level": "note"
+                },
+                "help": {
+                  "text": "Other",
+                  "markdown": "Other"
+                },
+                "properties": {
+                  "security-severity": "1.0",
+                  "tags": [
+                    "security",
+                    "stride:T",
+                    "stride:I"
+                  ]
+                }
+              },
+              {
+                "id": "strix-coverage/data-checks",
+                "name": "Data checks",
+                "shortDescription": {
+                  "text": "Coverage: Data checks"
+                },
+                "fullDescription": {
+                  "text": "Coverage of Data checks across the assessed attack surface."
+                },
+                "defaultConfiguration": {
+                  "level": "none"
+                },
+                "help": {
+                  "text": "Coverage of Data checks across the assessed attack surface.",
+                  "markdown": "Coverage of Data checks across the assessed attack surface."
+                },
+                "properties": {
+                  "tags": [
+                    "coverage"
+                  ]
+                }
+              }
+            ],
+            "version": "1.2.3"
+          }
+        },
+        "results": [
+          {
+            "ruleId": "CWE-306",
+            "ruleIndex": 0,
+            "level": "error",
+            "message": {
+              "text": "Catalog entry\n\nExample"
+            },
+            "locations": [
+              {
+                "physicalLocation": {
+                  "artifactLocation": {
+                    "uri": "src/catalog.rs"
+                  },
+                  "region": {
+                    "startLine": 5,
+                    "endLine": 7,
+                    "snippet": {
+                      "text": "name"
+                    }
+                  }
+                },
+                "message": {
+                  "text": "Record"
+                }
+              }
+            ],
+            "fixes": [
+              {
+                "artifactChanges": [
+                  {
+                    "artifactLocation": {
+                      "uri": "src/catalog.rs"
+                    },
+                    "replacements": [
+                      {
+                        "deletedRegion": {
+                          "startLine": 5,
+                          "endLine": 7
+                        },
+                        "insertedContent": {
+                          "text": "two"
+                        }
+                      }
+                    ]
+                  }
+                ],
+                "description": {
+                  "text": "Correct entry",
+                  "markdown": "Correct entry"
+                }
+              }
+            ],
+            "partialFingerprints": {
+              "primaryLocationLineHash": "07965a74f2b29edb995d65b147a2c0f41a607f64c85f89390c51dd70031202ba"
+            },
+            "properties": {
+              "security-severity": "8.0",
+              "strix_vuln_class_hash": "c5d40313c9a725e98cd3325ecbea417d90aa9e12037d6443755a83ad9a048a00",
+              "strix": {
+                "id": "a",
+                "severity": "high",
+                "cve": "CVE-example",
+                "cwe": "cwe: 306",
+                "impact": "Mismatch",
+                "remediation_steps": "Correct entry",
+                "confidence": "medium",
+                "poc": {
+                  "description": "Local note",
+                  "script_available": true
+                }
+              }
+            }
+          },
+          {
+            "ruleId": "CWE-306",
+            "ruleIndex": 0,
+            "level": "note",
+            "message": {
+              "text": "Catalog entry two"
+            },
+            "locations": [
+              {
+                "physicalLocation": {
+                  "artifactLocation": {
+                    "uri": "SECURITY.md"
+                  }
+                }
+              },
+              {
+                "logicalLocations": [
+                  {
+                    "fullyQualifiedName": "/inventory",
+                    "kind": "endpoint"
+                  }
+                ]
+              }
+            ],
+            "partialFingerprints": {
+              "primaryLocationLineHash": "b114f3c7514b3864fef18bebc31514c22c9e7ff18cd1bceb2772d7423f4c35e9"
+            },
+            "properties": {
+              "security-severity": "3.8",
+              "strix_vuln_class_hash": "d55b9a7a2b5e3f4e2c3c128baa3f5aca5c317d07964d201da76c09c33a8d457a",
+              "synthetic_location": true,
+              "strix": {
+                "id": "b",
+                "severity": "low",
+                "cvss": 3.75,
+                "endpoint": "/inventory",
+                "method": "get",
+                "cwe": "306",
+                "dependency_metadata": {
+                  "package_name": "example"
+                }
+              }
+            }
+          },
+          {
+            "ruleId": "c",
+            "ruleIndex": 1,
+            "level": "note",
+            "message": {
+              "text": "Other"
+            },
+            "locations": [
+              {
+                "physicalLocation": {
+                  "artifactLocation": {
+                    "uri": "SECURITY.md"
+                  }
+                }
+              },
+              {
+                "logicalLocations": [
+                  {
+                    "fullyQualifiedName": "inventory.example.invalid",
+                    "kind": "resource"
+                  }
+                ]
+              }
+            ],
+            "partialFingerprints": {
+              "primaryLocationLineHash": "0a2c80c12578dfafab40c9f09306ace8ad1032f98752b8213fbbe4080c657fd8"
+            },
+            "properties": {
+              "security-severity": "1.0",
+              "strix_vuln_class_hash": "b6d6c4c7463db8c649d9cebbacb90accb51b985a754410a4c0a0d5cb4ff659b9",
+              "synthetic_location": true,
+              "strix": {
+                "id": "c",
+                "target": "inventory.example.invalid"
+              }
+            }
+          },
+          {
+            "ruleId": "strix-coverage/data-checks",
+            "ruleIndex": 2,
+            "kind": "pass",
+            "level": "none",
+            "message": {
+              "text": "Data checks — no_issue_found: sample"
+            },
+            "locations": [
+              {
+                "logicalLocations": [
+                  {
+                    "fullyQualifiedName": "sample"
+                  }
+                ]
+              }
+            ],
+            "properties": {
+              "strix": {
+                "coverage_outcome": "no_issue_found",
+                "risk_area": "Data checks",
+                "surface": "sample",
+                "recorded_by": "",
+                "source": "agent_reported"
+              }
+            }
+          },
+          {
+            "ruleId": "strix-coverage/data-checks",
+            "ruleIndex": 2,
+            "kind": "pass",
+            "level": "none",
+            "message": {
+              "text": "Data checks — ruled_out: sample"
+            },
+            "locations": [
+              {
+                "logicalLocations": [
+                  {
+                    "fullyQualifiedName": "sample"
+                  }
+                ]
+              }
+            ],
+            "properties": {
+              "strix": {
+                "coverage_outcome": "ruled_out",
+                "risk_area": "Data checks",
+                "surface": "sample",
+                "recorded_by": "",
+                "source": "agent_reported"
+              }
+            }
+          },
+          {
+            "ruleId": "strix-coverage/data-checks",
+            "ruleIndex": 2,
+            "kind": "notApplicable",
+            "level": "none",
+            "message": {
+              "text": "Data checks — not_applicable: sample"
+            },
+            "locations": [
+              {
+                "logicalLocations": [
+                  {
+                    "fullyQualifiedName": "sample"
+                  }
+                ]
+              }
+            ],
+            "properties": {
+              "strix": {
+                "coverage_outcome": "not_applicable",
+                "risk_area": "Data checks",
+                "surface": "sample",
+                "recorded_by": "",
+                "source": "agent_reported"
+              }
+            }
+          },
+          {
+            "ruleId": "strix-coverage/data-checks",
+            "ruleIndex": 2,
+            "kind": "open",
+            "level": "none",
+            "message": {
+              "text": "Data checks — needs_follow_up: sample"
+            },
+            "locations": [
+              {
+                "logicalLocations": [
+                  {
+                    "fullyQualifiedName": "sample"
+                  }
+                ]
+              }
+            ],
+            "properties": {
+              "strix": {
+                "coverage_outcome": "needs_follow_up",
+                "risk_area": "Data checks",
+                "surface": "sample",
+                "recorded_by": "",
+                "source": "agent_reported"
+              }
+            }
+          }
+        ],
+        "invocations": [
+          {
+            "executionSuccessful": false,
+            "toolExecutionNotifications": [
+              {
+                "level": "warning",
+                "message": {
+                  "text": "Review pending"
+                }
+              }
+            ]
+          }
+        ],
+        "properties": {
+          "syntheticLocationCount": 2,
+          "droppedUnsafeLocationCount": 1,
+          "droppedUnsafeLocationFindings": [
+            {
+              "droppedLocationCount": 1,
+              "id": "a",
+              "title": "Catalog entry"
+            }
+          ],
+          "repository": "example/repo",
+          "ref": "main",
+          "commit_sha": "aaaa"
+        },
+        "automationDetails": {
+          "id": "strix/example/repo"
+        },
+        "versionControlProvenance": [
+          {
+            "repositoryUri": "https://example.invalid/repo",
+            "revisionId": "aaaa",
+            "branch": "main"
+          }
+        ]
+      }
+    ]
+  }
+}

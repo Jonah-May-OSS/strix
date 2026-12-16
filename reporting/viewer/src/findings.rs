@@ -180,3 +180,17 @@ impl Index {
         )
     }
 }
+
+#[test]
+fn index_preserves_utf8_across_buffer_boundaries() -> Result<()> {
+    let path = std::env::temp_dir().join(format!("saved-index-{}.json", std::process::id()));
+    let prefix = "\u{feff}[{\"id\":\"a\",\"title\":\"";
+    for offset in [131071, 131072, 131073] {
+        let title = format!("{}🎵", "a".repeat(offset - prefix.len()));
+        std::fs::write(&path, format!("{prefix}{title}\"}}]"))?;
+        let data = Index::open(&path)?.page(&path, 1, Some("a"))?;
+        assert_eq!(data["detail"]["title"], title);
+    }
+    std::fs::remove_file(path)?;
+    Ok(())
+}

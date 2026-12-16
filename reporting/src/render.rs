@@ -63,6 +63,59 @@ pub fn text(v: &Value) -> String {
     }
 }
 
+pub fn sections(saved: &Value) -> String {
+    let mut out = String::new();
+    for (key, title) in [
+        ("executive_summary", "Executive Summary"),
+        ("methodology", "Methodology"),
+        ("technical_analysis", "Technical Analysis"),
+        ("recommendations", "Recommendations"),
+    ] {
+        let body = text(&saved[key]);
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        writeln!(out, "# {title}\n\n{}", body.trim()).unwrap();
+    }
+    out
+}
+
+pub fn timestamp(at: time::OffsetDateTime) -> crate::Result<String> {
+    let format =
+        time::macros::format_description!("[year]-[month]-[day] [hour]:[minute]:[second] UTC");
+    Ok(at.to_offset(time::UtcOffset::UTC).format(format)?)
+}
+
+pub fn executive(body: &str, at: time::OffsetDateTime) -> crate::Result<String> {
+    let stamp = timestamp(at)?;
+    Ok(format!(
+        "# Security Penetration Test Report\n\n**Generated:** {stamp}\n\n{body}\n"
+    ))
+}
+
+pub fn split_code(code: &str) -> (&str, &str) {
+    let Some((first, rest)) = code.trim().split_once('\n') else {
+        return ("text", code);
+    };
+    let n = first.bytes().take_while(|c| *c == b'`').count();
+    if n >= 3 {
+        if let Some((body, last)) = rest.rsplit_once('\n') {
+            if last.trim() == &first[..n] {
+                let lang = first[n..]
+                    .split_whitespace()
+                    .next()
+                    .filter(|s| {
+                        s.bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || b"-_+.#".contains(&c))
+                    })
+                    .unwrap_or("text");
+                return (lang, body.trim_end_matches('\r'));
+            }
+        }
+    }
+    ("text", code)
+}
+
 fn fence(s: &str) -> String {
     let longest = s.split(|c| c != '`').map(str::len).max().unwrap_or(0);
     "`".repeat(3.max(longest + 1))
@@ -122,42 +175,66 @@ fn locations(out: &mut String, row: &Value) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn history(md: &mut String, v: &Value) -> Result<(), &'static str> {
+pub struct Revision<'a> {
+    pub timestamp: &'a str,
+    pub summary: String,
+    pub details: Vec<(&'static str, String)>,
+}
+
+pub fn revisions(v: &Value) -> Result<Vec<Revision<'_>>, &'static str> {
     if v.is_null() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let items = v.as_array().ok_or("expected update_history array")?;
-    if !items.is_empty() {
-        md.push_str("\n## Update History\n");
-    }
-    for item in items {
-        if !item.is_object() {
-            return Err("invalid history entry");
-        }
-        let author = item["agent_name"]
-            .as_str()
-            .or(item["agent_id"].as_str())
-            .unwrap_or("an agent");
-        let when = item["timestamp"].as_str().unwrap_or("unknown");
-        let fields = text(&item["fields"]).replace('\n', ", ");
-        writeln!(md, "\n**{when}** — {author} updated: {fields}").unwrap();
-        for (key, label) in [
-            ("dropped_fields", "Dropped as superseded"),
-            ("previous_severity", "Previous severity"),
-            ("previous_cvss", "Previous CVSS"),
-            ("previous_confidence", "Previous confidence"),
-            ("reason", "Reason"),
-        ] {
-            let value = text(&item[key]);
-            if !value.is_empty() {
-                writeln!(md, "  {label}: {}", value.replace('\n', ", ")).unwrap();
+    items
+        .iter()
+        .map(|item| {
+            if !item.is_object() {
+                return Err("invalid history entry");
             }
-        }
-    }
-    Ok(())
+            let author = item["agent_name"]
+                .as_str()
+                .or(item["agent_id"].as_str())
+                .unwrap_or("an agent");
+            let fields = text(&item["fields"]).replace('\n', ", ");
+            let details = [
+                ("dropped_fields", "Dropped as superseded"),
+                ("previous_severity", "Previous severity"),
+                ("previous_cvss", "Previous CVSS"),
+                ("previous_confidence", "Previous confidence"),
+                ("reason", "Reason"),
+            ]
+            .into_iter()
+            .filter_map(|(key, label)| {
+                let value = text(&item[key]);
+                (!value.is_empty()).then(|| (label, value.replace('\n', ", ")))
+            })
+            .collect();
+            Ok(Revision {
+                timestamp: item["timestamp"].as_str().unwrap_or("unknown"),
+                summary: format!("{author} updated: {fields}"),
+                details,
+            })
+        })
+        .collect()
 }
 
 pub fn markdown(row: &Value) -> Result<String, &'static str> {
+    let mut md = finding_body(row, &text(&row["poc_script_code"]))?;
+    let entries = revisions(&row["update_history"])?;
+    if !entries.is_empty() {
+        md.push_str("\n## Update History\n");
+    }
+    for entry in entries {
+        writeln!(md, "\n**{}** — {}", entry.timestamp, entry.summary).unwrap();
+        for (label, value) in entry.details {
+            writeln!(md, "  {label}: {value}").unwrap();
+        }
+    }
+    Ok(md)
+}
+
+pub fn finding_body(row: &Value, code: &str) -> Result<String, &'static str> {
     let dep = &row["dependency_metadata"];
     let title = row["title"].as_str().unwrap_or("Untitled Vulnerability");
     let id = row["id"].as_str().unwrap_or("unknown");
@@ -230,14 +307,14 @@ pub fn markdown(row: &Value) -> Result<String, &'static str> {
         }
     }
     let note = text(&row["poc_description"]);
-    let code = text(&row["poc_script_code"]);
     if !note.is_empty() || !code.is_empty() {
         md.push_str("\n## Proof of Concept\n\n");
         if !note.is_empty() {
             writeln!(md, "{note}\n").unwrap();
         }
         if !code.is_empty() {
-            block(&mut md, &code, "text");
+            let (language, body) = split_code(code);
+            block(&mut md, body, language);
         }
     }
     locations(&mut md, row)?;
@@ -251,6 +328,75 @@ pub fn markdown(row: &Value) -> Result<String, &'static str> {
             writeln!(md, "\n## {label}\n\n{s}").unwrap();
         }
     }
-    history(&mut md, &row["update_history"])?;
     Ok(md)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn executive_uses_utc_and_preserves_body() {
+        assert_eq!(sections(&json!({"executive_summary":"  Review ","methodology":"Sample","technical_analysis":"Analysis","recommendations":"Archive"})), "# Executive Summary\n\nReview\n\n# Methodology\n\nSample\n\n# Technical Analysis\n\nAnalysis\n\n# Recommendations\n\nArchive\n");
+        let at = time::macros::datetime!(2026-12-16 06:00:00 -06:00);
+        assert_eq!(executive("Inventory complete.",at).unwrap(),"# Security Penetration Test Report\n\n**Generated:** 2026-12-16 12:00:00 UTC\n\nInventory complete.\n");
+    }
+
+    #[test]
+    fn stored_code_preserves_explicit_language_and_body() {
+        for (source, lang, body) in [
+            ("```python\nx = 1\n```", "python", "x = 1"),
+            ("```python title=app.py\nx = 1\n```", "python", "x = 1"),
+            ("```python\r\nx = 1\r\n```", "python", "x = 1"),
+            ("```bash\nhello\n```", "bash", "hello"),
+            ("```http\nexample\n```", "http", "example"),
+            ("```\nplain\n```", "text", "plain"),
+            ("x = 1", "text", "x = 1"),
+            ("```\nx\n````", "text", "```\nx\n````"),
+        ] {
+            assert_eq!(split_code(source), (lang, body));
+            let md = markdown(&json!({"poc_script_code":source})).unwrap();
+            let mark = fence(body);
+            assert!(md.contains(&format!("{mark}{lang}\n{body}\n{mark}")));
+        }
+        assert_eq!(fence("plain"), "```");
+        let literal = "row\n```\n## Literal";
+        let md=markdown(&json!({"poc_script_code":literal,"code_locations":[{"file":"sample","snippet":literal}]})).unwrap();
+        for language in ["text", ""] {
+            assert!(md.contains(&format!("````{language}\n{literal}\n````")));
+        }
+    }
+
+    #[test]
+    fn finding_sections_metadata_and_confidence() {
+        let row = json!({"title":"Inventory","severity":"high","description":"Record","impact":"Retention","technical_analysis":"Review","poc_description":"Saved example","remediation_steps":"Archive","endpoint":"/catalog","dependency_metadata":{"package_name":"sample","package_ecosystem":"npm","installed_version":"1","fixed_version":"2"},"cwe":"CWE-1","fix_effort":"trivial","evidence":"Excerpt","assumptions":"Confirmed","confidence":"medium","counterevidence":"Exceptions","confidence_rationale":"Partial data","severity_change_conditions":"Review dates","fix_verification":"Pending"});
+        let md = markdown(&row).unwrap();
+        for expected in [
+            "# Inventory",
+            "**Severity:** HIGH",
+            "## Description",
+            "## Impact",
+            "## Technical Analysis",
+            "## Proof of Concept",
+            "## Remediation",
+            "**Endpoint:** /catalog",
+            "**Package:** sample",
+            "**Ecosystem:** npm",
+            "**Installed Version:** 1",
+            "**Fixed Version:** 2",
+            "**CWE:** CWE-1",
+            "**Fix Effort:** Trivial",
+            "## Evidence",
+            "## Assumptions",
+            "**Confidence:** Medium",
+            "## Counterevidence",
+            "Exceptions",
+            "## Confidence Rationale",
+            "## What Would Change This Severity",
+            "## Fix Verification",
+        ] {
+            assert!(md.contains(expected), "{expected}");
+        }
+    }
 }

@@ -62,7 +62,8 @@ impl<'de, W: Write> Visitor<'de> for Rows<'_, W> {
                 let index = bucket(row.severity.as_deref());
                 n[index] += 1;
             }
-            let counts = json!({"critical":n[0],"high":n[1],"medium":n[2],"low":n[3]});
+            let mut counts = json!({"critical":n[0],"high":n[1],"medium":n[2],"low":n[3]});
+            counts.sort_all_objects();
             return serde_json::to_writer(out, &counts).map_err(de::Error::custom);
         }
         if matches!(self.options.mode.as_str(), "github" | "jira") {
@@ -76,16 +77,22 @@ impl<'de, W: Write> Visitor<'de> for Rows<'_, W> {
                 }
             }
             let row = selected.ok_or_else(|| de::Error::custom("unknown finding ID"))?;
-            let payload = render::ticket(&row, self.options).map_err(de::Error::custom)?;
+            let mut payload = render::ticket(&row, self.options).map_err(de::Error::custom)?;
+            payload.sort_all_objects();
             return serde_json::to_writer(out, &payload).map_err(de::Error::custom);
         }
         let mode = self.options.mode.as_str();
         let mut first = true;
         export::begin(mode, out).map_err(de::Error::custom)?;
         let mut counts = [0u64; 4];
-        while let Some(row) = rows.next_element::<Value>()? {
+        while let Some(mut row) = rows.next_element::<Value>()? {
             if !row.is_object() {
                 return Err(de::Error::custom("expected a finding object"));
+            }
+            // Transcript replay enables preserve_order across the dependency graph.
+            // Keep normalized exports deterministic without reordering transcript events.
+            if mode == "json" {
+                row.sort_all_objects();
             }
             let severity = bucket(row["severity"].as_str());
             counts[severity] += 1;
@@ -96,7 +103,7 @@ impl<'de, W: Write> Visitor<'de> for Rows<'_, W> {
     }
 }
 
-fn bucket(value: Option<&str>) -> usize {
+pub(crate) fn bucket(value: Option<&str>) -> usize {
     match value.unwrap_or("").trim().to_ascii_lowercase().as_str() {
         "critical" => 0,
         "high" => 1,

@@ -192,3 +192,15 @@ fn reject_positional_rows() {
         .status
         .success());
 }
+
+#[test]
+fn normalized_keys_are_sorted_recursively() {
+    assert_eq!(
+        ok(&["json", "-"], r#"[{"z":{"z":0,"a":1},"a":2}]"#),
+        r#"[{"a":2,"z":{"a":1,"z":0}}]"#
+    );
+    assert_eq!(
+        ok(&["summary", "-"], "[]"),
+        r#"{"critical":0,"high":0,"low":0,"medium":0}"#
+    );
+}

@@ -76,3 +76,29 @@ fn updates_preserve_positions() -> Result<()> {
     assert_eq!(events[3]["version"], 1);
     Ok(())
 }
+
+#[test]
+fn replay_reads_committed_wal_only() -> Result<()> {
+    let dir = std::env::temp_dir().join(format!("saved-wal-{}", std::process::id()));
+    fs::create_dir(&dir)?;
+    let state = dir.join(".state");
+    fs::create_dir(&state)?;
+    fs::write(
+        state.join("agents.json"),
+        r#"{"statuses":{"z":"completed"}}"#,
+    )?;
+    let db = Connection::open(state.join("agents.db"))?;
+    db.execute_batch(r#"PRAGMA journal_mode=WAL;
+ CREATE TABLE agent_messages(id INTEGER PRIMARY KEY, session_id TEXT,message_data TEXT,created_at TEXT);
+ INSERT INTO agent_messages VALUES(1,'z','invalid','now'),(2,'other','{}','now'),(3,'z','{"role":"assistant","content":"committed"}','now');
+ BEGIN;
+ INSERT INTO agent_messages VALUES(4,'z','{"role":"assistant","content":"pending"}','now');"#)?;
+    let mut out = vec![];
+    replay(&dir, &mut out)?;
+    drop(db);
+    fs::remove_dir_all(&dir)?;
+    let data: Value = serde_json::from_slice(&out)?;
+    assert_eq!(data["events"].as_array().unwrap().len(), 1);
+    assert!(data["events"][0].to_string().contains("committed"));
+    Ok(())
+}

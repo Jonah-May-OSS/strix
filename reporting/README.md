@@ -1,14 +1,21 @@
 # Strix Report
 
-A standalone offline command for reading existing findings. It needs no Python environment, account, API keys, containers or running services. It never runs a scan, submits a ticket or executes evidence. The included example uses fictional inventory records.
+Use one Rust executable to open saved runs, search findings, export reports and prepare tickets. Viewing, search, exports and previews work offline without Python or credentials. Only an explicit ticket submission connects to a tracker. The included example uses fictional inventory records.
 
-For an interactive view of a saved run, use the [standalone Rust viewer](viewer/README.md). It embeds the browser interface and transcript reader.
+## Installed CLI
+
+The wheel and frozen app ship this executable in `strix/bin`. Replace `strix-report` with `strix report` in the examples. The installed `strix ticket` command uses the same Rust preview and submission code. Regenerate previews made with the old Python client before submitting, since the exact JSON bytes and digest can change.
+
+Use `strix report view` for a single offline run. The app's `strix view` command retains browser authentication and account features. The app still owns run creation, scan-time state, usage and coverage accounting. The saved reporter consumes the resulting files.
 
 ## Try it
 
 From the extracted folder on Windows, run the following in PowerShell.
 
 ```powershell
+.\strix-report.exe list .\strix_runs
+.\strix-report.exe search "retention" .\strix_runs
+.\strix-report.exe view .\strix_runs\example
 .\strix-report.exe summary example.json
 .\strix-report.exe html example.json -o findings.html
 .\strix-report.exe markdown example.json -o findings.md
@@ -21,7 +28,51 @@ From the extracted folder on Windows, run the following in PowerShell.
 
 On Linux use `./strix-report`. Replace `example.json` with a run directory containing `vulnerabilities.json`, a path to a JSON array, or `-` for standard input. Paths with spaces need quotes. A missing file fails. An empty array represents zero recorded findings and says nothing about coverage.
 
-Open the HTML locally. Use Print → Save as PDF to make a PDF without contacting a service. Browser PDFs are unencrypted. Use the Python viewer's encrypted PDF feature when encryption is required.
+## Browse and search
+
+Run `strix-report view` to open the most recently modified run under `./strix_runs`. Supply a directory or run name to select another. Open the complete private URL printed in the terminal. The viewer listens on IPv4 loopback and reads only that run. Keep the URL private. Press Ctrl+C to stop it before running another command in the same shell. The [viewer guide](viewer/README.md) covers the data files and standalone viewer.
+
+`list [DIRECTORY]` emits JSON summaries of direct child directories with a run.json, newest first by file modification time. `search QUERY [DIRECTORY]` matches names, targets, status and finding IDs, titles, severity, targets, descriptions, CVEs and CWEs without case sensitivity. Results include a matching finding count. Both commands default to ./strix_runs. They stream one finding at a time and reject malformed reports.
+
+## Rebuild a saved report
+
+Run `strix-report export bundle RUN_DIRECTORY -o NEW_DIRECTORY` on a completed snapshot with a vulnerabilities.json array. It writes the array, one Markdown file per finding, a severity and timestamp sorted five-column vulnerabilities.csv index, and findings.html. It copies existing run.json, coverage.json, penetration_test_report.md and findings.sarif verbatim. Check that those files belong to the same snapshot. When SARIF is absent it builds a findings-only version. No transcript or private state directory is included. Report content can still be sensitive.
+
+Use a new directory under a trusted private parent. Only consume it after successful exit. A killed process can leave partial output. IDs must be unique ignoring ASCII case, use 1–160 ASCII letters, digits, hyphens or underscores and avoid reserved device names. The writer retains the index and IDs in memory while streaming finding bodies.
+
+## Encrypted export
+
+Use `export FORMAT INPUT` or the shorter `FORMAT INPUT` for summary, JSON, Markdown, CSV, SARIF, HTML or PDF. To generate an AES-256 encrypted PDF, set a unique, randomly generated password of 12 to 127 printable ASCII characters. Keep passwords out of command history. In PowerShell 7, run the following.
+
+```powershell
+$env:STRIX_PDF_PASSWORD = Read-Host "PDF password" -MaskInput
+try {
+    .\strix-report.exe pdf .\strix_runs\example -o report.pdf
+} finally {
+    Remove-Item Env:STRIX_PDF_PASSWORD
+}
+```
+
+For automation, use `strix-report pdf RUN_DIRECTORY --password-stdin -o -` with the password on a private input pipe and encrypted PDF bytes on a separate output pipe. The password and findings cannot share stdin. A PDF of a run with run.json but no findings file treats the missing list as empty. This does not establish coverage.
+
+File output requires a new path. A run directory includes its saved executive report when present. A findings file or stdin produces a findings-only PDF. For WinAnsi text, including most Western European languages and common punctuation, the PDF uses the reader's standard Helvetica family and Courier without embedding font files. The renderer supports heading levels, bold and italic text, nested lists, quotations, rules, code blocks and aligned tables. Long tables repeat headers where space permits. Wide tables use panels of up to six columns. Links and image references print their destinations as text. The renderer never opens them or fetches images. The DejaVu fallback uses regular weight. The default build embeds DejaVu Sans only when the document needs glyphs outside WinAnsi that the font can draw. Unsupported characters appear as Unicode escapes. Use the HTML export for browser font fallback or more complex scripts. Browser Print to PDF produces an unencrypted file. See [font license](DEJAVU-LICENSE.txt).
+
+## Review and submit a ticket
+
+Without a destination, the ticket commands emit only the request body. Adding a destination previews both URL and payload and prints a SHA-256 digest to stderr.
+
+```sh
+strix-report github example.json demo-001 --repo acme/private-security
+strix-report jira example.json demo-002 --project OPS --site acme.atlassian.net
+```
+
+Check the complete preview and tracker visibility. For a deliberate submission, repeat the same command with `--submit DIGEST` using the printed digest. Set `GITHUB_TOKEN` for GitHub.com, or `JIRA_EMAIL` and `JIRA_API_TOKEN` for Jira Cloud. A changed destination or payload requires a new preview. Submission disables redirects and accepts only HTTP 201 with a valid issue receipt. If the outcome is uncertain, check the tracker before retrying.
+
+### Hybrid post-quantum TLS
+
+The Rust ticket client prefers X25519MLKEM768 for TLS 1.3 key exchange and accepts conventional TLS with compatible peers by default. Set `STRIX_REQUIRE_PQC=1` to require that hybrid group for Rust ticket submission. A classical-only server or intercepting proxy will fail in that mode. Certificate validation remains enabled. This setting governs key exchange on the Rust client's connection. It does not change certificate signatures, PDF password encryption, loopback HTTP or the tracker's storage.
+
+The Python login and feedback clients also honor `STRIX_REQUIRE_PQC=1`. They require HTTPS, TLS 1.3, Python 3.15 or newer with `SSLContext.set_groups`, OpenSSL with X25519MLKEM768, and Requests with the TLS pool configuration hook. If unavailable, strict mode stops before sending. Rust ticket previews and local browsing remain available. In default mode Python uses its existing platform TLS settings. Other Strix traffic is outside this reporting policy.
 
 ## Output contracts
 
@@ -31,41 +82,48 @@ Open the HTML locally. Use Print → Save as PDF to make a PDF without contactin
 - **csv** writes seven spreadsheet columns in input order. Potential formulas are prefixed with a single quote. This is a standalone inventory, separate from the Python writer's index of per-finding files.
 - **sarif** writes SARIF 2.1.0 results with severity, IDs, CVSS and usable relative file locations. Unsafe or absent locations are omitted. It does not infer coverage, provenance, rules or suggested fixes from a findings-only file.
 - **json** reserializes the array using serde_json. Whitespace, key ordering and numeric formatting can change. Retain the original as the authoritative record.
-- **github** and **jira** return offline request bodies for one exact unique ID. Jira requires a project key and defaults to Task. These JSON files carry the title, ID, severity, CVSS, description, impact and remediation when present. Review free text for sensitive data. No credentials are read and no submission occurs.
+- **github** and **jira** return offline request bodies for one exact unique ID. Jira requires a project key and defaults to Task. These JSON files carry the title, ID, severity, CVSS, description, impact and remediation when present. Review free text for sensitive data. Previewing does not read tracker credentials.
 
 ## File safety
 
 Use `-o PATH` for reports. The parent directory must exist and support hard links. The command writes a private sibling file first, validates the full input, then links the completed result without overwriting the destination. Unix output files are created with owner-only permissions. Windows uses directory ACLs. Use a trusted private output folder. An interrupted process may leave a hidden temporary file there.
 
-Without `-o`, output streams to stdout. Discard it if the exit code is nonzero. Streaming memory scales with the largest finding and its rendered output. Large HTML reports can still take substantial memory to display in a browser.
+Without `-o`, output streams to stdout. Discard it if the exit code is nonzero. The text exporters stream records. PDF holds rendered pages in memory until encryption finishes. Large HTML reports can still take substantial memory to display in a browser.
 
 ## Build and test
 
-From the repository root with stable Rust, run:
+From the repository root with stable Rust and a C toolchain for SQLite and AWS-LC, run the following.
 
 ```sh
 cargo test --locked --manifest-path reporting/Cargo.toml
 cargo build --release --locked --manifest-path reporting/Cargo.toml
 ```
 
-The native binary is in `reporting/target/release`. For a static Linux x86-64 build, use the `x86_64-unknown-linux-musl` target. The [benchmark harness](../benchmarks/rust-report/README.md) compares five operations with Python and includes generated workloads through 50,000 records.
+For an executable with no bundled font, add `--no-default-features` to the build and test commands. This removes DejaVu Sans and its parser. Characters outside WinAnsi, including Greek and Cyrillic, become visible Unicode escapes in these compact PDFs. Prefer the default build for multilingual reports.
 
-## Saved transcripts
+The native binary is in `reporting/target/release`. The distributed Linux x86-64 build targets glibc on Debian 12. The [benchmark harness](../benchmarks/rust-report/README.md) compares five operations with Python and includes generated workloads through 50,000 records.
 
-The separate `strix-transcript` executable reads a local run directory and writes the viewer's `agents` and `events` arrays as JSON to stdout. It reads `run.json`, `.state/agents.json` and the SQLite message history in read-only mode, including committed WAL entries. The executable has no Python dependency. SQLite is bundled, so builds require a C compiler. Treat the output as private. It may contain messages, arguments, results and images.
+## Application report output
 
-Build from the repository root and enable it for the viewer in the same shell.
+The app sends records to the packaged Rust reporter through private pipes. For terminal reports Rust returns literal text and style names for Rich. The CLI caches the last statistics display and sends only the displayed model names, counters, subscription flag and severity values. Finding details are rendered separately and never enter that cache.
 
-```powershell
-cargo build --locked --release --manifest-path reporting/transcript/Cargo.toml
-$env:STRIX_TRANSCRIPT_BIN = (Resolve-Path reporting/transcript/target/release/strix-transcript.exe).Path
-uv run pytest tests/test_native_transcript.py
-```
+Rust reads saved run summaries in one batch. It orders runs by metadata modification time, then directory name, newest first. Missing or malformed finding arrays give an empty title fallback and zero count in the picker only. Other report exports still validate input. The picker uses a buffer for files up to 4 MiB and streams larger arrays one finding at a time. The app checks local runtime state separately for resume availability.
+
+The first statistics request starts a private `terminal-stats` worker. Each changed snapshot is one JSON line, with one flushed line of styled text in response. The worker exits at EOF or application shutdown. A later request starts a replacement if the worker has already exited. Use a matching app and reporter build when setting `STRIX_REPORT_BIN`.
+
+Rust stages Markdown, CSV and JSON together in a private directory. Once rendering succeeds the app replaces each destination file atomically. A failure during publication can leave files from different generations. Previously published Markdown stays untouched unless the caller marks it for regeneration.
+
+Rust formats executive sections and the supplied coverage snapshot. The full SARIF serializer preserves rule indexes, fingerprints, coverage notices, repository provenance and suggested fixes from the supplied records. Its compatibility fixture in `src/sarif/parity.json` was generated with the Python writer at `b1f6875a`. This differs from the streaming findings-only export above. Explicit fence languages are retained. Untagged code uses plain text without language detection.
+
+## Authenticated viewer integration
+
+For source checkouts, run `cargo build --release --locked --manifest-path reporting/Cargo.toml` and set `STRIX_REPORT_BIN` to the absolute path of that trusted build. By default, the viewer checks the bundled executable first and then the folder containing its Python interpreter. The viewer never searches PATH for it. It keeps one Rust process per viewer for paged findings and counts. Private pipes carry queries after the viewer's access checks. The process reuses the index until the file or run changes and exits when the viewer closes. Rust also returns the authorized run record, executive report, finding array and verified history. The viewer uses `strix-report transcript RUN_DIRECTORY` for replay. The authenticated viewer checks the browser session, machine verification and run selection before calling the private `deliver` command. The verification token, configured HTTPS relay URL and hybrid TLS policy go through stdin. Rust checks the run's terminal status and end time, generates a random password, encrypts the PDF and submits the attachment with its filename, run name, target and token. The password returns only over the local response pipe. The standalone offline viewer never initiates delivery.
+
+The native relay requires a trusted HTTPS endpoint and rejects redirects. It uses the Rust ticket client's TLS policy, including `STRIX_REQUIRE_PQC=1`. The child process does not inherit proxy settings or Python CA bundle overrides. A network failure can leave delivery uncertain. Check the mailbox before retrying. No Python retry follows a native failure. The viewer requires the native executable for report delivery, finding pages and transcript replay.
+
+The separate `STRIX_TRANSCRIPT_BIN` setting overrides native replay only. Replay returns an error if the reader is absent, fails or times out. The Rust reader opens the saved SQLite history read-only, including committed WAL entries. Treat transcript output as private. It may contain messages, arguments, results and images.
 
 ```sh
-cargo build --locked --release --manifest-path reporting/transcript/Cargo.toml
-export STRIX_TRANSCRIPT_BIN="$PWD/reporting/transcript/target/release/strix-transcript"
-uv run pytest tests/test_native_transcript.py
+export STRIX_REPORT_BIN="$PWD/reporting/target/release/strix-report"
+uv run pytest tests/test_native_transcript.py tests/test_native_pdf.py tests/test_native_report_cli.py
 ```
-
-For standalone replay, pass a run directory as the only argument. The viewer uses the absolute path in `STRIX_TRANSCRIPT_BIN` or looks beside its Python interpreter when the variable is unset. Choose a trusted binary. If unavailable, unsuccessful or timed out after 30 seconds, replay falls back to Python. The viewer still checks access, revalidates files, and appends the user's separately stored approval history. A changed transcript requires a full replay. Memory grows with the encoded transcript and its mutable tool events.

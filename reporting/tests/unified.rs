@@ -1,0 +1,366 @@
+use serde_json::{json, Value};
+use std::{
+    fs,
+    path::PathBuf,
+    process::{Command, Output},
+};
+struct Fixture(PathBuf);
+impl Fixture {
+    fn new(name: &str) -> Self {
+        let root = std::env::temp_dir().join(format!("report-{}-{name}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let run = root.join("example");
+        fs::create_dir(&run).unwrap();
+        fs::write(run.join("run.json"),r#"{"run_name":"Inventory","status":"completed","end_time":"now","targets_info":[{"original":"demo.invalid"}]}"#).unwrap();
+        fs::write(
+            run.join("vulnerabilities.json"),
+            include_str!("../example.json"),
+        )
+        .unwrap();
+        Self(root)
+    }
+    fn invoke(&self, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_strix-report"))
+            .args(args)
+            .current_dir(&self.0)
+            .env_remove("JIRA_API_TOKEN")
+            .env_remove("GITHUB_TOKEN")
+            .env("STRIX_PDF_PASSWORD", "Only-for-Tests-001")
+            .output()
+            .unwrap()
+    }
+    fn json(&self, args: &[&str]) -> Value {
+        let result = self.invoke(args);
+        assert!(
+            result.status.success(),
+            "{:?}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        serde_json::from_slice(&result.stdout).unwrap()
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+#[test]
+fn select_export_and_search() {
+    let f = Fixture::new("history");
+    let runs = f.json(&["list", "."]);
+    assert_eq!(runs[0]["findings"], 2);
+    assert_eq!(
+        f.json(&["search", "ARCHIVED", "."])[0]["matching_findings"],
+        1
+    );
+    assert_eq!(
+        f.json(&["search", "demo.invalid", "."])[0]["name"],
+        "example"
+    );
+    assert_eq!(f.json(&["search", "absent", "."]), json!([]));
+    assert_eq!(
+        f.json(&["export", "summary", "example"]),
+        f.json(&["summary", "example"])
+    );
+    assert!(!f
+        .invoke(&["export", "github", "example", "demo-001"])
+        .status
+        .success());
+}
+
+#[test]
+fn bind_review_to_destination_and_content() {
+    let f = Fixture::new("tickets");
+    for args in [
+        vec!["github", "example", "demo-001", "--repo", "demo/reports"],
+        vec![
+            "jira",
+            "example",
+            "demo-001",
+            "--project",
+            "OPS",
+            "--site",
+            "demo.atlassian.net",
+        ],
+    ] {
+        let preview = f.invoke(&args);
+        assert!(preview.status.success());
+        let value: Value = serde_json::from_slice(&preview.stdout).unwrap();
+        assert!(value["url"].as_str().unwrap().starts_with("https://"));
+        let err = String::from_utf8(preview.stderr).unwrap();
+        let digest = err.split_whitespace().last().unwrap();
+        assert_eq!(digest.len(), 64);
+        let mut changed = args.clone();
+        *changed.last_mut().unwrap() = if args[0] == "github" {
+            "demo/other"
+        } else {
+            "other.atlassian.net"
+        };
+        changed.extend(["--submit", digest]);
+        let response = f.invoke(&changed);
+        assert!(String::from_utf8_lossy(&response.stderr).contains("preview mismatch"));
+        changed = args.clone();
+        changed[2] = "demo-002";
+        changed.extend(["--submit", digest]);
+        assert!(String::from_utf8_lossy(&f.invoke(&changed).stderr).contains("preview mismatch"));
+    }
+    assert!(!f
+        .invoke(&["github", "example", "demo-001", "--repo", "bad/.."])
+        .status
+        .success());
+    assert!(!f
+        .invoke(&[
+            "jira",
+            "example",
+            "demo-001",
+            "--project",
+            "OPS",
+            "--site",
+            "wrong.example"
+        ])
+        .status
+        .success());
+}
+
+#[test]
+fn pdf_requires_password_and_publishes_only_complete_output() {
+    let f = Fixture::new("pdf");
+    let args = ["export", "pdf", "example", "-o", "out.pdf"];
+    let dest = f.0.join("out.pdf");
+    let status = Command::new(env!("CARGO_BIN_EXE_strix-report"))
+        .args(args)
+        .current_dir(&f.0)
+        .env_remove("STRIX_PDF_PASSWORD")
+        .output()
+        .unwrap();
+    assert!(!status.status.success());
+    assert!(!dest.exists());
+    fs::write(
+        f.0.join("example/penetration_test_report.md"),
+        "Résumé of inventory\n".repeat(130),
+    )
+    .unwrap();
+    let result = f.invoke(&args);
+    assert!(
+        result.status.success(),
+        "{:?}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let mut doc = lopdf::Document::load(&dest).unwrap();
+    assert!(doc.is_encrypted());
+    assert!(doc.decrypt("wrong").is_err());
+    let doc = lopdf::Document::load_with_password(&dest, "Only-for-Tests-001").unwrap();
+    assert!(doc.get_pages().len() >= 3);
+    assert!(!f.invoke(&args).status.success());
+    fs::remove_file(&dest).unwrap();
+    fs::write(f.0.join("example/vulnerabilities.json"), "[{}] junk").unwrap();
+    assert!(!f.invoke(&args).status.success());
+    assert!(!dest.exists());
+}
+
+#[test]
+fn pdf_private_pipes() {
+    use std::{io::Write, process::Stdio};
+    let f = Fixture::new("pipes");
+    let pipe = |path: &str, password: &[u8]| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_strix-report"))
+            .current_dir(&f.0)
+            .args(["pdf", path, "--password-stdin", "-o", "-"])
+            .env_remove("STRIX_PDF_PASSWORD")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(password).unwrap();
+        child.wait_with_output().unwrap()
+    };
+    for (input, password) in [("example", "short"), ("-", "private-test-value")] {
+        let result = pipe(input, password.as_bytes());
+        assert!(!result.status.success());
+        assert!(result.stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&result.stderr).contains(password));
+    }
+    fs::remove_file(f.0.join("example/vulnerabilities.json")).unwrap();
+    let result = pipe("example", b"private-test-value\r\n");
+    assert!(result.status.success());
+    let mut doc = lopdf::Document::load_mem(&result.stdout).unwrap();
+    assert!(doc.is_encrypted());
+    doc.decrypt("private-test-value").unwrap();
+    assert!(!f.0.join("-").exists());
+}
+
+#[test]
+fn bundle_rebuilds_index_and_preserves_saved_artifacts() {
+    let f = Fixture::new("bundle");
+    let run = f.0.join("example");
+    let dest = f.0.join("saved");
+    let args = ["export", "bundle", "example", "-o", "saved"];
+    fs::write(run.join("vulnerabilities.json"),r#"[{"id":"b","title":"Older","severity":"low"},{"id":"a","title":"=demo","severity":"critical"}]"#).unwrap();
+    fs::write(run.join(".state"), "private").unwrap();
+    let original = r#"{"version":"2.1.0","runs":[{"properties":{"custom":true}}]}"#;
+    fs::write(run.join("findings.sarif"), original).unwrap();
+    assert!(f.invoke(&args).status.success());
+    assert!(!dest.join(".state").exists());
+    assert!(dest.join("vulnerabilities/b.md").is_file());
+    assert_eq!(
+        fs::read_to_string(dest.join("findings.sarif")).unwrap(),
+        original
+    );
+    let csv = fs::read_to_string(dest.join("vulnerabilities.csv")).unwrap();
+    assert!(csv
+        .lines()
+        .nth(1)
+        .unwrap()
+        .contains("\"a\",\"'=demo\",\"CRITICAL\""));
+    assert_eq!(f.json(&["json", "saved"]), f.json(&["json", "example"]));
+    assert!(!f.invoke(&args).status.success());
+    assert!(dest.join("findings.html").is_file());
+}
+
+#[test]
+fn bundle_rejects_unsafe_or_incomplete_input() {
+    let f = Fixture::new("bundle-errors");
+    let run = f.0.join("example");
+    let args = ["export", "bundle", "example", "-o", "saved"];
+    for data in [
+        r#"[{"id":"../bad"}]"#,
+        r#"[{"id":"COM1"}]"#,
+        r#"[{"id":"a"},{"id":"A"}]"#,
+        r#"[{"id":"a"}] trailing"#,
+    ] {
+        fs::write(run.join("vulnerabilities.json"), data).unwrap();
+        assert!(!f.invoke(&args).status.success());
+        assert!(!f.0.join("saved").exists());
+    }
+    fs::write(run.join("vulnerabilities.json"), "[]").unwrap();
+    assert!(f.invoke(&args).status.success());
+    let sarif: Value =
+        serde_json::from_slice(&fs::read(f.0.join("saved/findings.sarif")).unwrap()).unwrap();
+    assert_eq!(sarif["runs"][0]["results"], json!([]));
+}
+
+#[test]
+fn fonts_follow_the_text() {
+    let f = Fixture::new("fonts");
+    for (tag, title) in [
+        ("latin", "Résumé — € “review”"),
+        ("mixed", "Résumé Δοκιμή пример"),
+    ] {
+        fs::write(
+            f.0.join("example/vulnerabilities.json"),
+            json!([{"id":"a","title":title}]).to_string(),
+        )
+        .unwrap();
+        let result = f.invoke(&["pdf", "example", "-o", tag]);
+        assert!(result.status.success());
+        let doc = lopdf::Document::load_with_password(f.0.join(tag), "Only-for-Tests-001").unwrap();
+        let embedded = doc
+            .objects
+            .values()
+            .any(|o| o.as_dict().is_ok_and(|d| d.has(b"FontFile2")));
+        assert_eq!(embedded, tag == "mixed" && cfg!(feature = "unicode-font"));
+        if !embedded {
+            assert!(fs::metadata(f.0.join(tag)).unwrap().len() < 10000);
+        }
+    }
+}
+
+#[test]
+fn viewer_data_is_scoped_and_preserves_saved_content() {
+    let f = Fixture::new("saved-data");
+    let run = f.0.join("example");
+    fs::create_dir(run.join(".state")).unwrap();
+    fs::write(
+        run.join(".state/agents.json"),
+        r#"{"statuses":{"a":"done","b":"done"}}"#,
+    )
+    .unwrap();
+    fs::write(run.join("penetration_test_report.md"), "Inventory — résumé").unwrap();
+    let get = |kind| f.json(&["viewer-data", kind, "example"]);
+    assert_eq!(get("report")["markdown"], "Inventory — résumé");
+    assert_eq!(get("run")["finished"], true);
+    assert!(get("run").get("viewer_agent_count").is_none());
+    assert_eq!(get("viewer")["viewer_agent_count"], 2);
+    assert_eq!(get("vulnerabilities"), f.json(&["json", "example"]));
+    let history = f.json(&["viewer-data", "history", "."]);
+    assert_eq!(history["count"], 1);
+    assert_eq!(history["runs"][0]["target"], "demo.invalid");
+    assert_eq!(history["runs"][0]["severity_counts"]["medium"], 1);
+    assert!(history["runs"][0].get("targets_info").is_none());
+    assert!(!f
+        .invoke(&["viewer-data", "../run.json", "example"])
+        .status
+        .success());
+}
+
+#[test]
+fn invalid_unicode_cannot_publish_partial_pdf() {
+    let fixture = Fixture::new("unicode-error");
+    fs::write(
+        fixture.0.join("example/vulnerabilities.json"),
+        r#"[{},{"title":"\ud800"}]"#,
+    )
+    .unwrap();
+    let result = fixture.invoke(&["pdf", "example", "-o", "invalid.pdf"]);
+    assert!(!result.status.success());
+    assert!(!fixture.0.join("invalid.pdf").exists());
+}
+
+#[test]
+fn saved_summary_labels_require_a_terminal_status_and_end_time() {
+    let f = Fixture::new("labels");
+    let path = f.0.join("example/run.json");
+    for (status, end, label, finished) in [
+        ("completed", "now", "[#22c55e]finished[/]", true),
+        ("failed", "now", "[#ef4444]failed[/]", true),
+        ("interrupted", "now", "[#eab308]interrupted[/]", true),
+        ("stopped", "now", "[#eab308]stopped[/]", true),
+        ("running", "now", "[#eab308]live[/]", false),
+        ("completed", "", "[#eab308]live[/]", false),
+    ] {
+        fs::write(&path,json!({"status":status,"end_time":end,"finished":!finished,"state_label":"untrusted","extra":42}).to_string()).unwrap();
+        let row = f.json(&["viewer-data", "display", "example"]);
+        assert_eq!(row["finished"], finished);
+        assert_eq!(row["state_label"], label);
+        assert_eq!(row["extra"], 42);
+    }
+    fs::write(&path, "").unwrap();
+    assert_eq!(
+        f.json(&["viewer-data", "run", "example"])["finished"],
+        false
+    );
+}
+
+#[test]
+fn summary_listing_uses_instruction_then_highest_severity_and_handles_damage() {
+    let f = Fixture::new("summaries");
+    let dir = f.0.join("example");
+    let list = || f.json(&["viewer-data", "summaries", "."])[0].clone();
+    fs::write(dir.join("vulnerabilities.json"),r#"[{"severity":"low","title":"minor"},{"severity":"critical","title":"First on x via y"},{"severity":"critical","title":"Second"}]"#).unwrap();
+    let first = list();
+    assert_eq!(first["title"], "First");
+    assert_eq!(first["findings"], 3);
+    assert_eq!(first["target"], "demo.invalid");
+    fs::write(
+        dir.join("run.json"),
+        r#"{"instruction":"  task\nmore","targets_info":[{"original":"a"},{},{"original":"b"}]}"#,
+    )
+    .unwrap();
+    let second = list();
+    assert_eq!(second["target"], "a +1 more");
+    assert_eq!(second["title"], "task");
+    fs::write(
+        dir.join("run.json"),
+        r#"{"workspace_mount":"demo","instruction":"  "}"#,
+    )
+    .unwrap();
+    assert_eq!(list()["target"], "demo (workspace)");
+    fs::write(dir.join("run.json"), "{").unwrap();
+    fs::write(dir.join("vulnerabilities.json"), "[]bad").unwrap();
+    let broken = list();
+    assert_eq!(broken["status"], "unknown");
+    assert_eq!(broken["findings"], 0);
+    assert_eq!(broken["title"], "");
+}

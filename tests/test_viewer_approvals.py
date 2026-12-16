@@ -18,7 +18,6 @@ from strix.interface.tui.approval_history import read_approval_history, record_a
 from strix.interface.tui.backend.controller import TuiController
 from strix.interface.tui.runtime import GoTuiRuntime
 from strix.interface.viewer.server import serve
-from strix.interface.viewer.transcript import build_run_state
 from tests.test_tui_backend_controller import args
 from tests.test_viewer import _bundle, _get, _get_status, _make_run, _post, _session_cookie
 
@@ -205,7 +204,7 @@ def test_approval_history_replays_terminal_copy_and_ignores_partial_records(tmp_
     runtime.capture_approval(
         {"type": "resolved", "agent_id": "root", "decision": "approved", "decided_by": "terminal"}
     )
-    history = build_run_state(run_dir)["approval_history"]
+    history = read_approval_history(run_dir)
     assert history[0]["content"] == "Approved by you"
     assert history[0]["agent_id"] == "root"
     assert live_view.record_approval.call_args.args == ("root", history[0]["content"])
@@ -241,7 +240,7 @@ def test_settled_history_preserves_proposed_command(tmp_path: Path, decision: st
             "summary": command,
         }
     )
-    history = build_run_state(run_dir)["approval_history"]
+    history = read_approval_history(run_dir)
     assert len(history) == 1
     assert history[0]["summary"] == command
     assert history[0]["content"]

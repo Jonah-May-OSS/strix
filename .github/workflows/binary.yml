@@ -6,6 +6,8 @@ on:
       - pyproject.toml
       - uv.lock
       - strix.spec
+      - reporting/**
+      - strix/interface/viewer/static/**
       - scripts/**
       - strix/interface/tui/**
       - .github/actions/**
@@ -17,6 +19,8 @@ on:
       - pyproject.toml
       - uv.lock
       - strix.spec
+      - reporting/**
+      - strix/interface/viewer/static/**
       - scripts/**
       - strix/interface/tui/**
       - .github/actions/**
@@ -43,9 +47,11 @@ jobs:
           go-version-file: strix/interface/tui/go.mod
           cache-dependency-path: strix/interface/tui/go.sum
       - uses: ./.github/actions/setup-python-env
-      - run: make tui-build
+      - run: make tui-build report-build
       - run: uv run --frozen pyinstaller strix.spec --noconfirm
       - run: dist/strix --version
+      - run: dist/strix report summary reporting/example.json
+      - run: dist/strix report export html reporting/example.json -o /tmp/report.html
       - name: Binary bundles the TUI sidecar and the provider dependencies
         run: |
           uv run --frozen pyi-archive_viewer -l -r dist/strix > archive.txt

@@ -141,27 +141,3 @@ def test_otp_verify_rejects_token_without_usable_expiry(monkeypatch: pytest.Monk
         with pytest.raises(auth.RelayError) as exc:
             auth.otp_verify("a@b.com", "123456")
         assert exc.value.code == "unavailable"
-
-
-def test_report_send_never_includes_password(monkeypatch: pytest.MonkeyPatch) -> None:
-    captured: dict[str, Any] = {}
-
-    def fake(path: str, payload: dict[str, Any], *, timeout: int) -> tuple[int, dict[str, Any]]:
-        captured["payload"] = payload
-        return 200, {"ok": True}
-
-    monkeypatch.setattr(auth, "_post_json", fake)
-    auth.report_send("tok", b"%PDF-fake", "strix-report-x.pdf", "x", "https://example.com")
-
-    payload = captured["payload"]
-    assert set(payload) == {"token", "pdf_base64", "filename", "run_name", "target"}
-    # The password is generated locally and must never appear in the relay body.
-    assert "password" not in payload
-    assert all("password" not in str(k).lower() for k in payload)
-
-
-def test_report_send_reverify_on_401(monkeypatch: pytest.MonkeyPatch) -> None:
-    _stub_post(monkeypatch, 401, {"error": "invalid_token"})
-    with pytest.raises(auth.RelayError) as exc:
-        auth.report_send("tok", b"x", "f.pdf", "r", "t")
-    assert exc.value.code == "reverify"

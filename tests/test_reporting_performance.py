@@ -17,7 +17,6 @@ if TYPE_CHECKING:
 
 _PROBE = """
 import json, sys, time
-from pathlib import Path
 
 operation, directory = sys.argv[1:]
 start = time.perf_counter()
@@ -33,10 +32,23 @@ if operation == "ticket":
             raise
     else:
         raise RuntimeError("Preview failed to exit")
+elif operation == "writer":
+    from pathlib import Path
+    from strix.report.writer import write_vulnerabilities
+    from strix.report.sarif import write_sarif
+    blocked.update({"strix.report.state", "pygments", "reportlab", "pypdf"})
+    root = Path(directory)
+    records = json.loads((root / "vulnerabilities.json").read_bytes())
+    assert write_vulnerabilities(root, records, set()) == 1
+    assert json.loads(write_sarif(root, records).read_bytes())["version"] == "2.1.0"
 else:
-    from strix.interface.viewer.report_pdf import build_encrypted_report
-    pdf, password, _ = build_encrypted_report(Path(directory))
-    assert password and pdf.startswith(b"%PDF-")
+    from strix.interface.viewer.native import executable, run_native
+    blocked.update({"requests", "reportlab", "pypdf"})
+    binary = executable("strix-report", "STRIX_REPORT_BIN")
+    assert binary
+    args = [str(binary), "pdf", directory, "--password-stdin", "-o", "-"]
+    pdf = run_native(args, b"fixture-password")
+    assert pdf.startswith(b"%PDF-") and b"/Encrypt" in pdf
 elapsed = time.perf_counter() - start
 unexpected = blocked.intersection(sys.modules)
 if unexpected:
@@ -48,7 +60,9 @@ print(json.dumps([elapsed, peak / 1024]))
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Uses Linux process high-water RSS")
-@pytest.mark.parametrize(("operation", "seconds", "mib"), [("ticket", 1.0, 64), ("pdf", 3.0, 150)])
+@pytest.mark.parametrize(
+    ("operation", "seconds", "mib"), [("ticket", 1.0, 64), ("pdf", 3.0, 150), ("writer", 3.0, 64)]
+)
 def test_local_reporting_budget(tmp_path: Path, operation: str, seconds: float, mib: int) -> None:
     """Allow CI headroom while catching accidental model client or viewer imports."""
     (tmp_path / "run.json").write_text('{"run_name":"example"}', encoding="utf-8")

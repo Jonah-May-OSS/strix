@@ -11,7 +11,6 @@ expiry when a report is actually sent.
 
 from __future__ import annotations
 
-import base64
 import contextlib
 import json
 import logging
@@ -22,6 +21,7 @@ from typing import Any
 import requests
 
 from strix.config.loader import load_settings
+from strix.interface.report_tls import ReportTLSError, post_report
 from strix.utils.secret_files import write_secret_text
 
 
@@ -30,7 +30,6 @@ logger = logging.getLogger(__name__)
 AUTH_PATH = Path.home() / ".strix" / "viewer-auth.json"
 
 _OTP_TIMEOUT = 15
-_SEND_TIMEOUT = 30
 
 
 class RelayError(Exception):
@@ -133,6 +132,11 @@ def _app_url() -> str:
     return load_settings().viewer.app_url.rstrip("/")
 
 
+def relay_url() -> str:
+    """Return the viewer-configured relay base for native delivery."""
+    return _app_url()
+
+
 def _post_json(path: str, payload: dict[str, Any], *, timeout: int) -> tuple[int, dict[str, Any]]:
     """POST JSON to the relay. Returns (status, parsed body).
 
@@ -142,13 +146,16 @@ def _post_json(path: str, payload: dict[str, Any], *, timeout: int) -> tuple[int
     """
     url = f"{_app_url()}{path}"
     try:
-        with requests.post(
+        with post_report(
             url,
             json=payload,
             headers={"Accept": "application/json"},
             timeout=timeout,
         ) as response:
             return response.status_code, _parse_body(response.content)
+    except ReportTLSError as exc:
+        logger.warning("Report relay disabled: %s", exc)
+        raise RelayError("strict_tls_unavailable") from exc
     except requests.RequestException as exc:
         logger.warning("relay request to %s failed: %s", path, exc)
         raise RelayError("unavailable") from exc
@@ -217,37 +224,6 @@ def feedback_submit(email: str, message: str) -> None:
     raise RelayError("unavailable")
 
 
-def report_send(
-    token: str,
-    pdf_bytes: bytes,
-    filename: str,
-    run_name: str,
-    target: str,
-) -> None:
-    """Forward the encrypted PDF to the relay for delivery.
-
-    The report password is NEVER part of this payload; only the encrypted PDF
-    bytes travel to the relay.
-    """
-    payload = {
-        "token": token,
-        "pdf_base64": base64.b64encode(pdf_bytes).decode("ascii"),
-        "filename": filename,
-        "run_name": run_name,
-        "target": target,
-    }
-    status, _ = _post_json("/api/oss/report/send", payload, timeout=_SEND_TIMEOUT)
-    if status == 200:
-        return
-    if status == 401:
-        raise RelayError("reverify")
-    if status == 413:
-        raise RelayError("too_large")
-    if status == 403:
-        raise RelayError("forbidden")
-    raise RelayError("unavailable")
-
-
 __all__ = [
     "AUTH_PATH",
     "RelayError",
@@ -257,6 +233,6 @@ __all__ = [
     "otp_start",
     "otp_verify",
     "read_auth",
-    "report_send",
+    "relay_url",
     "write_auth",
 ]

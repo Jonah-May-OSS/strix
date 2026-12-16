@@ -34,17 +34,22 @@ interface EmailReportViewProps {
   onExit: (dest: "overview" | "history") => void;
 }
 
+const STRICT_TLS_ERROR = "This Python environment cannot require hybrid TLS. Use Python 3.15 or newer with compatible OpenSSL and Requests.";
+
 const OTP_START_ERRORS: Record<string, string> = {
   work_email_required: "Please use your work email, not a personal one.",
   rate_limited: "Too many requests. Wait a minute and try again.",
   invalid_email: "That email does not look right. Check it and try again.",
+  strict_tls_unavailable: STRICT_TLS_ERROR,
   unavailable: "The email service is unavailable right now. Try again shortly.",
 };
 
 const SEND_ERRORS: Record<string, string> = {
-  pdf_unavailable: "PDF support is missing. Install strix-agent[pdf] in the viewer environment and restart the viewer.",
+  pdf_unavailable: "Install strix-report or set STRIX_REPORT_BIN to its absolute path, then restart the viewer.",
+  pdf_generation_failed: "The encrypted PDF could not be generated. No report was sent.",
   forbidden: "This email was unsubscribed from Strix, so we cannot send to it.",
   too_large: "This report is too large to email. Try a smaller run.",
+  strict_tls_unavailable: STRICT_TLS_ERROR,
   unavailable: "The email service is unavailable right now. Try again shortly.",
 };
 
@@ -158,7 +163,7 @@ export default function EmailReportView({
     const result = await otpVerify(email.trim(), value);
     setBusy(false);
     if (!result.verified) {
-      setError("That code did not match. Check it and try again.");
+      setError(result.error === "strict_tls_unavailable" ? STRICT_TLS_ERROR : "That code did not match. Check it and try again.");
       return;
     }
     track("email_verified", { purpose });

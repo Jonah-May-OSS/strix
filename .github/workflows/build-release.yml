@@ -53,6 +53,19 @@ jobs:
           check-latest: true
           cache: false
 
+      - name: Build Linux reporting without a newer glibc requirement
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+          target="$(uname -m)-unknown-linux-musl"
+          rustup target add "$target"
+          {
+            echo "STRIX_REPORT_BUILD_TARGET=$target"
+            echo "CC_${target//-/_}=musl-gcc"
+            echo "CARGO_TARGET_$(echo "$target" | tr 'a-z-' 'A-Z_')_LINKER=musl-gcc"
+          } >> "$GITHUB_ENV"
+
       - name: Build
         shell: bash
         env:
@@ -73,6 +86,7 @@ jobs:
             TUI_NAME="strix-tui"
             dist/strix --version
           fi
+          "$PYI_BINARY" report summary reporting/example.json
           uv run pyi-archive_viewer -l -r "$PYI_BINARY" > archive.txt
           grep -E "strix[/\\]+bin[/\\]+$TUI_NAME" archive.txt >/dev/null
           grep -E "'google\.auth\.transport\.requests'" archive.txt >/dev/null

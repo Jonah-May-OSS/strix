@@ -1,22 +1,28 @@
 # Offline reporting benchmark
 
-The [standalone Rust reporter](../../reporting/README.md) reads a local JSON array and writes to stdout. It performs no network requests. It has no submission mode. The main application does not depend on it.
+The [standalone Rust reporter](../../reporting/README.md) reads a local JSON array and writes to stdout. All benchmark commands operate offline. Ticket comparisons use preview mode only.
 
 ## Reproduce on Linux x86-64
 
-Use a Python 3.12+ environment with this checkout's development dependencies, a C compiler, Cargo, and the x86_64-unknown-linux-musl Rust target. Run from the repository root.
+Use a Python 3.12+ environment with this checkout's development dependencies, a C compiler, Cargo, and the native GNU Rust target. Run from the repository root.
 
 ```sh
+uv sync --group benchmark
+. .venv/bin/activate
 b=benchmarks/rust-report
+mkdir -p "$b/target/baseline"
+git archive 39eda160859e2cc8fb8d42d581a1a7a72a2bb941 strix | tar -x -C "$b/target/baseline"
 export PYTHONPATH="$PWD"
 export STRIX_TELEMETRY=0
 export LITELLM_LOCAL_MODEL_COST_MAP=True
-export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
-cargo build --locked --release --target x86_64-unknown-linux-musl --manifest-path reporting/Cargo.toml
+cargo build --locked --release --manifest-path reporting/Cargo.toml
 mkdir -p "$b/target"
-cp reporting/target/x86_64-unknown-linux-musl/release/strix-report "$b/target/report-bench"
+cp reporting/target/release/strix-report "$b/target/report-bench"
 cc -O2 -Wall -Wextra "$b/measure.c" -o "$b/target/measure"
 python "$b/fixtures.py"
+python "$b/pages.py" > "$b/target/pages.csv"
+python "$b/bundle.py" > "$b/target/bundle.csv"
+python "$b/pdf.py" > "$b/target/pdf.csv"
 python "$b/compare.py" > "$b/target/results.csv"
 ```
 
@@ -26,7 +32,7 @@ The executable accepts `summary FILE`, `json FILE`, `markdown FILE`, `github FIL
 
 The fixture generator expands the existing report writer test fixture to 1, 1,000 and 50,000 records, varying Unicode text, severity, dependency metadata and evidence. The largest file is 35,047,013 bytes. These are generated test records. No customer reports were used.
 
-The Python adapter calls the checkout's severity counter, Markdown renderer, finding selector and ticket payload builder. JSON round-trip uses the standard library with sorted keys and compact output. Both sides read the full file, including duplicate-ID detection for tickets. The chosen ID is last. SHA-256 hashes of stdout must agree before timing each pair. Additional checks exercise invalid input, duplicate and missing IDs, empty arrays, UTF-8 BOM and Unicode.
+The Python adapter calls the archived revision's severity counter, Markdown renderer, finding selector and ticket payload builder. JSON round-trip uses the standard library with sorted keys and compact output. Both sides read the full file, including duplicate-ID detection for tickets. The chosen ID is last. SHA-256 hashes of stdout must agree before timing each pair. Additional checks exercise invalid input, duplicate and missing IDs, empty arrays, UTF-8 BOM and Unicode.
 
 Five fresh processes per cell alternate execution order after the correctness pass. The launcher measures elapsed time from fork through exit, user plus system CPU time and peak RSS via Linux wait4. Stdout goes to /dev/null for timing. Files were warm in a temporary filesystem. Container startup, network requests and storage latency are excluded. CPU readings of zero for tiny operations mean the process ran below the accounting resolution. Peak RSS is process memory, excluding container and filesystem cache costs.
 
@@ -34,18 +40,39 @@ Rust streams records and holds at most a record plus bounded I/O buffers and the
 
 Markdown covers ordinary text findings and dependency metadata. The original benchmark omitted rich evidence and revision history. These now have separate Rust integration tests. Arbitrary Unicode normalization, unusual numeric representations and malformed field types outside these fixtures can differ. The payloads are unsuitable as substitutes for reviewed production submissions.
 
-## Image comparison
+## Application writer handoff
 
-```sh
-python "$b/stage.py"
-docker build --network none --target rust -t local/report-bench-rust:trial "$b/target/images"
-docker build --network none --target python -t local/report-bench-python:trial "$b/target/images"
-docker image ls --tree
-```
+The [application writer trial](artifact-bridge.csv) uses the pinned Python revision above, the current Python caller with the Rust writer, and the standalone Rust bundle command. The application paths read the fixture in Python and publish the finding files. The standalone bundle also emits HTML and findings-only SARIF. All three matched for each Markdown file, the parsed CSV rows and the parsed JSON on these fixtures.
 
-The build context includes only the staged source files and static binary. The Python Alpine image supports summary, JSON and ticket payloads. Its slim build excludes the Markdown writer and its dependencies. The scratch image also includes the Rust Markdown subset. The timing comparison uses the full Python reporting environment for every operation, separate from this packaging exercise.
+On Linux x86-64 with warm tmpfs and five fresh processes per median, the 1,000-record application write went from 785.5 ms to 213.6 ms. Reported peak RSS went from 52.8 MiB to 21.9 MiB. Linux wait4 reports a process high-water mark and does not sum the simultaneous memory of the Python parent and Rust child. The trial excludes live data collection, the full SARIF serializer and the cost of a running application. The new handoff uses an extra process per batch. Results include cold Python imports and do not predict repeated writes in a warm session.
 
-## Measured results
+## Saved-report cutover
+
+The [encrypted PDF run](cutover-pdf.csv) compares the archived Python renderer at `39eda160` with the Rust build using Helvetica and Helvetica-Bold. On Linux x86-64, the 100-record median fell from 723.8 ms to 19.6 ms and peak RSS fell from 47.7 MiB to 5.2 MiB. The PDF grew from 37,853 to 56,255 bytes. These five-run medians include process startup and encryption. The fixtures check password handling and title extraction. They do not measure visual fidelity. The viewer and streaming trials matched all three page selections and all 15 output pairs respectively.
+
+## Unified release measurements
+
+Linux x86-64, Rust 1.100.0 GNU release, Python 3.12.16, isolated container with networking disabled, warm tmpfs and five fresh processes per median. Python loaded this checkout from source with bytecode writes disabled. The benchmark executable was 9,645,048 bytes including the viewer, PDF font, SQLite and TLS. The later snapshot and history bridge brings the Linux executable to 9,657,656 bytes. These are process measurements. They include import and startup costs and exclude a running viewer, email delivery and network activity.
+
+| Workload | Python ms | Rust ms | Python peak MiB | Rust peak MiB |
+| --- | ---: | ---: | ---: | ---: |
+| Saved writer, 1,000 | 1,363.9 | 45.6 | 52.7 | 4.6 |
+| Encrypted PDF, 100 | 1,039.0 | 23.9 | 46.8 | 5.2 |
+| Summary, 50,000 | 512.2 | 99.9 | 158.4 | 3.8 |
+| JSON, 50,000 | 741.9 | 277.7 | 192.3 | 3.9 |
+| Markdown, 50,000 | 1,254.8 | 249.7 | 158.4 | 4.0 |
+| GitHub preview, 50,000 | 441.4 | 97.7 | 163.6 | 3.8 |
+| Jira preview, 50,000 | 451.8 | 103.1 | 163.7 | 3.9 |
+
+The [viewer data comparison](pages.csv) times the same authenticated viewer data reader on 50,000 records with and without its native process. It checks equality of the first and second pages and selected detail, including the Python pipe and JSON decoding costs. Median first-page latency fell from 372.4 ms to 52.1 ms. Selected detail fell from 4.47 ms to 1.19 ms. The next cached page rose from 0.55 ms to 1.00 ms. These timings exclude HTTP and browser rendering.
+
+All 15 pairs in [the streaming comparison](unified.csv) matched byte for byte. The [saved writer comparison](bundle.csv) checks parsed JSON and CSV and compares each Markdown file byte for byte against Python's write_vulnerabilities. Rust also emits HTML and findings-only SARIF in this trial. Python uses atomic per-file replacement. The Rust bundle writes into a newly created directory. This measures a fresh export only.
+
+The [PDF comparison](pdf.csv) uses ReportLab from the benchmark dependency group. Each renderer reads the same synthetic records and encrypts its own layout. Before timing, pypdf verifies wrong-password rejection, correct-password access and every title. The 100-record Rust PDF dropped from 445,766 bytes at commit 513458f0 to 55,566 bytes using standard Helvetica. Python produced 37,853 bytes. The single-record PDFs measured 1,746 bytes in Rust and 4,884 bytes in Python. Encryption and compression can vary output size slightly between runs. The fixture fits WinAnsi. A default-build report with Greek or Cyrillic still embeds DejaVu Sans. The optional compact Linux build weighs 8,831,576 bytes and emits Unicode escapes for characters outside WinAnsi. Layout, pagination and typography differ. These checks do not establish complete visual or field parity.
+
+## Historical static image trial
+
+The original scratch image recipe in this folder requires the historical static build. The current GNU executable needs a glibc runtime.
 
 Historical trial at `026d76f3` on Linux amd64 using Rust 1.100.0, static musl release, Python 3.12.16 with compiled project bytecode, and the Python reporting code at `6d01a305`. All 15 paired outputs matched. See [results.csv](results.csv) for the complete timing, CPU, memory and throughput measurements.
 

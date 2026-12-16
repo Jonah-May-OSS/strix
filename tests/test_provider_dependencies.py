@@ -25,12 +25,11 @@ def test_provider_packages_are_regular_dependencies(package: str) -> None:
     assert all(not req.startswith(package) for group in extras.values() for req in group)
 
 
-def test_only_pdf_dependencies_are_optional() -> None:
+def test_no_python_pdf_runtime_dependencies() -> None:
     project = _pyproject()["project"]
     assert isinstance(project, dict)
-    assert set(project["optional-dependencies"]) == {"pdf"}
-    optional = project["optional-dependencies"]["pdf"]
-    assert {req.split(">")[0] for req in optional} == {"reportlab", "pypdf"}
+    assert "pdf" not in project.get("optional-dependencies", {})
+    assert not any(req.startswith(("reportlab", "pypdf")) for req in project["dependencies"])
 
 
 @pytest.mark.parametrize(
