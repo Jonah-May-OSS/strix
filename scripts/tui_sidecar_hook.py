@@ -1,4 +1,4 @@
-"""Hatchling build hook that compiles and bundles the Go TUI sidecar."""
+"""Hatchling build hook that bundles the Go TUI and Rust saved-report executables."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from hatchling.builders.hooks.plugin.interface import BuildHookInterface
 
 
 class CustomBuildHook(BuildHookInterface):  # type: ignore[type-arg]
-    """Compile the Bubble Tea sidecar and ship it inside the wheel.
+    """Compile both native executables for a platform wheel.
 
     The sidecar is the only interactive interface, so every wheel is a
     platform wheel and a missing Go toolchain is a build failure.
@@ -51,6 +51,23 @@ class CustomBuildHook(BuildHookInterface):  # type: ignore[type-arg]
         )
 
         build_data["force_include"][str(output)] = f"strix/bin/{executable}"
+        cargo = shutil.which("cargo")
+        if not cargo:
+            raise RuntimeError("Cargo and a C compiler are required to build strix-report")
+        report = "strix-report.exe" if os.name == "nt" else "strix-report"
+        target = root / "reporting" / "target"
+        command = [cargo, "build", "--locked", "--release", "--target-dir", str(target)]
+        # Linux release wheels use a static musl binary to preserve their glibc floor.
+        triple = os.environ.get("STRIX_REPORT_BUILD_TARGET")
+        if triple:
+            command.extend(["--target", triple])
+            target /= triple
+        subprocess.run(command, cwd=root / "reporting", check=True)  # noqa: S603
+        native = output.with_name(report)
+        shutil.copy2(target / "release" / report, native)
+        build_data["force_include"][str(native)] = f"strix/bin/{report}"
+        license_file = root / "reporting" / "DEJAVU-LICENSE.txt"
+        build_data["force_include"][str(license_file)] = "strix/bin/DEJAVU-LICENSE.txt"
         build_data["pure_python"] = False
         platform_tag = os.environ.get("STRIX_WHEEL_PLATFORM_TAG")
         if not platform_tag:

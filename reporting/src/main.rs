@@ -196,6 +196,19 @@ fn run() -> Result<()> {
             }
             return bundle::write(Path::new(&args[2]), Path::new(&args[4]));
         }
+        Some("viewer-data") if args.len() == 3 && args[1] == "history" => {
+            return history::viewer_history(Path::new(&args[2]))
+        }
+        Some("viewer-data") if args.len() == 3 => {
+            return strix_viewer::saved(
+                Path::new(&args[2]),
+                &args[1],
+                BufWriter::new(io::stdout().lock()),
+            )
+        }
+        Some("viewer-pages") if args.len() == 1 && !io::stdin().is_terminal() => {
+            return strix_viewer::pages(io::stdin().lock(), io::stdout().lock())
+        }
         Some("deliver") if args.len() == 3 && args[2] == "--submit" => {
             return relay::run(Path::new(&args[1]));
         }

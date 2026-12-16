@@ -1,4 +1,4 @@
-.PHONY: help install dev-install format lint format-check lint-check type-check security check-all clean pre-commit setup-dev dev viewer wheel tui-build tui-test tui-lint
+.PHONY: help install dev-install format lint format-check lint-check type-check security check-all clean pre-commit setup-dev dev viewer wheel report-build tui-build tui-test tui-lint
 
 TUI_BINARY := build/sidecar/strix-tui$(if $(filter Windows_NT,$(OS)),.exe)
 
@@ -91,6 +91,11 @@ wheel:
 
 dev: format lint type-check
 	@echo "✅ Development cycle complete!"
+
+report-build:
+	cargo build --locked --release --manifest-path reporting/Cargo.toml --target-dir reporting/target
+	mkdir -p build/sidecar
+	cp reporting/target/release/strix-report$(if $(filter Windows_NT,$(OS)),.exe) build/sidecar/
 
 tui-build:
 	mkdir -p build/sidecar

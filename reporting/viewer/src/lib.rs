@@ -77,7 +77,7 @@ fn read(root: &Path, name: &str) -> Result<String> {
     }
 }
 
-fn summary(root: &Path) -> Result<Value> {
+fn summary_with_graph(root: &Path, include_graph: bool) -> Result<Value> {
     let record = read(root, RUN)?;
     let mut run: Value = if record.is_empty() {
         json!({"run_name":root.file_name().and_then(|s|s.to_str())})
@@ -87,7 +87,11 @@ fn summary(root: &Path) -> Result<Value> {
     if !run.is_object() {
         return Err("invalid run metadata".into());
     }
-    let graph = read(root, GRAPH)?;
+    let graph = if include_graph {
+        read(root, GRAPH)?
+    } else {
+        String::new()
+    };
     let count = if graph.is_empty() {
         0
     } else {
@@ -101,8 +105,84 @@ fn summary(root: &Path) -> Result<Value> {
             Some("completed" | "stopped" | "failed" | "interrupted")
         ) && run["end_time"].as_str().is_some_and(|s| !s.is_empty()));
     run["finished"] = json!(done);
-    run["viewer_agent_count"] = json!(count);
+    if include_graph {
+        run["viewer_agent_count"] = json!(count);
+    }
     Ok(run)
+}
+
+/// Return only the requested saved artifact. Session checks belong to the caller.
+pub fn saved(root: &Path, kind: &str, mut out: impl Write) -> Result<()> {
+    let root = root.canonicalize()?;
+    let names: &[&str] = match kind {
+        "run" => &[RUN],
+        "viewer" => &[RUN, GRAPH],
+        "report" => &[REPORT],
+        "vulnerabilities" => &[FINDINGS],
+        _ => return Err("unknown report artifact".into()),
+    };
+    let before = snapshot(&root, names)?;
+    if kind == "vulnerabilities" {
+        let text = read(&root, FINDINGS)?;
+        let rows = if before[0].is_none() {
+            "[]"
+        } else {
+            text.trim_start_matches('\u{feff}')
+        };
+        // Validate the entire array before returning the original UTF-8 bytes.
+        serde_json::from_str::<Vec<serde::de::IgnoredAny>>(rows)?;
+        if snapshot(&root, names)? != before {
+            return Err("report changed".into());
+        }
+        out.write_all(rows.as_bytes())?;
+    } else {
+        let data = match kind {
+            "report" => json!({"markdown":read(&root,REPORT)?}),
+            _ if before[0].is_none() => json!({"finished":false}),
+            _ => summary_with_graph(&root, kind == "viewer")?,
+        };
+        if snapshot(&root, names)? != before {
+            return Err("report changed".into());
+        }
+        serde_json::to_writer(&mut out, &data)?;
+    }
+    out.flush()?;
+    Ok(())
+}
+
+/// One private pipe per viewer. Keep a single index and discard it on file replacement.
+pub fn pages(input: impl io::BufRead, mut out: impl Write) -> Result<()> {
+    #[derive(serde::Deserialize)]
+    struct Query {
+        root: PathBuf,
+        page: usize,
+        selected: Option<String>,
+    }
+    let mut cached: Option<(PathBuf, Option<Stamp>, Index)> = None;
+    for request in input.lines() {
+        let q: Query = serde_json::from_str(&request?)?;
+        let path = q.root.join(FINDINGS);
+        let before = stamp(&path)?;
+        if cached
+            .as_ref()
+            .is_none_or(|(file, version, _)| *file != path || *version != before)
+        {
+            let index = Index::open(&path)?;
+            if stamp(&path)? != before {
+                return Err("findings changed".into());
+            }
+            cached = Some((path.clone(), before.clone(), index));
+        }
+        let index = &cached.as_ref().ok_or("missing index")?.2;
+        let result = index.page(&path, q.page, q.selected.as_deref())?;
+        if stamp(&path)? != before {
+            return Err("findings changed".into());
+        }
+        serde_json::to_writer(&mut out, &result)?;
+        out.write_all(b"\n")?;
+        out.flush()?;
+    }
+    Ok(())
 }
 
 fn header(name: &str, value: &str) -> Header {
@@ -214,7 +294,7 @@ impl Viewer {
             "/api/report" => {
                 serde_json::to_writer(&mut body, &json!({"markdown":read(&self.root,REPORT)?}))?
             }
-            "/api/run" => serde_json::to_writer(&mut body, &summary(&self.root)?)?,
+            "/api/run" => serde_json::to_writer(&mut body, &summary_with_graph(&self.root, true)?)?,
             "/api/findings" => {
                 let file = self.root.join(FINDINGS);
                 let mut cached = self.index.lock().map_err(|_| "index unavailable")?;

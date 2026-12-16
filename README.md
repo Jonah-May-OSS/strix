@@ -209,21 +209,24 @@ See the [viewer documentation](https://docs.strix.ai/usage/viewer) for the optio
 
 ---
 
-### Optional PDF reports
+## Saved reports
 
-The standalone release and development environment include encrypted PDF support.
-For a Python package installation, install `strix-agent[pdf]` in the viewer's
-environment and restart the viewer. For a source checkout without development
-dependencies, use `uv sync --frozen --no-dev --extra pdf`. The default wheel
-installation omits ReportLab, pypdf and their PDF-only dependencies. Browsing
-reports and previewing tickets work without them.
+Platform wheels and standalone releases include [Strix Report](reporting/README.md).
+Use `strix report` to read saved runs without loading the interactive application.
+The same commands are available through the independent `strix-report` binary without Python.
 
-## Standalone Rust reporting
+```sh
+strix report list
+strix report view strix_runs/example
+strix report summary strix_runs/example
+strix report export bundle strix_runs/example -o saved-report
+```
 
-[Strix Report](reporting/README.md) reads existing findings without the Python runtime.
-Browse saved runs, search findings, and export encrypted PDF, HTML, Markdown, CSV, JSON or SARIF offline.
-GitHub and Jira submissions require a reviewed preview digest. The Rust client prefers hybrid post-quantum TLS and supports strict mode with `STRIX_REQUIRE_PQC=1`.
-The independent Rust tool is built separately from the Python package.
+The Rust reporter also exports encrypted PDF, HTML, Markdown, CSV, JSON and SARIF.
+The authenticated viewer uses it for finding pages, transcript replay and encrypted delivery.
+The Python PDF extra is only needed for the compatibility path in source checkouts without a native executable.
+For an editable checkout, [build and configure the reporter](reporting/README.md#authenticated-viewer-integration).
+Building a wheel requires Cargo and a C compiler in addition to Go.
 
 ## Submit a local finding to GitHub or Jira
 

@@ -62,6 +62,7 @@ logger = logging.getLogger(__name__)
 _ROOT_SUBCOMMAND_HELP = """
 Additional commands:
   strix cloud ...          Use the managed Strix platform
+  strix report ...         Browse and export saved reports with Rust
   strix ticket ...         Preview or submit a local finding to GitHub or Jira
   strix auth ...           Manage model-subscription sign-in
   strix view [RUN]         View a completed or running scan

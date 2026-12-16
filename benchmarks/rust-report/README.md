@@ -16,6 +16,7 @@ mkdir -p "$b/target"
 cp reporting/target/release/strix-report "$b/target/report-bench"
 cc -O2 -Wall -Wextra "$b/measure.c" -o "$b/target/measure"
 python "$b/fixtures.py"
+python "$b/pages.py" > "$b/target/pages.csv"
 python "$b/bundle.py" > "$b/target/bundle.csv"
 python "$b/pdf.py" > "$b/target/pdf.csv"
 python "$b/compare.py" > "$b/target/results.csv"
@@ -37,21 +38,23 @@ Markdown covers ordinary text findings and dependency metadata. The original ben
 
 ## Unified release measurements
 
-Linux x86-64, Rust 1.100.0 GNU release, Python 3.12.16, isolated container with networking disabled, warm tmpfs and five fresh processes per median. Python loaded this checkout from source with bytecode writes disabled. The Linux executable was 9,627,064 bytes including the viewer, PDF font, SQLite and TLS. These are process measurements. They include import and startup costs and exclude a running viewer, email delivery and network activity.
+Linux x86-64, Rust 1.100.0 GNU release, Python 3.12.16, isolated container with networking disabled, warm tmpfs and five fresh processes per median. Python loaded this checkout from source with bytecode writes disabled. The benchmark executable was 9,645,048 bytes including the viewer, PDF font, SQLite and TLS. The later snapshot and history bridge brings the Linux executable to 9,657,656 bytes. These are process measurements. They include import and startup costs and exclude a running viewer, email delivery and network activity.
 
 | Workload | Python ms | Rust ms | Python peak MiB | Rust peak MiB |
 | --- | ---: | ---: | ---: | ---: |
-| Saved writer, 1,000 | 748.8 | 28.0 | 52.7 | 4.5 |
-| Encrypted PDF, 100 | 551.0 | 15.6 | 47.6 | 5.2 |
-| Summary, 50,000 | 490.7 | 86.4 | 158.3 | 3.8 |
-| JSON, 50,000 | 658.5 | 224.9 | 192.3 | 3.9 |
-| Markdown, 50,000 | 1,154.8 | 234.9 | 158.3 | 4.1 |
-| GitHub preview, 50,000 | 438.1 | 102.4 | 162.7 | 3.8 |
-| Jira preview, 50,000 | 415.6 | 98.0 | 162.9 | 3.9 |
+| Saved writer, 1,000 | 1,363.9 | 45.6 | 52.7 | 4.6 |
+| Encrypted PDF, 100 | 1,039.0 | 23.9 | 46.8 | 5.2 |
+| Summary, 50,000 | 512.2 | 99.9 | 158.4 | 3.8 |
+| JSON, 50,000 | 741.9 | 277.7 | 192.3 | 3.9 |
+| Markdown, 50,000 | 1,254.8 | 249.7 | 158.4 | 4.0 |
+| GitHub preview, 50,000 | 441.4 | 97.7 | 163.6 | 3.8 |
+| Jira preview, 50,000 | 451.8 | 103.1 | 163.7 | 3.9 |
+
+The [viewer data comparison](pages.csv) times the same authenticated viewer data reader on 50,000 records with and without its native process. It checks equality of the first and second pages and selected detail, including the Python pipe and JSON decoding costs. Median first-page latency fell from 372.4 ms to 52.1 ms. Selected detail fell from 4.47 ms to 1.19 ms. The next cached page rose from 0.55 ms to 1.00 ms. These timings exclude HTTP and browser rendering.
 
 All 15 pairs in [the streaming comparison](unified.csv) matched byte for byte. The [saved writer comparison](bundle.csv) checks parsed JSON and CSV and compares each Markdown file byte for byte against Python's write_vulnerabilities. Rust also emits HTML and findings-only SARIF in this trial. Python uses atomic per-file replacement. The Rust bundle writes into a newly created directory. This measures a fresh export only.
 
-The [PDF comparison](pdf.csv) requires the Python PDF extras. Each renderer reads the same synthetic records and encrypts its own layout. Before timing, pypdf verifies wrong-password rejection, correct-password access and every title. The 100-record Rust PDF dropped from 445,766 bytes at commit 513458f0 to 55,563 bytes using standard Helvetica. Python produced 37,853 bytes. The single-record PDFs measured 1,748 bytes in Rust and 4,884 bytes in Python. Encryption and compression can vary output size slightly between runs. The fixture fits WinAnsi. A default-build report with Greek or Cyrillic still embeds DejaVu Sans. The optional compact Linux build weighs 8,800,984 bytes and emits Unicode escapes for characters outside WinAnsi. Layout, pagination and typography differ. These checks do not establish complete visual or field parity.
+The [PDF comparison](pdf.csv) requires the Python PDF extras. Each renderer reads the same synthetic records and encrypts its own layout. Before timing, pypdf verifies wrong-password rejection, correct-password access and every title. The 100-record Rust PDF dropped from 445,766 bytes at commit 513458f0 to 55,566 bytes using standard Helvetica. Python produced 37,853 bytes. The single-record PDFs measured 1,746 bytes in Rust and 4,884 bytes in Python. Encryption and compression can vary output size slightly between runs. The fixture fits WinAnsi. A default-build report with Greek or Cyrillic still embeds DejaVu Sans. The optional compact Linux build weighs 8,831,576 bytes and emits Unicode escapes for characters outside WinAnsi. Layout, pagination and typography differ. These checks do not establish complete visual or field parity.
 
 ## Historical static image trial
 

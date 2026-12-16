@@ -266,3 +266,31 @@ fn fonts_follow_the_text() {
         }
     }
 }
+
+#[test]
+fn viewer_data_is_scoped_and_preserves_saved_content() {
+    let f = Fixture::new("saved-data");
+    let run = f.0.join("example");
+    fs::create_dir(run.join(".state")).unwrap();
+    fs::write(
+        run.join(".state/agents.json"),
+        r#"{"statuses":{"a":"done","b":"done"}}"#,
+    )
+    .unwrap();
+    fs::write(run.join("penetration_test_report.md"), "Inventory — résumé").unwrap();
+    let get = |kind| f.json(&["viewer-data", kind, "example"]);
+    assert_eq!(get("report")["markdown"], "Inventory — résumé");
+    assert_eq!(get("run")["finished"], true);
+    assert!(get("run").get("viewer_agent_count").is_none());
+    assert_eq!(get("viewer")["viewer_agent_count"], 2);
+    assert_eq!(get("vulnerabilities"), f.json(&["json", "example"]));
+    let history = f.json(&["viewer-data", "history", "."]);
+    assert_eq!(history["count"], 1);
+    assert_eq!(history["runs"][0]["target"], "demo.invalid");
+    assert_eq!(history["runs"][0]["severity_counts"]["medium"], 1);
+    assert!(history["runs"][0].get("targets_info").is_none());
+    assert!(!f
+        .invoke(&["viewer-data", "../run.json", "example"])
+        .status
+        .success());
+}

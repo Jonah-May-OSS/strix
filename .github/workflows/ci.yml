@@ -59,6 +59,7 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+      - run: cargo test --locked --no-default-features
       - run: cargo test --locked --manifest-path viewer/Cargo.toml
       - run: cargo test --locked --manifest-path transcript/Cargo.toml
 
@@ -114,13 +115,15 @@ jobs:
           cache-dependency-path: strix/interface/tui/go.sum
       - uses: ./.github/actions/setup-python-env
       - run: uv build --wheel
-      - name: Wheel ships the TUI sidecar and the viewer bundle
+      - name: Wheel ships the TUI, Rust reporter and viewer bundle
         run: |
           uv run --frozen python - <<'PY'
           import glob, zipfile
           (wheel,) = glob.glob("dist/*.whl")
           names = zipfile.ZipFile(wheel).namelist()
           assert "strix/bin/strix-tui" in names, names
+          assert "strix/bin/strix-report" in names, names
+          assert "strix/bin/DEJAVU-LICENSE.txt" in names, names
           assert "strix/interface/viewer/static/index.html" in names, names
           assert not any(name.startswith("strix/interface/viewer/frontend/") for name in names)
           assert not any(name.startswith("strix/interface/tui/cmd/") for name in names)
@@ -133,11 +136,17 @@ jobs:
           uv pip install --python /tmp/strix-smoke/bin/python dist/*.whl
           /tmp/strix-smoke/bin/strix --version
           /tmp/strix-smoke/bin/strix --help >/dev/null
-      - name: Preview a ticket without the optional PDF packages
+      - name: Verify the native viewer bridge
+        run: |
+          STRIX_REPORT_BIN="$PWD/build/sidecar/strix-report" uv run --frozen pytest -q tests/test_native_pdf.py tests/test_native_transcript.py tests/test_native_report_cli.py tests/test_viewer_pages.py
+      - name: Export reports and preview a ticket without the optional PDF packages
         run: |
           cd /tmp
           strix-smoke/bin/python -c "from importlib.util import find_spec; assert find_spec('reportlab') is None and find_spec('pypdf') is None"
           echo '[{"id":"sample","title":"Example"}]' > vulnerabilities.json
+          strix-smoke/bin/strix report summary vulnerabilities.json
+          echo 'fixture-password' | strix-smoke/bin/strix report pdf vulnerabilities.json --password-stdin -o sample.pdf
+          test -s sample.pdf
           strix-smoke/bin/strix ticket github vulnerabilities.json sample --repo example/demo > preview.json
           strix-smoke/bin/python -c "import json; assert json.load(open('preview.json'))['payload']['title'] == 'Example'"
       - name: Vertex AI and Bedrock dependencies install with the wheel

@@ -1,5 +1,5 @@
 //! Enumerate only direct run directories, newest first. Never traverse links.
-use crate::Result;
+use crate::{rows, Result};
 use serde::{
     de::{SeqAccess, Visitor},
     Deserializer,
@@ -65,7 +65,7 @@ pub fn select(name: Option<&String>) -> Result<PathBuf> {
 
 struct Findings<'a>(&'a str);
 impl<'de> Visitor<'de> for Findings<'_> {
-    type Value = (usize, usize);
+    type Value = (usize, usize, [usize; 4]);
     fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.write_str("a findings array")
     }
@@ -73,12 +73,14 @@ impl<'de> Visitor<'de> for Findings<'_> {
         self,
         mut seq: A,
     ) -> std::result::Result<Self::Value, A::Error> {
+        let mut counts = [0; 4];
         let (mut total, mut matched) = (0, 0);
         while let Some(row) = seq.next_element::<Value>()? {
             if !row.is_object() {
                 return Err(serde::de::Error::custom("expected finding object"));
             }
             total += 1;
+            counts[rows::bucket(row["severity"].as_str())] += 1;
             if !self.0.is_empty()
                 && [
                     "title",
@@ -99,17 +101,17 @@ impl<'de> Visitor<'de> for Findings<'_> {
                 matched += 1;
             }
         }
-        Ok((total, matched))
+        Ok((total, matched, counts))
     }
 }
 
-fn scan(run: &Run, query: &str) -> Result<Option<Value>> {
+fn scan(run: &Run, query: &str, viewer: bool) -> Result<Option<Value>> {
     let record: Value = serde_json::from_reader(fs::File::open(run.path.join("run.json"))?)?;
     if !record.is_object() {
         return Err("invalid run record".into());
     }
     let path = run.path.join("vulnerabilities.json");
-    let (total, matched) = if regular(&path)?.is_some() {
+    let (total, matched, counts) = if regular(&path)?.is_some() {
         let mut input = BufReader::new(fs::File::open(path)?);
         if input.fill_buf()?.starts_with(&[0xef, 0xbb, 0xbf]) {
             input.consume(3);
@@ -119,7 +121,7 @@ fn scan(run: &Run, query: &str) -> Result<Option<Value>> {
         de.end()?;
         stats
     } else {
-        (0, 0)
+        (0, 0, [0; 4])
     };
     let targets: Vec<_> = record["targets_info"]
         .as_array()
@@ -128,6 +130,17 @@ fn scan(run: &Run, query: &str) -> Result<Option<Value>> {
         .filter_map(|v| v["original"].as_str())
         .collect();
     let status = record["status"].as_str().unwrap_or("unknown");
+    if viewer {
+        let finished = matches!(status, "completed" | "stopped" | "failed" | "interrupted")
+            && record["end_time"].as_str().is_some_and(|s| !s.is_empty());
+        return Ok(Some(json!({
+            "name":record["run_name"].as_str().filter(|v|!v.is_empty()).unwrap_or(&run.name),
+            "target":targets.iter().find(|s|!s.is_empty()),
+            "scan_mode":record["scan_mode"], "status":record["status"],
+            "start_time":record["start_time"], "end_time":record["end_time"], "finished":finished,
+            "severity_counts":{"critical":counts[0],"high":counts[1],"medium":counts[2],"low":counts[3]}
+        })));
+    }
     if matched == 0
         && !targets
             .iter()
@@ -153,7 +166,7 @@ pub fn list(base: Option<&String>, query: &str) -> Result<()> {
     let mut result = Vec::new();
     let query = query.to_lowercase();
     for run in runs(base)? {
-        match scan(&run, &query) {
+        match scan(&run, &query, false) {
             Ok(Some(summary)) => result.push(summary),
             Ok(None) => {}
             Err(e) => return Err(format!("cannot read {:?}: {e}", run.name).into()),
@@ -161,5 +174,21 @@ pub fn list(base: Option<&String>, query: &str) -> Result<()> {
     }
     serde_json::to_writer_pretty(std::io::stdout().lock(), &result)?;
     println!();
+    Ok(())
+}
+
+pub fn viewer_history(base: &Path) -> Result<()> {
+    let mut entries = Vec::new();
+    for run in runs(base)? {
+        if let Some(data) = scan(&run, "", true)? {
+            entries.push(data);
+        }
+    }
+    serde_json::to_writer(
+        std::io::stdout().lock(),
+        &json!({
+            "locked":false, "count":entries.len(), "runs":entries
+        }),
+    )?;
     Ok(())
 }

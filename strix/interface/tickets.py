@@ -130,6 +130,23 @@ def run_ticket(argv: list[str]) -> int:
         provider.add_argument("finding_id", help="Exact finding ID")
         provider.add_argument("--submit", metavar="SHA256", help="Send the reviewed preview")
     args = parser.parse_args(argv)
+    from strix.interface.viewer.native import executable  # noqa: PLC0415
+
+    if executable("strix-report", "STRIX_REPORT_BIN") is not None:
+        from strix.interface.entrypoint import run_report  # noqa: PLC0415
+
+        # Keep argparse's destination requirements. Forward the parsed fields so
+        # a finding ID or filename cannot introduce a different CLI operation.
+        flags = (
+            ["--repo", args.repo]
+            if args.provider == "github"
+            else ["--site", args.site, "--project", args.project, "--issue-type", args.issue_type]
+        )
+        if args.submit is not None:
+            flags.extend(["--submit", args.submit])
+        return run_report(
+            [args.provider, *flags, "--", str(args.report.absolute()), args.finding_id]
+        )
     try:
         url, payload = _payload(args, _finding(args.report, args.finding_id))
         preview = json.dumps({"url": url, "payload": payload}, sort_keys=True, indent=2)

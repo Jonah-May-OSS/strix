@@ -134,6 +134,7 @@ pub fn process(opts: &Options, payload: &[u8], out: &mut dyn Write) -> Result<()
     match &opts.submit {
         None => {
             out.write_all(&preview)?;
+            out.write_all(b"\n")?;
             eprintln!("Review the destination and content. To send, repeat with --submit {digest}");
         }
         Some(d) if d != &digest => {

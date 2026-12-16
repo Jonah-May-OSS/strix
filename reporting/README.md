@@ -2,6 +2,12 @@
 
 Use one Rust executable to open saved runs, search findings, export reports and prepare tickets. Viewing, search, exports and previews work offline without Python or credentials. Only an explicit ticket submission connects to a tracker. The included example uses fictional inventory records.
 
+## Installed CLI
+
+The wheel and frozen app ship this executable in `strix/bin`. Replace `strix-report` with `strix report` in the examples. The installed `strix ticket` command uses the same Rust preview and submission code. Regenerate previews made with the old Python client before submitting, since the exact JSON bytes and digest can change.
+
+Use `strix report view` for a single offline run. The app's `strix view` command retains browser authentication and account features. The app still owns run creation, scan-time state, usage and coverage accounting. The saved reporter consumes the resulting files.
+
 ## Try it
 
 From the extracted folder on Windows, run the following in PowerShell.
@@ -99,7 +105,7 @@ The native binary is in `reporting/target/release`. The distributed Linux x86-64
 
 ## Authenticated viewer integration
 
-Set `STRIX_REPORT_BIN` to the absolute path of a trusted release build, or install the executable beside the Python interpreter. The viewer never searches PATH for it. It uses `strix-report transcript RUN_DIRECTORY` for replay. The authenticated viewer checks the browser session, machine verification and run selection before calling the private `deliver` command. The verification token, configured HTTPS relay URL and hybrid TLS policy go through stdin. Rust rechecks the run's terminal status and end time, generates a random password, encrypts the PDF and submits the attachment with its filename, run name, target and token. The password returns only over the local response pipe. The standalone offline viewer never initiates delivery.
+For source checkouts, run `cargo build --release --locked --manifest-path reporting/Cargo.toml` and set `STRIX_REPORT_BIN` to the absolute path of that trusted build. By default, the viewer checks the bundled executable first and then the folder containing its Python interpreter. The viewer never searches PATH for it. It keeps one Rust process per viewer for paged findings and counts. Private pipes carry queries after the viewer's access checks. The process reuses the index until the file or run changes and exits when the viewer closes. Rust also returns the authorized run record, executive report, finding array and verified history. The viewer uses `strix-report transcript RUN_DIRECTORY` for replay. The authenticated viewer checks the browser session, machine verification and run selection before calling the private `deliver` command. The verification token, configured HTTPS relay URL and hybrid TLS policy go through stdin. Rust rechecks the run's terminal status and end time, generates a random password, encrypts the PDF and submits the attachment with its filename, run name, target and token. The password returns only over the local response pipe. The standalone offline viewer never initiates delivery.
 
 The native relay requires a trusted HTTPS endpoint and rejects redirects. It uses the Rust ticket client's TLS policy, including `STRIX_REQUIRE_PQC=1`. The child process does not inherit proxy settings or Python CA bundle overrides. A network failure can leave delivery uncertain. Check the mailbox before retrying. No Python retry follows a native failure. When the executable is absent, existing installations can still use the Python PDF extra and relay client.
 
@@ -107,5 +113,5 @@ The separate `STRIX_TRANSCRIPT_BIN` setting overrides native replay only. Replay
 
 ```sh
 export STRIX_REPORT_BIN="$PWD/reporting/target/release/strix-report"
-uv run pytest tests/test_native_transcript.py tests/test_native_pdf.py
+uv run pytest tests/test_native_transcript.py tests/test_native_pdf.py tests/test_native_report_cli.py
 ```

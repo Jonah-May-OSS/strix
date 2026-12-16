@@ -38,6 +38,8 @@ def report(tmp_path: Path) -> Path:
 
 @pytest.fixture(autouse=True)
 def post(monkeypatch: pytest.MonkeyPatch) -> Mock:
+    # Exercise the legacy source-only client without launching a real sender.
+    monkeypatch.setenv("STRIX_REPORT_BIN", "disabled")
     mock = Mock()
     monkeypatch.setattr(requests, "post", mock)
     for key in ("GITHUB_TOKEN", "JIRA_EMAIL", "JIRA_API_TOKEN", "STRIX_REQUIRE_PQC"):

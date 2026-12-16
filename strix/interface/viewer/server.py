@@ -28,7 +28,7 @@ from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 from strix.core.paths import run_record_path, runtime_state_dir
 from strix.interface.viewer import auth
 from strix.interface.viewer.findings import Findings, signature, validator
-from strix.interface.viewer.native import deliver_report
+from strix.interface.viewer.native import deliver_report, saved_data
 from strix.interface.viewer.transcript import (
     build_run_state,
     native_transcript,
@@ -293,11 +293,7 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
             # leaks the run list (the payload still advertises the count as a
             # teaser).
             if path == "/api/runs":
-                unlocked = self._has_session() and auth.is_verified()
-                payload = build_runs_payload(
-                    state.base_dir, verified=unlocked, findings=state.findings
-                )
-                self._send_json(HTTPStatus.OK, payload)
+                self._runs()
                 return
             if path == "/api/capabilities":
                 # Steering is only possible when the viewer shares a live scan's
@@ -334,7 +330,8 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
             elif path in {"/api/run", "/api/report", "/api/transcript"}:
                 self._snapshot(path, run_dir, query.get("viewer") == ["1"])
             elif path == "/api/vulnerabilities":
-                self._send_json(HTTPStatus.OK, read_vulnerabilities(run_dir))
+                if not self._native_snapshot(run_dir, "vulnerabilities", None):
+                    self._send_json(HTTPStatus.OK, read_vulnerabilities(run_dir))
             elif path == "/api/approvals":
                 live = (
                     run_dir.resolve() == state.run_dir.resolve()
@@ -350,6 +347,13 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
                 )
             else:
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "unknown endpoint"})
+
+        def _runs(self) -> None:
+            unlocked = self._has_session() and auth.is_verified()
+            if unlocked and self._native_snapshot(state.base_dir, "history", None):
+                return
+            payload = build_runs_payload(state.base_dir, verified=unlocked, findings=state.findings)
+            self._send_json(HTTPStatus.OK, payload)
 
         def _findings_page(self, run_dir: Path, query: dict[str, list[str]]) -> None:
             number = query.get("page", ["1"])[0]
@@ -369,6 +373,23 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
             else:
                 self._send_json(HTTPStatus.OK, payload, tag)
 
+        def _native_snapshot(self, run_dir: Path, kind: str, tag: str | None) -> bool:
+            try:
+                body = saved_data(run_dir, kind)
+            except (OSError, ValueError):
+                self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "report unavailable"})
+                return True
+            if body is None:
+                return False
+            if tag is not None:
+                path = "/api/report" if kind == "report" else "/api/run"
+                files = _snapshot_files(path, run_dir, kind == "viewer")
+                if tag != validator(path, files, [signature(f) for f in files]):
+                    tag = None
+            self._json_headers(HTTPStatus.OK, len(body), tag)
+            self.wfile.write(body)
+            return True
+
         def _snapshot(self, path: str, run_dir: Path, viewer: bool) -> None:
             # Authorization and history gates above apply even to conditional GETs.
             files = _snapshot_files(path, run_dir, viewer)
@@ -376,6 +397,10 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
             if self.headers.get("If-None-Match") == tag:
                 self._unchanged(tag)
                 return
+            if path != "/api/transcript":
+                kind = "viewer" if viewer and path == "/api/run" else path.removeprefix("/api/")
+                if self._native_snapshot(run_dir, kind, tag):
+                    return
             if path == "/api/run":
                 payload = read_run_summary(run_dir)
                 if viewer:
@@ -766,7 +791,13 @@ def serve(
     state.cookie_name = f"{SESSION_COOKIE_PREFIX}_{bound_port}"
     url = f"http://{host}:{bound_port}"
 
-    thread = threading.Thread(target=httpd.serve_forever, name="strix-viewer", daemon=True)
+    def serve_until_shutdown() -> None:
+        try:
+            httpd.serve_forever()
+        finally:
+            state.findings.close()
+
+    thread = threading.Thread(target=serve_until_shutdown, name="strix-viewer", daemon=True)
     thread.start()
 
     if open_browser:

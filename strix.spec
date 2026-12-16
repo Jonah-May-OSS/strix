@@ -13,9 +13,13 @@ if not tui_binary.is_file():
     raise FileNotFoundError(
         f'Missing Go TUI sidecar at {tui_binary}; run `make tui-build` first'
     )
-binaries = [(str(tui_binary), 'strix/bin')]
+report_name = 'strix-report.exe' if sys.platform == 'win32' else 'strix-report'
+report_binary = project_root / 'build' / 'sidecar' / report_name
+if not report_binary.is_file():
+    raise FileNotFoundError('Build strix-report with make report-build or uv build --wheel')
+binaries = [(str(tui_binary), 'strix/bin'), (str(report_binary), 'strix/bin')]
 
-datas = []
+datas = [(str(project_root / 'reporting' / 'DEJAVU-LICENSE.txt'), 'strix/bin')]
 
 for md_file in strix_root.rglob('skills/**/*.md'):
     rel_path = md_file.relative_to(project_root)
@@ -145,17 +149,10 @@ hiddenimports = [
     'strix.interface.viewer',
     'strix.interface.viewer.auth',
     'strix.interface.viewer.cli',
-    'strix.interface.viewer.report_pdf',
+    'strix.interface.viewer.native',
     'strix.interface.viewer.server',
     'strix.interface.viewer.transcript',
 
-    # PDF report generation + encryption
-    'reportlab',
-    'reportlab.pdfgen',
-    'reportlab.pdfbase',
-    'reportlab.lib',
-    'reportlab.platypus',
-    'pypdf',
     'cryptography',
     'strix.runtime',
     'strix.runtime.backends',
@@ -185,18 +182,8 @@ hiddenimports += collect_submodules('google.oauth2')
 hiddenimports += collect_submodules('rich')
 hiddenimports += collect_submodules('pydantic')
 hiddenimports += collect_submodules('pygments')
-# reportlab loads renderers/fonts dynamically, so pull its whole tree in.
-hiddenimports += collect_submodules('reportlab')
-
-# reportlab ships bundled fonts (.pfb/.afm) it needs at runtime.
-datas += collect_data_files('reportlab')
-
-# reportlab imports PIL (pillow) lazily for image handling, so it must be
-# bundled explicitly and kept out of the excludes list below.
-hiddenimports += collect_submodules('PIL')
-datas += collect_data_files('PIL')
-
 excludes = [
+    'reportlab', 'pypdf', 'strix.interface.viewer.report_pdf',
     # Sandbox-only packages
     'playwright',
     'playwright.sync_api',
