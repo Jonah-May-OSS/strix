@@ -40,7 +40,7 @@ def report(tmp_path: Path) -> Path:
 def post(monkeypatch: pytest.MonkeyPatch) -> Mock:
     mock = Mock()
     monkeypatch.setattr(requests, "post", mock)
-    for key in ("GITHUB_TOKEN", "JIRA_EMAIL", "JIRA_API_TOKEN"):
+    for key in ("GITHUB_TOKEN", "JIRA_EMAIL", "JIRA_API_TOKEN", "STRIX_REQUIRE_PQC"):
         monkeypatch.delenv(key, raising=False)
     return mock
 

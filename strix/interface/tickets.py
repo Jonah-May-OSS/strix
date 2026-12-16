@@ -87,6 +87,8 @@ def _required(name: str) -> str:
 def _submit(provider: str, url: str, payload: dict[str, Any]) -> str:
     import requests  # noqa: PLC0415 - offline previews need only the standard library
 
+    from strix.interface.report_tls import post_report  # noqa: PLC0415 - keep previews offline
+
     headers = {"Accept": "application/json"}
     auth = None
     if provider == "github":
@@ -94,7 +96,7 @@ def _submit(provider: str, url: str, payload: dict[str, Any]) -> str:
     else:
         auth = (_required("JIRA_EMAIL"), _required("JIRA_API_TOKEN"))
     try:
-        response = requests.post(
+        response = post_report(
             url, headers=headers, auth=auth, json=payload, timeout=(5, 30), allow_redirects=False
         )
     except requests.RequestException as exc:

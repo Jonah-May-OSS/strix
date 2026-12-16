@@ -22,6 +22,7 @@ from typing import Any
 import requests
 
 from strix.config.loader import load_settings
+from strix.interface.report_tls import ReportTLSError, post_report
 from strix.utils.secret_files import write_secret_text
 
 
@@ -142,13 +143,16 @@ def _post_json(path: str, payload: dict[str, Any], *, timeout: int) -> tuple[int
     """
     url = f"{_app_url()}{path}"
     try:
-        with requests.post(
+        with post_report(
             url,
             json=payload,
             headers={"Accept": "application/json"},
             timeout=timeout,
         ) as response:
             return response.status_code, _parse_body(response.content)
+    except ReportTLSError as exc:
+        logger.warning("Report relay disabled: %s", exc)
+        raise RelayError("strict_tls_unavailable") from exc
     except requests.RequestException as exc:
         logger.warning("relay request to %s failed: %s", path, exc)
         raise RelayError("unavailable") from exc

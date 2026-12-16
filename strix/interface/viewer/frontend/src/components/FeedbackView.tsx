@@ -9,6 +9,7 @@ const MAX_MESSAGE = 5000;
 const ERROR_COPY: Record<string, string> = {
   invalid_email: "That email doesn't look right.",
   invalid_message: "Please write a little more.",
+  strict_tls_unavailable: "This Python environment cannot require hybrid TLS. Feedback was not sent.",
   unavailable: "Couldn't send that just now. Try again.",
 };
 
