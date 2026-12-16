@@ -4,6 +4,69 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{env, io::Write, time::Duration};
 
+const USAGE: &str = "Usage:
+  strix ticket github REPORT FINDING_ID --repo OWNER/REPO [--submit SHA256]
+  strix ticket jira REPORT FINDING_ID --site NAME.atlassian.net --project KEY [--issue-type Task] [--submit SHA256]
+
+REPORT is a run directory or vulnerabilities.json. Preview is the default.
+Review the destination and content before repeating with --submit SHA256.
+Use -- before positional arguments beginning with a dash.";
+
+/// The app's ticket command always requires a destination. It cannot dispatch
+/// other reporter commands, write files or send a preview implicitly.
+pub(crate) fn ticket_options(args: Vec<String>) -> Result<Option<Options>> {
+    let mut args = args.into_iter();
+    let provider = args.next().ok_or(USAGE)?;
+    match provider.as_str() {
+        "-h" | "--help" => {
+            println!("{USAGE}");
+            return Ok(None);
+        }
+        "github" | "jira" => {}
+        _ => return Err(USAGE.into()),
+    }
+    let mut normalized = vec![provider];
+    while let Some(arg) = args.next() {
+        if arg == "--" {
+            normalized.push(arg);
+            normalized.extend(args);
+            break;
+        }
+        if matches!(arg.as_str(), "-h" | "--help") {
+            println!("{USAGE}");
+            return Ok(None);
+        }
+        if arg.starts_with('-') && arg != "-" {
+            let (flag, value) = arg
+                .split_once('=')
+                .map_or((arg.as_str(), None), |(k, v)| (k, Some(v)));
+            if !matches!(
+                flag,
+                "--repo" | "--site" | "--project" | "--issue-type" | "--submit"
+            ) {
+                return Err(USAGE.into());
+            }
+            normalized.push(flag.to_owned());
+            normalized.push(match value {
+                Some(value) => value.to_owned(),
+                None => args
+                    .next()
+                    .filter(|v| !v.starts_with('-'))
+                    .ok_or("missing option value")?,
+            });
+        } else {
+            normalized.push(arg);
+        }
+    }
+    let mut opts = Options::parse(normalized).map_err(|_| USAGE)?;
+    if opts.target.is_none() {
+        return Err(USAGE.into());
+    }
+    // Treat '-' as a literal path, as in the original application CLI.
+    opts.input = std::path::absolute(opts.input)?;
+    Ok(Some(opts))
+}
+
 fn endpoint(provider: &str, target: &str) -> Result<String> {
     let valid =
         |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-');

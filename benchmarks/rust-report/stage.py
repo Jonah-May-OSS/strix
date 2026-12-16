@@ -13,7 +13,6 @@ for name in (
     "core/paths.py",
     "interface/__init__.py",
     "interface/entrypoint.py",
-    "interface/tickets.py",
     "interface/viewer/__init__.py",
     "interface/viewer/transcript.py",
 ):

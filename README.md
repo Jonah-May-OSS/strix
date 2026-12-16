@@ -232,6 +232,8 @@ Building a wheel requires Cargo and a C compiler in addition to Go.
 
 Use a run directory or its `vulnerabilities.json` file and the exact finding ID.
 Both commands preview the destination and JSON payload offline without credentials.
+The packaged Rust executable accepts the same arguments directly as
+`strix-report ticket github` and `strix-report ticket jira`. Use `--help` for the required options.
 
 ```sh
 strix ticket github strix_runs/example vuln-0001 --repo acme/private-security

@@ -99,3 +99,14 @@ def test_reuse_native_index(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
         assert page and page["total"] == 0
     finally:
         cache.close()
+
+
+def test_ticket_dispatch_is_scoped_and_requires_the_reporter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert cli("ticket", "deliver", "sample", "--submit").returncode == 2
+    assert cli("ticket", "github", "--help").returncode == 0
+    monkeypatch.setenv("STRIX_REPORT_BIN", "unavailable")
+    result = cli("ticket", "github", "sample", "item", "--repo", "org/demo")
+    assert result.returncode == 1
+    assert b"STRIX_REPORT_BIN" in result.stderr

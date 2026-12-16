@@ -444,9 +444,9 @@ def main() -> None:
             raise SystemExit(exc.code) from None
 
     if len(sys.argv) > 1 and sys.argv[1] == "ticket":
-        from strix.interface.tickets import run_ticket
+        from strix.interface.entrypoint import run_report
 
-        sys.exit(run_ticket(sys.argv[2:]))
+        sys.exit(run_report(sys.argv[1:]))
 
     # `strix view [<run>]` is a viewer-only subcommand, dispatched before the
     # scan argument parser (which requires a target) and before any scan setup.

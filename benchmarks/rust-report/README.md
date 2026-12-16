@@ -85,3 +85,22 @@ Historical trial at `026d76f3` on Linux amd64 using Rust 1.100.0, static musl re
 | jira | 474.8 | 133.9 | 3.55x | 162.6 | 0.625 | 373,544 |
 
 Docker reported 304 kB compressed content for Rust and 17 MB for Python. The static binary was 596,512 bytes. Both packaged images passed summary and GitHub payload smoke checks. These sizes cover only the offline tools.
+
+
+## Ticket command startup on Windows x64
+
+Median wall time in milliseconds for 15 fresh processes after one warmup per command.
+The test alternated launch order, used one release reporter and the same Python
+interpreter, and ran offline with no provider credentials. The previous launcher
+came from `4f5d79f3`. All three invocations produced identical preview digests per provider.
+
+| Preview | Previous Python launcher | Updated launcher | Direct Rust command |
+| --- | ---: | ---: | ---: |
+| GitHub | 150.69 | 113.17 | 6.88 |
+| Jira | 154.42 | 113.77 | 7.18 |
+
+Run `python -m strix.interface.entrypoint ticket` or `strix-report ticket` with
+`github reporting/example.json demo-001 --repo org/demo` or
+`jira reporting/example.json demo-001 --site demo.atlassian.net --project SEC --issue-type Bug`.
+Set `STRIX_REPORT_BIN` to the absolute path of the release executable for both Python launchers.
+These numbers include startup and preview generation only. No request was submitted.

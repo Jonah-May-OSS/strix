@@ -103,6 +103,16 @@ For an executable with no bundled font, add `--no-default-features` to the build
 
 The native binary is in `reporting/target/release`. The distributed Linux x86-64 build targets glibc on Debian 12. The [benchmark harness](../benchmarks/rust-report/README.md) compares five operations with Python and includes generated workloads through 50,000 records.
 
+## Ticket commands
+
+Use `strix-report ticket github REPORT ID --repo OWNER/REPO` or
+`strix-report ticket jira REPORT ID --site NAME.atlassian.net --project KEY`
+for the same destination-bound preview as `strix ticket`. The application passes
+the arguments directly to Rust. The native command requires the destination,
+prints a review digest, and submits only with a matching `--submit SHA256`.
+Use `--` before positional values that start with a dash. The shorter
+`strix-report github` and `strix-report jira` forms still support payload-only output.
+
 ## Application report output
 
 The app sends records to the packaged Rust reporter through private pipes. For terminal reports Rust returns literal text and style names for Rich. The CLI caches the last statistics display and sends only the displayed model names, counters, subscription flag and severity values. Finding details are rendered separately and never enter that cache.
