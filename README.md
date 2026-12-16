@@ -209,6 +209,32 @@ See the [viewer documentation](https://docs.strix.ai/usage/viewer) for the optio
 
 ---
 
+## Submit a local finding to GitHub or Jira
+
+Use a run directory or its `vulnerabilities.json` file and the exact finding ID.
+Both commands preview the destination and JSON payload offline without credentials.
+
+```sh
+strix ticket github strix_runs/example vuln-0001 --repo acme/private-security
+strix ticket jira strix_runs/example vuln-0001 --site acme.atlassian.net --project SEC --issue-type Bug
+```
+
+Review the title, finding ID, severity, CVSS, description, impact and remediation.
+Separate evidence and proof-of-concept fields are omitted. Free text can still contain
+secrets or sensitive details. Check who can see the issue, especially in public repositories.
+
+- For GitHub.com, set `GITHUB_TOKEN` to a token with
+  [Issues write access](https://docs.github.com/en/rest/issues/issues#create-an-issue) on the destination repository.
+- For Jira Cloud, set `JIRA_EMAIL` and `JIRA_API_TOKEN` for
+  [email and API token authentication](https://developer.atlassian.com/cloud/jira/platform/basic-auth-for-rest-apis/).
+  Choose an issue type available in your project. The default is `Task`.
+  Projects that require additional custom fields may reject the request.
+
+To create one issue, repeat the same command with `--submit` followed by the
+SHA-256 value printed during preview. A changed payload or destination requires a
+new preview. The command prints the issue URL on success. Each submission is a new
+request. If a request times out, check the tracker before retrying to avoid duplicates.
+
 ## Usage Examples
 
 ### Basic Usage
