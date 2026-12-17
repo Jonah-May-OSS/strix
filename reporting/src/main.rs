@@ -7,6 +7,7 @@ use std::{
 
 use serde::Deserializer;
 
+mod approval_history;
 mod bundle;
 mod completions;
 mod coverage;
@@ -211,6 +212,14 @@ fn run(mut args: Vec<String>) -> Result<()> {
         }
         Some("terminal-projection") if args.len() == 1 && !io::stdin().is_terminal() => {
             return projection::stream(io::stdin().lock(), BufWriter::new(io::stdout().lock()));
+        }
+        Some("private-history")
+            if args.len() == 1 && !io::stdin().is_terminal() && !io::stdout().is_terminal() =>
+        {
+            return approval_history::stream(
+                io::stdin().lock(),
+                BufWriter::new(io::stdout().lock()),
+            );
         }
         Some("run-records") if args.len() == 1 && !io::stdin().is_terminal() => {
             return records::stream(io::stdin().lock(), BufWriter::new(io::stdout().lock()));

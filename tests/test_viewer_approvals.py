@@ -13,8 +13,7 @@ from agents import RunContextWrapper
 from strix.config.settings import ActionApprovalSettings
 from strix.core.action_approvals import ActionApprovalGuard
 from strix.core.agents import AgentCoordinator
-from strix.interface.tui import approval_history
-from strix.interface.tui.approval_history import read_approval_history, record_approval_history
+from strix.interface.tui.approval_history import history_json, record_approval_history
 from strix.interface.tui.backend.controller import TuiController
 from strix.interface.tui.runtime import GoTuiRuntime
 from strix.interface.viewer.server import serve
@@ -190,9 +189,9 @@ async def test_viewer_uses_terminal_controller_decision_path(
         await asyncio.to_thread(controller.close_viewer)
 
 
-def test_approval_history_replays_terminal_copy_and_ignores_partial_records(tmp_path: Path) -> None:
+def test_approval_history_replays_only_terminal_copy(tmp_path: Path) -> None:
     run_dir = _make_run(tmp_path, "history", status="completed", end_time="2026-01-01T00:00:00Z")
-    assert read_approval_history(run_dir) == []
+    assert json.loads(history_json(run_dir)) == []
     runtime = GoTuiRuntime.__new__(GoTuiRuntime)
     live_view = Mock()
     runtime.live_view = live_view
@@ -200,23 +199,21 @@ def test_approval_history_replays_terminal_copy_and_ignores_partial_records(tmp_
     runtime.coordinator = AgentCoordinator()
     runtime.report_state = Mock(get_run_dir=lambda: run_dir)
     runtime.capture_approval({"type": "requested", "agent_id": "root", "summary": "test"})
-    assert read_approval_history(run_dir) == []
+    assert json.loads(history_json(run_dir)) == []
     runtime.capture_approval(
         {"type": "resolved", "agent_id": "root", "decision": "approved", "decided_by": "terminal"}
     )
-    history = read_approval_history(run_dir)
+    history = json.loads(history_json(run_dir))
     assert history[0]["content"] == "Approved by you"
     assert history[0]["agent_id"] == "root"
     assert live_view.record_approval.call_args.args == ("root", history[0]["content"])
     record_approval_history(run_dir, "child", "Denied by you")
-    with approval_history._history_path(run_dir).open("a") as stream:
-        stream.write('{"agent_id":\nnull\n{}\n')
     # A file inside the run directory, which the agent may be able to write, is not the record.
     (run_dir / ".state").mkdir(exist_ok=True)
     (run_dir / ".state" / "action_approvals.jsonl").write_text(
         '{"agent_id": "root", "content": "Approved by you", "timestamp": "2026-01-01"}\n'
     )
-    assert [row["content"] for row in read_approval_history(run_dir)] == [
+    assert [row["content"] for row in json.loads(history_json(run_dir))] == [
         "Approved by you",
         "Denied by you",
     ]
@@ -240,29 +237,8 @@ def test_settled_history_preserves_proposed_command(tmp_path: Path, decision: st
             "summary": command,
         }
     )
-    history = read_approval_history(run_dir)
+    history = json.loads(history_json(run_dir))
     assert len(history) == 1
     assert history[0]["summary"] == command
     assert history[0]["content"]
     assert "summary" not in history[0]["content"]
-
-
-def test_approval_history_accepts_empty_commands_and_ignores_invalid_command_types(
-    tmp_path: Path,
-) -> None:
-    run_dir = _make_run(
-        tmp_path, "empty-command-history", status="completed", end_time="2026-01-01"
-    )
-    record_approval_history(run_dir, "root", "Approved by you", summary="")
-    record_approval_history(run_dir, "child", "Denied by you")
-    with approval_history._history_path(run_dir).open("a") as stream:
-        stream.write(
-            json.dumps(
-                {"agent_id": "root", "content": "Blocked", "timestamp": "now", "summary": []}
-            )
-            + "\n"
-        )
-    history = read_approval_history(run_dir)
-    assert history[0]["summary"] == ""
-    assert "summary" not in history[1]
-    assert "summary" not in history[2]

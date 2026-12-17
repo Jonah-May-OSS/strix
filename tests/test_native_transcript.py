@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sqlite3
@@ -55,6 +56,10 @@ def test_native_response(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
         assert body["approval_history"][0]["content"] == "Reviewed"
         tag = res.getheader("ETag")
         assert tag
+        conn.request("GET", "/api/transcript", headers={"Cookie": cookie, "If-None-Match": tag})
+        cached = conn.getresponse()
+        assert cached.status == 304
+        assert cached.read() == b""
         approval_history.record_approval_history(tmp_path, "demo", "Updated")
         conn.request("GET", "/api/transcript", headers={"Cookie": cookie, "If-None-Match": tag})
         changed = conn.getresponse()
@@ -158,3 +163,23 @@ def test_native_transcript_with_open_wal(tmp_path: Path) -> None:
         assert actual["events"] == expected["events"]
     finally:
         conn.close()
+
+
+def test_private_history_reads_legacy_log_after_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "private"
+    root.mkdir(mode=0o700)
+    monkeypatch.setattr(approval_history, "HISTORY_DIR", root)
+    run = tmp_path / "run-雪"
+    key = hashlib.sha256(str(run.resolve()).encode()).hexdigest()[:32]
+    path = root / f"{key}.jsonl"
+    old = {"agent_id": "original", "content": "雪", "timestamp": "2026-01-01T00:00:00+00:00"}
+    path.write_text(json.dumps(old) + "\n", encoding="utf-8")
+    path.chmod(0o600)
+    approval_history.record_approval_history(run, "second", "Reviewed")
+    approval_history._history.close()
+    rows = json.loads(approval_history.history_json(run))
+    assert rows[0] == old
+    assert rows[1]["agent_id"] == "second"
+    assert not run.exists()

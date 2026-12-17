@@ -72,18 +72,6 @@ def resolve_run_dir(base_dir: Path, run_param: str | None, default_run_dir: Path
 SESSION_COOKIE_PREFIX = "strix_viewer_session"
 
 
-def _private_version(run_dir: Path) -> str:
-    """Version only the local session overlay. Its contents never enter the report pipe."""
-    from strix.interface.tui.approval_history import _history_path
-
-    try:
-        info = _history_path(run_dir).stat()
-    except FileNotFoundError:
-        return "none"
-    fields = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
-    return hashlib.sha256(repr(fields).encode()).hexdigest()
-
-
 class _ViewerState:
     def __init__(
         self,
@@ -321,11 +309,13 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
             self.wfile.write(body)
 
         def _transcript(self, run_dir: Path) -> None:
-            version = _private_version(run_dir)
+            from strix.interface.tui.approval_history import history_json, history_version
+
             previous = self.headers.get("If-None-Match", "")
-            suffix = f'-{version}"'
-            prior = previous.removesuffix(suffix) + '"' if previous.endswith(suffix) else None
             try:
+                version = history_version(run_dir)
+                suffix = f'-{version}"'
+                prior = previous.removesuffix(suffix) + '"' if previous.endswith(suffix) else None
                 if os.getenv("STRIX_TRANSCRIPT_BIN") or state.reader.binary is None:
                     native = native_transcript(run_dir)
                     if native is None:
@@ -350,12 +340,14 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
             ):
                 self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "transcript unavailable"})
                 return
-            from strix.interface.tui.approval_history import read_approval_history
-
-            # Approval history is session-private and never passed to the reporter.
-            history = json.dumps(read_approval_history(run_dir)).encode()
+            # Attach the private overlay only after session checks, outside the report pipe.
+            try:
+                history = history_json(run_dir)
+                stable = version == history_version(run_dir)
+            except OSError:
+                self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "history unavailable"})
+                return
             tail = b',"approval_history":' + history + b"}"
-            stable = version == _private_version(run_dir)
             self._json_headers(HTTPStatus.OK, len(native) - 1 + len(tail), tag if stable else None)
             self.wfile.write(memoryview(native)[:-1])
             self.wfile.write(tail)
