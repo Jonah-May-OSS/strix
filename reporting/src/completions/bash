@@ -1,0 +1,17 @@
+_strix_completion() {
+  local -a candidates
+  local candidate
+  while IFS= read -r candidate; do
+    candidates+=("$candidate")
+  done < <(strix completions --candidates "${COMP_WORDS[@]:1:$COMP_CWORD}")
+  COMPREPLY=("${candidates[@]}")
+  for candidate in "${COMPREPLY[@]}"; do
+    if [[ $candidate == */ ]]; then
+      if type compopt >/dev/null 2>&1; then
+        compopt -o nospace
+      fi
+      break
+    fi
+  done
+}
+complete -F _strix_completion strix

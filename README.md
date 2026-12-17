@@ -209,6 +209,12 @@ See the [viewer documentation](https://docs.strix.ai/usage/viewer) for the optio
 
 ---
 
+## Shell completions
+
+Run `strix completions bash`, `strix completions zsh` or `strix completions fish` to print the shell integration. Both `completion` and `completions` use the packaged Rust binary. Candidates are generated locally without loading the interactive app or contacting the cloud. For a source checkout, [build the native binary](reporting/README.md#authenticated-viewer-integration) and set `STRIX_REPORT_BIN`.
+
+After editing the cloud command table, run `uv run python -m tests.test_completions` to refresh the embedded command metadata. The Python drift test compares this file with the application schema. Rust tests cover the completion protocol and candidate selection.
+
 ## Saved reports
 
 Platform wheels and standalone releases include [Strix Report](reporting/README.md).

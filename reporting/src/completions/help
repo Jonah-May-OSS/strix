@@ -1,0 +1,6 @@
+Usage: strix completions <zsh|bash|fish>
+
+Enable tab completion for the current shell:
+  zsh:  source <(strix completions zsh)
+  bash: source <(strix completions bash)
+  fish: strix completions fish | source
