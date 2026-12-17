@@ -8,10 +8,12 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
-from strix.interface.viewer import native
+from strix.interface.entrypoint import run_view
+from strix.interface.viewer import native, server
 
 
 pytestmark = pytest.mark.skipif(not os.getenv("STRIX_REPORT_BIN"), reason="needs native reporter")
@@ -162,3 +164,30 @@ assert view.events[0]["data"]["content"] == "Review"
     subprocess.run(  # noqa: S603 - local fixture in a fresh interpreter
         [sys.executable, "-c", script, str(tmp_path)], check=True, timeout=20
     )
+
+
+def test_view_help_without_application_runtime() -> None:
+    help_text = cli("view", "--help")
+    assert help_text.returncode == 0
+    assert b"--host HOST" in help_text.stdout
+    assert b"0.0.0.0" in help_text.stdout
+    assert cli("view", "--port", "70000").returncode == 2
+    assert cli("report", "viewer-launch").returncode == 2
+
+
+def test_native_view_handoff_and_shutdown(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("STRIX_TELEMETRY", "0")
+    monkeypatch.setitem(sys.modules, "strix.telemetry", None)
+    root = tmp_path / "strix_runs" / "example"
+    root.mkdir(parents=True)
+    (root / "run.json").write_text('{"status":"completed","end_time":"now"}')
+    httpd = Mock()
+    start = Mock(return_value=(httpd, "http://127.0.0.1:8000", "local-test"))
+    monkeypatch.setattr(server, "bundle_is_built", lambda: True)
+    monkeypatch.setattr(server, "serve", start)
+    monkeypatch.setattr(server.time, "sleep", Mock(side_effect=KeyboardInterrupt))
+    assert run_view(["--port", "8000", "--no-open"]) == 0
+    start.assert_called_once_with(root, host="127.0.0.1", port=8000, open_browser=False)
+    httpd.shutdown.assert_called_once()
+    httpd.server_close.assert_called_once()

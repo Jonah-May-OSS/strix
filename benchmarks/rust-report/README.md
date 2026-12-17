@@ -376,3 +376,14 @@ Compared the existing Python viewer at 4d80c710 with the release Rust worker on 
 | Combined RSS | 21.26 MiB | 27.19 MiB |
 
 Status latency was similar, while an individual check added around 0.1 ms. The dedicated worker increased resident memory. RSS sums Python and child working sets via psutil after the checks, so it can double-count shared pages and does not establish peak usage.
+
+### Authenticated viewer startup
+
+Measured the installed entry point with `view --no-open` on Windows using a synthetic completed run, an isolated home directory and `STRIX_TELEMETRY=0` for both versions. Each launch used a fresh Python process and the same release reporter. We alternated the source at dab15d93 and the new implementation six times, discarded each first launch and took the median of the remaining five. Every iteration used the printed URL to obtain a local session cookie and confirmed the expected record from /api/run.
+
+| Metric | Before | Native launch |
+| --- | ---: | ---: |
+| Process start to viewer URL | 991 ms | 410 ms |
+| Combined RSS when URL appeared | 65.65 MiB | 39.42 MiB |
+
+The timing includes the startup path and its imports. It excludes browser rendering and subsequent API requests. RSS sums the Python and child working sets reported by psutil and can double-count shared pages. It is a snapshot, not peak memory. The new path skips loading the main CLI and, with telemetry explicitly disabled, avoids telemetry dependencies. These numbers do not isolate language performance or describe startup with telemetry enabled.

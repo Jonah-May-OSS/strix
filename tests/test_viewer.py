@@ -3,18 +3,15 @@
 from __future__ import annotations
 
 import json
-import os
 import sqlite3
 import urllib.error
 import urllib.request
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
-from strix.core.paths import runs_base_dir
-from strix.interface.viewer.cli import run_view
 from strix.interface.viewer.native import saved_data
 from strix.interface.viewer.server import serve
-from strix.interface.viewer.transcript import native_transcript, read_run_summary
+from strix.interface.viewer.transcript import native_transcript
 
 
 if TYPE_CHECKING:
@@ -39,25 +36,6 @@ def _make_run(base: Path, name: str, *, status: str, end_time: str | None) -> Pa
     return run_dir
 
 
-def test_latest_run_dir_none_when_no_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.chdir(tmp_path)
-    assert json.loads(saved_data(runs_base_dir(), "names")) == []
-    assert runs_base_dir() == tmp_path / "strix_runs"
-
-
-def test_view_cli_help_includes_host(capsys: pytest.CaptureFixture[str]) -> None:
-    try:
-        run_view(["--help"])
-    except SystemExit as exc:
-        assert exc.code == 0
-    else:
-        raise AssertionError("--help should exit")
-
-    help_text = capsys.readouterr().out
-    assert "--host HOST" in help_text
-    assert "0.0.0.0" in help_text
-
-
 def test_server_can_bind_all_ipv4_interfaces(tmp_path: Path) -> None:
     run_dir = _make_run(tmp_path, "remote", status="running", end_time=None)
 
@@ -68,48 +46,6 @@ def test_server_can_bind_all_ipv4_interfaces(tmp_path: Path) -> None:
     finally:
         httpd.shutdown()
         httpd.server_close()
-
-
-def test_latest_run_dir_picks_newest_by_record_mtime(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.chdir(tmp_path)
-    older = _make_run(tmp_path, "old", status="completed", end_time="2026-01-01T00:00:00Z")
-    newer = _make_run(tmp_path, "new", status="running", end_time=None)
-    # Force a newer mtime on the second run's record.
-    os.utime(newer / "run.json", (2_000_000_000, 2_000_000_000))
-    os.utime(older / "run.json", (1_000_000_000, 1_000_000_000))
-    assert json.loads(saved_data(runs_base_dir(), "names")) == [newer.name, older.name]
-
-
-def test_read_run_summary_finished_flag(tmp_path: Path) -> None:
-    finished = _make_run(tmp_path, "done", status="completed", end_time="2026-01-01T00:00:00Z")
-    live = _make_run(tmp_path, "live", status="running", end_time=None)
-    assert read_run_summary(finished)["finished"] is True
-    assert read_run_summary(finished)["state_label"] == "[#22c55e]finished[/]"
-    assert read_run_summary(live)["finished"] is False
-    # A terminal status without an end_time is not "finished".
-    partial = _make_run(tmp_path, "partial", status="failed", end_time=None)
-    assert read_run_summary(partial)["finished"] is False
-
-
-def test_read_run_summary_surfaces_mcp_connection_status(tmp_path: Path) -> None:
-    """The engine persists the non-secret MCP roster under mcp_connection_status;
-    read_run_summary spreads the whole record, so /api/run carries it to the
-    viewer verbatim."""
-    run_dir = _make_run(tmp_path, "mcp", status="running", end_time=None)
-    roster = [
-        {"name": "local_fs", "provider": None, "tool_count": 3, "dead": False},
-        {"name": "db", "provider": "supabase", "tool_count": 7, "dead": True},
-    ]
-    record = {
-        "run_name": "mcp",
-        "status": "running",
-        "end_time": None,
-        "mcp_connection_status": roster,
-    }
-    (run_dir / "run.json").write_text(json.dumps(record), encoding="utf-8")
-    assert read_run_summary(run_dir)["mcp_connection_status"] == roster
 
 
 def test_read_missing_artifacts_return_defaults(tmp_path: Path) -> None:

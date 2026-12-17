@@ -5,13 +5,32 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from strix.interface.viewer.native import executable
+from strix.core.paths import runs_base_dir
+from strix.interface.viewer.native import executable, saved_data
 
 
 if TYPE_CHECKING:
-    from strix.report.runs import RunSummary
+    from pathlib import Path
+
+
+@dataclass(frozen=True)
+class RunSummary:
+    run_name: str
+    target: str
+    started_at: str
+    ended_at: str
+    status: str
+    findings: int
+    resumable: bool
+    title: str = ""
+
+
+def list_run_summaries(*, cwd: Path | None = None) -> list[RunSummary]:
+    rows = json.loads(saved_data(runs_base_dir(cwd=cwd), "summaries"))
+    return [RunSummary(**row) for row in rows]
 
 
 class PickerUnavailableError(RuntimeError):

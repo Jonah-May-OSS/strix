@@ -9,8 +9,12 @@ from unittest.mock import Mock
 import pytest
 
 from strix.interface import resume_picker
-from strix.interface.resume_picker import PickerUnavailableError, pick_run
-from strix.report.runs import RunSummary
+from strix.interface.resume_picker import (
+    PickerUnavailableError,
+    RunSummary,
+    list_run_summaries,
+    pick_run,
+)
 
 
 if sys.platform == "linux":
@@ -103,3 +107,15 @@ def test_native_picker_in_terminal(keys: str) -> None:
     assert b"\x1b[?25l" in output and b"\x1b[?25h" in output
     expected = {"é": "row-2", "arrow": "row-1", "page": "row-4"}.get(keys, "none")
     assert f"result {expected}".encode() in output
+
+
+def test_native_summary_adapter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    assert list_run_summaries() == []
+    root = tmp_path / "strix_runs" / "example"
+    (root / ".state").mkdir(parents=True)
+    (root / "run.json").write_text('{"status":"completed"}')
+    (root / ".state" / "agents.json").touch()
+    assert list_run_summaries(cwd=tmp_path) == [
+        RunSummary("example", "", "", "", "completed", 0, resumable=True)
+    ]
