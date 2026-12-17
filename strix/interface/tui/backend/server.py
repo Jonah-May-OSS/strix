@@ -11,7 +11,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from strix.interface.tui.backend.projection import sanitize_terminal_text
+from strix.interface.tui.backend.projection import wire_bytes
 from strix.interface.tui.backend.protocol import (
     MAX_COLLECTION_FRAME_BYTES,
     MAX_COMMAND_BYTES,
@@ -256,12 +256,7 @@ class TuiBackendServer:
         return response, resync
 
     def _encode(self, message: dict[str, Any]) -> bytes:
-        raw = json.dumps(
-            self._sanitize_wire_value(message),
-            default=str,
-            ensure_ascii=False,
-            separators=(",", ":"),
-        ).encode("utf-8")
+        raw = wire_bytes(message)
         maximum = (
             MAX_COLLECTION_FRAME_BYTES
             if message.get("type") in {"collection_bootstrap", "collection_delta"}
@@ -270,21 +265,6 @@ class TuiBackendServer:
         if len(raw) > maximum:
             raise _MessageTooLargeError(f"TUI IPC message exceeds {maximum} bytes")
         return raw
-
-    @classmethod
-    def _sanitize_wire_value(cls, value: Any) -> Any:
-        if isinstance(value, str):
-            return sanitize_terminal_text(value)
-        if isinstance(value, dict):
-            return {
-                sanitize_terminal_text(str(key)): cls._sanitize_wire_value(item)
-                for key, item in value.items()
-            }
-        if isinstance(value, list):
-            return [cls._sanitize_wire_value(item) for item in value]
-        if isinstance(value, tuple):
-            return [cls._sanitize_wire_value(item) for item in value]
-        return value
 
     async def _send(self, message: dict[str, Any]) -> None:
         connection = self._socket

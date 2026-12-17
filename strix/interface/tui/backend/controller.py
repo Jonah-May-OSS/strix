@@ -18,10 +18,9 @@ from strix.interface.tui.backend.projection import (
     MAX_TERMINAL_VULNERABILITIES,
     SCAN_MODES,
     SCOPE_MODES,
-    bounded_state_projection,
-    collection_item_projection,
-    sanitize_terminal_text,
-    terminal_projection,
+    StateProjection,
+    project,
+    project_items,
 )
 from strix.interface.utils import is_subscription_run
 
@@ -100,6 +99,7 @@ class TuiController:
         # A target-less launch enters the live view and asks there before
         # anything is prepared; this holds the directory awaiting that answer.
         self.pending_workspace_mount: str | None = None
+        self._projection = StateProjection()
         self.messages: list[dict[str, str]] = []
         self._next_message_id = 1
         self.error: str | None = None
@@ -162,11 +162,12 @@ class TuiController:
         self.notify_changed()
 
     def _append_message(self, text: str, level: str) -> None:
+        text, level = project("wire", [text, level])
         self.messages.append(
             {
                 "id": f"message-{self._next_message_id}",
-                "text": sanitize_terminal_text(text),
-                "level": sanitize_terminal_text(level),
+                "text": text,
+                "level": level,
             }
         )
         self._next_message_id += 1
@@ -189,48 +190,44 @@ class TuiController:
             "setup_mode": self.setup_mode,
             "scan_started": self.scan_started,
             "scan_state": self.scan_state,
-            "targets": [
-                terminal_projection(target, max_string=128) for target in self.targets[:16]
-            ],
+            "targets": self.targets[:16],
             "target_count": len(self.targets),
             "working_dir": str(Path.cwd()),
             "pending_mount": self.pending_workspace_mount or "",
             "pending_approvals": approvals[:8],
             "pending_approval_count": len(approvals),
             "approval_on_timeout": guard.settings.on_timeout if guard else "block",
-            "instruction": terminal_projection(self.instruction, max_string=2 * 1024),
+            "instruction": self.instruction,
             "scan_mode": self.scan_mode,
             "max_budget_usd": self.max_budget_usd,
             "max_turns": self.max_turns,
             "scope_mode": self.scope_mode,
-            "diff_base": terminal_projection(self.diff_base, max_string=256),
-            "model": terminal_projection(model, max_string=256),
-            "caido_url": terminal_projection(
-                getattr(self.report_state, "caido_url", None), max_string=1024
-            ),
+            "diff_base": self.diff_base,
+            "model": model,
+            "caido_url": getattr(self.report_state, "caido_url", None),
             "messages": [
                 {
                     "id": str(message.get("id", ""))[:64],
-                    "text": terminal_projection(message.get("text", ""), max_string=256),
+                    "text": message.get("text", ""),
                     "level": str(message.get("level", "info"))[:32],
                 }
                 for message in self.messages[-10:]
             ],
-            "usage": terminal_projection(usage, max_string=256, max_items=20),
+            "usage": usage,
             "subscription": subscription,
             "connections": [
                 {
-                    "name": terminal_projection(entry["name"], max_string=64),
+                    "name": entry["name"],
                     "tool_count": entry["tool_count"],
                     "dead": entry["dead"],
                 }
                 for entry in self.mcp_connections[:32]
             ],
             "viewer_status": self.viewer_status,
-            "viewer_url": terminal_projection(self.viewer_url, max_string=1024),
-            "error": terminal_projection(self.error, max_string=2 * 1024),
+            "viewer_url": self.viewer_url,
+            "error": self.error,
         }
-        return bounded_state_projection(state)
+        return self._projection.snapshot(state)
 
     def _pending_approvals(self, *, full_summary: bool = False) -> list[dict[str, Any]]:
         guard = getattr(self.coordinator, "action_approvals", None)
@@ -247,33 +244,27 @@ class TuiController:
             "reason",
             "expires_at",
         )
-        # The prompt shows the first request. It gets as much of the action as a screen can
-        # hold, and is told when its copy was cut so it offers only Block.
-        return [
-            {
-                **{
-                    key: item.get(key)
-                    if full_summary and key == "summary"
-                    else terminal_projection(
-                        item.get(key), max_string=shown if key == "summary" else 512
-                    )
-                    for key in fields
-                },
-                "truncated": bool(item.get("truncated"))
-                or len(sanitize_terminal_text(str(item.get("summary") or ""))) > shown,
-            }
-            for index, item in enumerate(guard.pending())
-            for shown in (8 * 1024 if index == 0 else 512,)
+        # Never pass the original requests or their argument dictionaries to the worker.
+        rows = [
+            {**{key: item.get(key) for key in fields}, "truncated": bool(item.get("truncated"))}
+            for item in guard.pending()
         ]
+        if not rows:
+            return []
+        result: list[dict[str, Any]] = project("approvals", rows)
+        if full_summary:
+            for original, projected in zip(rows, result, strict=True):
+                projected["summary"] = original["summary"]
+        return result
 
     def collection(self, name: str) -> list[dict[str, Any]]:
         """Return one bounded terminal projection with stable item identities."""
         if name == "agents":
             pending_agents = {item["agent_id"] for item in self._pending_approvals()}
-            return [
+            agents = [
                 {
                     **{
-                        key: terminal_projection(agent.get(key), max_string=256, max_items=5)
+                        key: agent[key]
                         for key in (
                             "id",
                             "name",
@@ -291,19 +282,19 @@ class TuiController:
                 }
                 for agent in self.live_view.agents.values()
             ]
+            result: list[dict[str, Any]] = project("agents", agents) if agents else []
+            return result
         if name == "events":
-            return [collection_item_projection(event) for event in self.live_view.events]
+            return project_items(self.live_view.events)
         if name == "vulnerabilities":
             reports = (
                 self.report_state.vulnerability_reports if self.report_state is not None else []
             )[-MAX_TERMINAL_VULNERABILITIES:]
-            result: list[dict[str, Any]] = []
-            for index, report in enumerate(reports):
-                projected = collection_item_projection(report)
+            result = project_items(reports)
+            for index, projected in enumerate(result):
                 report_id = projected.get("id")
                 if not isinstance(report_id, str) or not report_id:
                     projected["id"] = f"vulnerability-{index}"
-                result.append(projected)
             return result
         raise ValueError(f"Unknown collection: {name}")
 
@@ -311,7 +302,7 @@ class TuiController:
         """Return a collection cursor and complete bounded projection."""
         if name == "events":
             cursor, events = self.live_view.event_snapshot(limit=MAX_TERMINAL_EVENTS)
-            return cursor, [collection_item_projection(event) for event in events]
+            return cursor, project_items(events)
         return None, self.collection(name)
 
     def collection_changes(
@@ -323,9 +314,7 @@ class TuiController:
         if name != "events":
             raise ValueError(f"Collection {name!r} does not expose incremental changes")
         next_cursor, events = self.live_view.event_changes_since(cursor)
-        return next_cursor, [
-            collection_item_projection(event) for event in events[-MAX_TERMINAL_EVENTS:]
-        ]
+        return next_cursor, project_items(events[-MAX_TERMINAL_EVENTS:])
 
     async def handle(self, command: str, payload: dict[str, Any]) -> dict[str, Any]:
         handlers = {

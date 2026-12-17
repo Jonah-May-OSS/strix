@@ -26,6 +26,7 @@ def run_report(argv: list[str]) -> int:
         "shell-completions",
         "history-picker",
         "tui-history",
+        "terminal-projection",
         "deliver",
         "viewer-pages",
         "viewer-data",

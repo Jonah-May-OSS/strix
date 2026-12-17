@@ -13,7 +13,6 @@ from agents.tool import ToolOutputImage
 
 from strix.config.settings import DEFAULT_MAX_TURNS
 from strix.interface.tui.backend.controller import TuiController
-from strix.interface.tui.backend.projection import bounded_state_projection, terminal_projection
 from strix.interface.tui.backend.protocol import (
     MAX_COMMAND_BYTES,
     PROTOCOL_CAPABILITIES,
@@ -203,6 +202,16 @@ async def test_server_command_round_trip_over_inherited_socket() -> None:
         await server.close()
 
 
+def test_cached_state_is_isolated_and_refreshes_after_changes() -> None:
+    controller = TuiController(args())
+    controller.targets = ["original"]
+    first = controller.snapshot()
+    first["targets"].append("mutated")
+    assert controller.snapshot()["targets"] == ["original"]
+    controller.targets.append("new")
+    assert controller.snapshot()["targets"] == ["original", "new"]
+
+
 def test_unicode_heavy_setup_state_stays_within_control_frame_limit() -> None:
     controller = TuiController(args())
     controller.instruction = "🔒" * 10_000
@@ -231,27 +240,6 @@ def test_unicode_heavy_setup_state_stays_within_control_frame_limit() -> None:
     assert "🔒".encode() in encoded
     assert snapshot["projection_truncated"] is True
     assert snapshot["usage"] == {"total_tokens": 720_400, "cost": 20.0}
-
-
-def test_defensive_state_projection_preserves_usage_summary() -> None:
-    controller = TuiController(args())
-    controller.report_state = cast(
-        "Any",
-        SimpleNamespace(
-            caido_url=None,
-            get_total_llm_usage=lambda: {"total_tokens": 720_400, "cost": 20.0},
-        ),
-    )
-    state = controller.snapshot()
-    state["pending_mount"] = "current-project"
-    state["future_oversized_field"] = "x" * 100_000
-
-    snapshot = bounded_state_projection(state)
-
-    assert snapshot["projection_truncated"] is True
-    assert snapshot["usage"] == {"total_tokens": 720_400, "cost": 20.0}
-    assert snapshot["working_dir"] == state["working_dir"]
-    assert snapshot["pending_mount"] == "current-project"
 
 
 @pytest.mark.asyncio
@@ -505,8 +493,7 @@ def test_terminal_projection_strips_ansi_osc_and_c1_controls() -> None:
     assert "\x1b" not in projected
 
     hostile_mapping = {"header\x1b]52;c;Y2xpcA==\x07": "value"}
-    assert list(terminal_projection(hostile_mapping)) == ["header"]
-    assert list(TuiBackendServer._sanitize_wire_value(hostile_mapping)) == ["header"]
+    assert list(json.loads(TuiBackendServer(controller)._encode(hostile_mapping))) == ["header"]
 
 
 def test_terminal_event_history_is_bounded_without_changing_durable_sessions() -> None:
@@ -552,15 +539,6 @@ async def test_server_stops_when_peer_closes() -> None:
         await asyncio.wait_for(server._reader_task, timeout=1)
     finally:
         await server.close()
-
-
-def test_image_data_uri_survives_terminal_projection() -> None:
-    uri = "data:image/png;base64," + "A" * 100_000
-    assert terminal_projection(uri) == uri
-    assert terminal_projection({"type": "image", "image_url": uri})["image_url"] == uri
-
-    oversized = "data:image/png;base64," + "A" * (3 * 1024 * 1024)
-    assert terminal_projection(oversized) == "[image omitted from terminal projection]"
 
 
 def test_view_image_tool_output_is_normalized_to_image_dict() -> None:

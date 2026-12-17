@@ -220,3 +220,15 @@ The same fixture was replayed in five fresh Python 3.14 processes per version. A
 | Rust with deferred Python imports | 10.1 MiB | 26.8 MiB | 16.7 MiB |
 
 The Python baseline imported the interactive controller, server and model SDK. The new reader defers those dependencies until live functionality needs them. The full interactive application can still load them. The native child alone peaked at 9.0 MiB, down from 24.0 MiB with the earlier JSON-map event representation. The memory measurements and the uninstrumented wall times above were collected separately.
+
+## Terminal display projection
+
+Windows, release worker, compared with Python at `7e523bc6`. Each value is the median of seven calls after one warm-up, including Python transport and decoding. The worker stayed running.
+
+| Operation | Python | Rust via Python |
+| --- | ---: | ---: |
+| Snapshot of 5,000 events | 603.748 ms | 99.620 ms |
+| Encode a 200-event delta | 26.910 ms | 2.616 ms |
+| Repeat an unchanged small state snapshot | 0.013 ms | 0.022 ms |
+
+The controller held 5,000 fixed-timestamp user messages with accented text, a CJK character, ANSI color escapes and 1,000 ASCII filler characters each. The delta contained the first 200 raw events. SHA-256 matched for each result using sorted JSON for snapshots and raw bytes for the delta. The last row measures a cache hit. These timings exclude startup and do not measure memory or changed-state latency.
