@@ -1,0 +1,199 @@
+//! Stateless change plans. The caller commits the returned index only after delivery.
+use crate::Result;
+use serde::Serialize;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
+
+type Index = Vec<(String, String)>;
+
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(tag = "op", rename_all = "lowercase")]
+enum Change {
+    Upsert { item: usize },
+    Delete { id: String },
+}
+use Change::{Delete, Upsert};
+
+fn response(index: impl Serialize, bootstrap: bool, changes: Vec<Change>) -> Result<Vec<u8>> {
+    let mut bytes = serde_json::to_vec(&index)?;
+    bytes.push(b'\t');
+    serde_json::to_writer(&mut bytes, &(bootstrap, changes))?;
+    Ok(bytes)
+}
+
+// Hash projected rows in bounded batches. Keep placeholders so positions still
+// refer to the original Python list. Canonicalize nested objects before hashing.
+pub(super) fn index(input: &str) -> Result<Vec<u8>> {
+    let rows: Vec<Value> = serde_json::from_str(input)?;
+    let mut entries = Index::new();
+    for mut row in rows {
+        row.sort_all_objects();
+        let id = row["id"].as_str().unwrap_or_default();
+        let mut digest = Sha256::new();
+        serde_json::to_writer(&mut digest, &row)?;
+        entries.push((id.to_owned(), format!("{:x}", digest.finalize())));
+    }
+    Ok(serde_json::to_vec(&entries)?)
+}
+
+pub(super) fn snapshot(input: &str) -> Result<Vec<u8>> {
+    let (previous, batches): (Option<Index>, Vec<Index>) = serde_json::from_str(input)?;
+    let mut current = Index::new();
+    let mut positions = Vec::new();
+    let mut slots = HashMap::new();
+    for (i, (id, hash)) in batches.into_iter().flatten().enumerate() {
+        if id.is_empty() {
+            continue;
+        }
+        // The last value for an identity wins without changing its first position.
+        let slot = *slots.entry(id.clone()).or_insert(current.len());
+        if slot == current.len() {
+            current.push((id, hash));
+            positions.push(i);
+        } else {
+            current[slot].1 = hash;
+            positions[slot] = i;
+        }
+    }
+    let old = previous.as_deref().unwrap_or_default();
+    let lookup: HashMap<_, _> = old.iter().map(|(id, hash)| (id, hash)).collect();
+    // Deletes preserve relative order and upserts append new IDs. Any other
+    // ordering requires a replacement snapshot.
+    let expected = old
+        .iter()
+        .filter(|(id, _)| slots.contains_key(id))
+        .chain(current.iter().filter(|(id, _)| !lookup.contains_key(id)));
+    let bootstrap = previous.is_none() || !expected.map(|v| &v.0).eq(current.iter().map(|v| &v.0));
+    let mut changes = Vec::new();
+    if !bootstrap {
+        for (id, _) in old {
+            if !slots.contains_key(id) {
+                changes.push(Delete { id: id.clone() });
+            }
+        }
+    }
+    for ((id, hash), item) in current.iter().zip(positions) {
+        if bootstrap || lookup.get(id) != Some(&hash) {
+            changes.push(Upsert { item });
+        }
+    }
+    response(current, bootstrap, changes)
+}
+
+pub(super) fn events(input: &str) -> Result<Vec<u8>> {
+    // The source cursor already selects changed events. Retain only ordered IDs.
+    let (previous, ids, limit): (Option<Vec<String>>, Vec<Value>, usize) =
+        serde_json::from_str(input)?;
+    let bootstrap = previous.is_none();
+    let mut order = previous.unwrap_or_default();
+    let mut seen: HashSet<_> = order.iter().cloned().collect();
+    let mut changes = Vec::new();
+    for (item, id) in ids.into_iter().enumerate() {
+        if let Value::String(id) = id {
+            if !id.is_empty() {
+                if seen.insert(id.clone()) {
+                    order.push(id);
+                }
+                changes.push(Upsert { item });
+            }
+        }
+    }
+    let excess = order.len().saturating_sub(limit);
+    if bootstrap && excess > 0 {
+        return Err("event snapshot exceeds terminal history limit".into());
+    }
+    changes.extend(order.drain(..excess).map(|id| Delete { id }));
+    response(order, bootstrap, changes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn read(raw: Vec<u8>) -> Result<(Value, Value)> {
+        let (index, plan) = std::str::from_utf8(&raw)?.split_once('\t').unwrap();
+        Ok((serde_json::from_str(index)?, serde_json::from_str(plan)?))
+    }
+
+    #[test]
+    fn events_keep_order_across_updates_and_evict_oldest() -> Result<()> {
+        let (ids, bootstrap) = read(events(r#"[null,["a",null,"",42,"b"],2]"#)?)?;
+        assert_eq!(ids, json!(["a", "b"]));
+        assert_eq!(
+            bootstrap,
+            json!([true,[{"op":"upsert","item":0},{"op":"upsert","item":4}]])
+        );
+        let (ids, delta) = read(events(&json!([ids, ["b", "c"], 2]).to_string())?)?;
+        assert_eq!(ids, json!(["b", "c"]));
+        assert_eq!(
+            delta,
+            json!([false,[{"op":"upsert","item":0},{"op":"upsert","item":1},{"op":"delete","id":"a"}]])
+        );
+        assert!(events(r#"[null,["a","b"],1]"#).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn empty_bootstrap_and_idle_have_distinct_plans() -> Result<()> {
+        for (prev, expected) in [(Value::Null, true), (json!([]), false)] {
+            let plan = json!([expected, []]);
+            assert_eq!(read(events(&json!([prev, [], 5000]).to_string())?)?.1, plan);
+            assert_eq!(read(snapshot(&json!([prev, []]).to_string())?)?.1, plan);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn agent_delete_update_append_and_reorder() -> Result<()> {
+        let (first, plan) = read(snapshot(r#"[null,[[["a","1"],["b","2"]]]]"#)?)?;
+        assert_eq!(
+            plan,
+            json!([true,[{"op":"upsert","item":0},{"op":"upsert","item":1}]])
+        );
+        let (second, delta) = read(snapshot(
+            &json!([first, [[["b", "3"]], [["c", "4"]]]]).to_string(),
+        )?)?;
+        assert_eq!(
+            delta,
+            json!([false,[{"op":"delete","id":"a"},{"op":"upsert","item":0},{"op":"upsert","item":1}]])
+        );
+        let (_, reordered) = read(snapshot(
+            &json!([second, [[["c", "4"], ["b", "3"]]]]).to_string(),
+        )?)?;
+        assert_eq!(reordered, plan);
+        Ok(())
+    }
+
+    #[test]
+    fn fingerprints_ignore_key_order_and_retain_no_content() -> Result<()> {
+        let first = index(r#"[{"id":"a","data":{"x":"private","y":2}}]"#)?;
+        assert!(!std::str::from_utf8(&first)?.contains("private"));
+        assert_eq!(
+            first,
+            index(r#"[{"data":{"y":2,"x":"private"},"id":"a"}]"#)?
+        );
+        assert_ne!(
+            first,
+            index(r#"[{"id":"a","data":{"x":"changed","y":2}}]"#)?
+        );
+        let entries: Value = serde_json::from_slice(&first)?;
+        let (_, plan) = read(snapshot(&json!([entries, [entries]]).to_string())?)?;
+        assert_eq!(plan, json!([false, []]));
+        Ok(())
+    }
+
+    #[test]
+    fn missing_and_duplicate_ids_preserve_source_positions() -> Result<()> {
+        let entries: Value = serde_json::from_slice(&index(
+            r#"[{},{"id":7},{"id":"a"},{"id":"b"},{"id":"a","x":2}]"#,
+        )?)?;
+        let (_, plan) = read(snapshot(&json!([null, [entries]]).to_string())?)?;
+        assert_eq!(
+            plan,
+            json!([true,[{"op":"upsert","item":4},{"op":"upsert","item":3}]])
+        );
+        Ok(())
+    }
+}

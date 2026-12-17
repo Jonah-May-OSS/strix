@@ -8,10 +8,10 @@ import json
 import logging
 import struct
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from strix.interface.tui.backend.projection import collection_frames, wire_bytes
+from strix.interface.tui.backend.projection import collection_diff, collection_frames, wire_bytes
 from strix.interface.tui.backend.protocol import (
     MAX_COLLECTION_FRAME_BYTES,
     MAX_COMMAND_BYTES,
@@ -32,7 +32,6 @@ logger = logging.getLogger(__name__)
 _HEADER = struct.Struct(">I")
 _HANDSHAKE_TIMEOUT = 10.0
 _COLLECTIONS = ("agents", "events", "vulnerabilities")
-_COLLECTION_ITEM_LIMITS = {"events": 5_000, "vulnerabilities": 1_000}
 
 
 class _MessageTooLargeError(ValueError):
@@ -42,10 +41,7 @@ class _MessageTooLargeError(ValueError):
 @dataclass
 class _CollectionState:
     revision: int = 0
-    bootstrapped: bool = False
-    order: list[str] = field(default_factory=list)
-    items: dict[str, dict[str, Any]] = field(default_factory=dict)
-    fingerprints: dict[str, str] = field(default_factory=dict)
+    index: bytes | None = None
     source_cursor: int | None = None
 
 
@@ -307,22 +303,6 @@ class TuiBackendServer:
         self._state_revision = revision
         self._state_fingerprint = fingerprint
 
-    @staticmethod
-    def _collection_values(
-        items: list[dict[str, Any]],
-    ) -> tuple[list[str], dict[str, dict[str, Any]], dict[str, str]]:
-        order: list[str] = []
-        by_id: dict[str, dict[str, Any]] = {}
-        fingerprints: dict[str, str] = {}
-        for item in items:
-            item_id = item.get("id")
-            if not isinstance(item_id, str) or not item_id:
-                continue
-            order.append(item_id)
-            by_id[item_id] = item
-            fingerprints[item_id] = TuiBackendServer._fingerprint(item)
-        return order, by_id, fingerprints
-
     async def _send_collection_frames(
         self,
         name: str,
@@ -335,92 +315,25 @@ class TuiBackendServer:
                 raise _MessageTooLargeError("Invalid terminal collection frame size")
             await self._send_raw(raw)
 
-    async def _send_collection_bootstrap(
-        self,
-        name: str,
-        items: list[dict[str, Any]] | None = None,
-    ) -> None:
+    async def _send_collection_if_changed(self, name: str, *, resync: bool = False) -> None:
         state = self._collections[name]
-        source_cursor: int | None = None
-        if items is None:
-            source_cursor, projected = self.controller.collection_snapshot(name)
-        else:
-            projected = items
-        order, by_id, fingerprints = self._collection_values(projected)
-        revision = state.revision + 1
-        await self._send_collection_frames(name, revision, [by_id[item_id] for item_id in order])
-        state.revision = revision
-        state.bootstrapped = True
-        state.order = order
-        state.items = by_id
-        state.fingerprints = fingerprints
-        state.source_cursor = source_cursor
-
-    async def _send_collection_if_changed(self, name: str) -> None:
-        state = self._collections[name]
-        if name == "events" and state.bootstrapped and state.source_cursor is not None:
-            next_cursor, changed = self.controller.collection_changes(
-                name,
-                state.source_cursor,
-            )
-            if next_cursor == state.source_cursor:
+        cursor: int | None
+        previous = None if resync else state.index
+        if previous is not None and state.source_cursor is not None:
+            cursor, rows = self.controller.collection_changes(name, state.source_cursor)
+            if cursor == state.source_cursor:
                 return
-            operations: list[dict[str, Any]] = []
-            for item in changed:
-                item_id = item.get("id")
-                if not isinstance(item_id, str) or not item_id:
-                    continue
-                operations.append({"op": "upsert", "item": item})
-                if item_id not in state.items:
-                    state.order.append(item_id)
-                state.items[item_id] = item
-                state.fingerprints[item_id] = self._fingerprint(item)
-            limit = _COLLECTION_ITEM_LIMITS[name]
-            while len(state.order) > limit:
-                removed_id = state.order.pop(0)
-                state.items.pop(removed_id, None)
-                state.fingerprints.pop(removed_id, None)
-                operations.append({"op": "delete", "id": removed_id})
-            if operations:
-                revision = state.revision + 1
-                await self._send_collection_frames(name, revision, operations, state.revision)
-                state.revision = revision
-            state.source_cursor = next_cursor
-            return
-        projected = self.controller.collection(name)
-        order, by_id, fingerprints = self._collection_values(projected)
-        if not state.bootstrapped:
-            await self._send_collection_bootstrap(
-                name,
-                None if name == "events" else projected,
-            )
-            return
-        if order == state.order and fingerprints == state.fingerprints:
-            return
+        else:
+            cursor, rows = self.controller.collection_snapshot(name)
 
-        retained = [item_id for item_id in state.order if item_id in by_id]
-        expected_order = retained + [item_id for item_id in order if item_id not in state.items]
-        if order != expected_order:
-            await self._send_collection_bootstrap(name, projected)
-            return
-
-        operations = [
-            {"op": "delete", "id": item_id} for item_id in state.order if item_id not in by_id
-        ] + [
-            {"op": "upsert", "item": by_id[item_id]}
-            for item_id in order
-            if fingerprints[item_id] != state.fingerprints.get(item_id)
-        ]
-        if not operations:
-            await self._send_collection_bootstrap(name, projected)
-            return
-
-        revision = state.revision + 1
-        await self._send_collection_frames(name, revision, operations, state.revision)
-        state.revision = revision
-        state.order = order
-        state.items = by_id
-        state.fingerprints = fingerprints
+        index, bootstrap, values = collection_diff(name, rows, previous)
+        if bootstrap or values:
+            revision = state.revision + 1
+            base = None if bootstrap else state.revision
+            await self._send_collection_frames(name, revision, values, base)
+            state.revision = revision
+        state.index = index
+        state.source_cursor = cursor
 
     async def _flush_updates(self) -> None:
         async with self._sync_lock:
@@ -430,7 +343,7 @@ class TuiBackendServer:
 
     async def _resync_collection(self, name: str) -> None:
         async with self._sync_lock:
-            await self._send_collection_bootstrap(name)
+            await self._send_collection_if_changed(name, resync=True)
 
     async def _broadcast_loop(self) -> None:
         try:

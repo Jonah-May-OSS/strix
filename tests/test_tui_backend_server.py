@@ -440,6 +440,56 @@ async def test_agents_collection_has_no_state_cap_and_sends_delete_and_resync() 
 
 
 @pytest.mark.asyncio
+async def test_failed_event_delivery_does_not_advance_native_index(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    controller = TuiController(args())
+    server = TuiBackendServer(controller)
+    frames: list[bytes] = []
+
+    async def capture(raw: bytes) -> None:
+        frames.append(raw)
+        if len(frames) == 2:
+            raise ConnectionError
+
+    monkeypatch.setattr(server, "_send_raw", capture)
+    controller.live_view.record_user_message("demo", "first private message")
+    await server._send_collection_if_changed("events")
+    controller.live_view.record_user_message("demo", "next private message")
+    with pytest.raises(ConnectionError):
+        await server._send_collection_if_changed("events")
+    await server._send_collection_if_changed("events")
+    assert len(frames) == 3
+    assert frames[1] == frames[2]
+    assert json.loads(frames[2])["payload"]["base_revision"] == 1
+    index = server._collections["events"].index
+    assert index is not None and b"private message" not in index
+
+
+@pytest.mark.asyncio
+async def test_finding_reorder_replaces_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
+    controller = TuiController(args())
+    rows = [{"id": "one"}, {"id": "two"}]
+    controller.report_state = cast("Any", SimpleNamespace(vulnerability_reports=rows))
+    server = TuiBackendServer(controller)
+    frames: list[bytes] = []
+
+    async def capture(raw: bytes) -> None:
+        frames.append(raw)
+
+    monkeypatch.setattr(server, "_send_raw", capture)
+    await server._send_collection_if_changed("vulnerabilities")
+    await server._send_collection_if_changed("vulnerabilities")
+    rows.reverse()
+    await server._send_collection_if_changed("vulnerabilities")
+    assert len(frames) == 2
+    replacement = json.loads(frames[-1])
+    assert replacement["type"] == "collection_bootstrap"
+    assert replacement["payload"]["revision"] == 2
+    assert [row["id"] for row in replacement["payload"]["items"]] == ["two", "one"]
+
+
+@pytest.mark.asyncio
 async def test_bootstrap_cursors_continue_across_worker_batches(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

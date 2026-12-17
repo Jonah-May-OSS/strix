@@ -1,4 +1,5 @@
 //! Render bounded terminal data on a private pipe. Never interpret input as styles.
+mod diff;
 mod frames;
 use crate::Result;
 use serde_json::{json, Value};
@@ -339,11 +340,15 @@ pub fn stream(reader: impl BufRead, mut writer: impl Write) -> Result<()> {
     for line in reader.lines() {
         let line = line?;
         let (op, payload) = line.split_once('\t').ok_or("missing operation")?;
-        if op == "frames" {
-            writer.write_all(&frames::render(payload)?)?;
-        } else {
-            let output = dispatch(op, serde_json::from_str(payload)?)?;
-            serde_json::to_writer(&mut writer, &output)?;
+        match op {
+            "frames" => writer.write_all(&frames::render(payload)?)?,
+            "index" => writer.write_all(&diff::index(payload)?)?,
+            "snapshot-diff" => writer.write_all(&diff::snapshot(payload)?)?,
+            "event-diff" => writer.write_all(&diff::events(payload)?)?,
+            _ => {
+                let output = dispatch(op, serde_json::from_str(payload)?)?;
+                serde_json::to_writer(&mut writer, &output)?;
+            }
         }
         writer.write_all(b"\n")?;
         writer.flush()?;

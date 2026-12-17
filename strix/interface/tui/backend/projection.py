@@ -94,6 +94,30 @@ def project_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return output
 
 
+def collection_diff(
+    name: str, rows: list[dict[str, Any]], previous: bytes | None
+) -> tuple[bytes, bool, list[dict[str, Any]]]:
+    """Resolve native row references without round-tripping their bodies in the plan."""
+    token = previous if previous is not None else b"null"
+    if name == "events":
+        ids = _encode([row.get("id") for row in rows])
+        payload = b"[" + token + b"," + ids + b"," + _encode(MAX_TERMINAL_EVENTS) + b"]"
+        reply = _exchange("event-diff", payload)
+    else:
+        batches = (_exchange("index", batch) for _, batch in _batches(rows, 512 * 1024) if rows)
+        payload = b"[" + token + b",[" + b",".join(batches) + b"]]"
+        reply = _exchange("snapshot-diff", payload)
+
+    index, plan = reply.split(b"\t", 1)
+    bootstrap, changes = json.loads(plan)
+    if bootstrap:
+        return index, True, [rows[change["item"]] for change in changes]
+    for change in changes:
+        if change["op"] == "upsert":
+            change["item"] = rows[change["item"]]
+    return index, False, changes
+
+
 def collection_frames(
     name: str, revision: int, values: list[dict[str, Any]], base_revision: int | None
 ) -> Iterator[bytes]:
