@@ -123,7 +123,7 @@ fn protocol_handles_multiple_frames_and_fails_closed() -> Result<()> {
         "unsupported\t{}\n",
         "wire\t{bad}\n",
         "items\t[1]\n",
-        "state\t[]\n",
+        "state-frame\t[3,1,[]]\n",
     ] {
         output.clear();
         assert!(stream(request.as_bytes(), &mut output).is_err());

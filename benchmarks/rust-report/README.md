@@ -269,3 +269,14 @@ Compared separate projection and indexing requests at `2cee09af` with one combin
 | One finding edited | 24.261 ms | 16.617 ms |
 
 Rust assigns missing finding IDs from the absolute position in the retained snapshot. If an edit moves a row across a pipe batch boundary, its fallback ID stays the same.
+
+### Terminal control state
+
+Compared `a13261b9` with native state framing on Windows using a warm release worker. The server used ten 210-character messages, a Unicode instruction and token usage. Each median covers 100 calls after one warm-up. An edit incremented the token count by one. Timings include Python and worker communication up to frame capture, excluding socket I/O.
+
+| Operation | Separate projection and encoding | Native state frame |
+| --- | ---: | ---: |
+| Unchanged state | 51.8 µs | 23.2 µs |
+| Changed usage | 613.4 µs | 281.5 µs |
+
+Both implementations emitted one initial frame and 101 changed frames. SHA-256 matched for the initial frame and the concatenated stream.

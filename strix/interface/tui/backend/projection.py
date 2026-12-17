@@ -50,22 +50,29 @@ class StateProjection:
     """Reuse only this controller's last small snapshot, with a fresh result per caller."""
 
     def __init__(self) -> None:
-        self._last: tuple[bytes, bytes] | None = None
+        self._last: tuple[bytes, int, bytes, bytes] | None = None
 
-    def snapshot(self, state: dict[str, Any]) -> dict[str, Any]:
+    def frame(
+        self, state: dict[str, Any], revision: int, previous: bytes | None
+    ) -> tuple[bytes, bytes]:
         payload = _encode(state)
         cached = self._last
         if cached is not None and cached[0] == payload:
-            reply = cached[1]
-        else:
-            reply = _exchange("state", payload)
-            self._last = (
-                (payload, reply)
-                if len(payload) <= 48 * 1024 and not state["pending_approvals"]
-                else None
-            )
-        result: dict[str, Any] = json.loads(reply)
-        return result
+            _, encoded_revision, digest, frame = cached
+            if digest == previous:
+                return digest, b""
+            if encoded_revision == revision:
+                return digest, frame
+
+        header = _encode([PROTOCOL_VERSION, revision])
+        reply = _exchange("state-frame", header[:-1] + b"," + payload + b"]")
+        frame, digest = reply.rsplit(b"\t", 1)
+        self._last = (
+            (payload, revision, digest, frame)
+            if len(payload) <= 48 * 1024 and not state["pending_approvals"]
+            else None
+        )
+        return digest, frame
 
 
 def _batches(items: list[dict[str, Any]], target: int) -> Iterator[tuple[int, bytes]]:

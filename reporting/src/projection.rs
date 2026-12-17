@@ -199,6 +199,13 @@ fn state(mut v: Value) -> Result<Value> {
     v["targets"] = project(&v["targets"], 128, 200);
     v["usage"] = project(&v["usage"], 256, 20);
     for m in v["messages"].as_array_mut().into_iter().flatten() {
+        for (field, max_chars) in [("id", 64), ("level", 32)] {
+            if let Some(Value::String(text)) = m.get_mut(field) {
+                if let Some((end, _)) = text.char_indices().nth(max_chars) {
+                    text.truncate(end);
+                }
+            }
+        }
         reduce(m, &[("text", 256)])
     }
     for entry in v["connections"].as_array_mut().into_iter().flatten() {
@@ -309,7 +316,6 @@ fn approvals(rows: &mut [Value]) {
 fn dispatch(op: &str, mut value: Value) -> Result<Value> {
     match op {
         "wire" => Ok(copy(&value, None, 0)),
-        "state" => state(value),
         "items" => {
             let rows = value.as_array_mut().ok_or("expected terminal items")?;
             for row in rows {
@@ -341,6 +347,7 @@ pub fn stream(reader: impl BufRead, mut writer: impl Write) -> Result<()> {
         let line = line?;
         let (op, payload) = line.split_once('\t').ok_or("missing operation")?;
         match op {
+            "state-frame" => writer.write_all(&frames::state_frame(payload)?)?,
             "frames" => writer.write_all(&frames::render(payload)?)?,
             "snapshot-batch" => writer.write_all(&diff::batch(payload)?)?,
             "snapshot-diff" => writer.write_all(&diff::snapshot(payload)?)?,

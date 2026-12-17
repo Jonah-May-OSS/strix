@@ -63,7 +63,7 @@ class TuiBackendServer:
         self._write_lock = asyncio.Lock()
         self._sync_lock = asyncio.Lock()
         self._state_revision = 0
-        self._state_fingerprint = ""
+        self._state_fingerprint: bytes | None = None
         self._collections = {name: _CollectionState() for name in _COLLECTIONS}
         self._seen_request_ids: set[str] = set()
         self._request_id_order: deque[str] = deque()
@@ -295,17 +295,14 @@ class TuiBackendServer:
                 )
             )
 
-    @staticmethod
-    def _fingerprint(value: Any) -> str:
-        return json.dumps(value, default=str, sort_keys=True, separators=(",", ":"))
-
     async def _send_state_if_changed(self) -> None:
-        state = self.controller.snapshot()
-        fingerprint = self._fingerprint(state)
+        revision = self._state_revision + 1
+        fingerprint, raw = self.controller.state_frame(revision, self._state_fingerprint)
         if fingerprint == self._state_fingerprint:
             return
-        revision = self._state_revision + 1
-        await self._send(envelope("state", {"revision": revision, "state": state}))
+        if not raw or len(raw) > MAX_COMMAND_BYTES:
+            raise _MessageTooLargeError("Invalid terminal state frame size")
+        await self._send_raw(raw)
         self._state_revision = revision
         self._state_fingerprint = fingerprint
 

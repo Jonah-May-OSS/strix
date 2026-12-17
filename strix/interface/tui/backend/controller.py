@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import math
 import webbrowser
 from collections.abc import Awaitable, Callable
@@ -175,7 +176,13 @@ class TuiController:
         self.messages = self.messages[-200:]
 
     def snapshot(self) -> dict[str, Any]:
-        """Return small mutable state; histories are streamed as collections."""
+        """Return an isolated copy of the displayed state without collection history."""
+        _, frame = self.state_frame(0, None)
+        result: dict[str, Any] = json.loads(frame)["payload"]["state"]
+        return result
+
+    def state_frame(self, revision: int, previous: bytes | None) -> tuple[bytes, bytes]:
+        """Collect app-owned fields for one native state update."""
         model = ""
         with contextlib.suppress(Exception):
             model = (load_settings().llm.model or "").strip()
@@ -208,9 +215,9 @@ class TuiController:
             "caido_url": getattr(self.report_state, "caido_url", None),
             "messages": [
                 {
-                    "id": str(message.get("id", ""))[:64],
+                    "id": str(message.get("id", "")),
                     "text": message.get("text", ""),
-                    "level": str(message.get("level", "info"))[:32],
+                    "level": str(message.get("level", "info")),
                 }
                 for message in self.messages[-10:]
             ],
@@ -228,7 +235,7 @@ class TuiController:
             "viewer_url": self.viewer_url,
             "error": self.error,
         }
-        return self._projection.snapshot(state)
+        return self._projection.frame(state, revision, previous)
 
     def _pending_approvals(self, *, full_summary: bool = False) -> list[dict[str, Any]]:
         guard = getattr(self.coordinator, "action_approvals", None)
