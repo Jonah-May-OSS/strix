@@ -9,7 +9,6 @@ from pre-existing ones.
 from __future__ import annotations
 
 import asyncio
-import csv
 import json
 import logging
 import re
@@ -19,7 +18,7 @@ from typing import TYPE_CHECKING, Any
 
 from agents import RunContextWrapper, function_tool
 
-from strix.report.writer import csv_safe
+from strix.report.writer import object_csv_row
 
 
 if TYPE_CHECKING:
@@ -90,23 +89,22 @@ def _append_csv_row(identifier: str, entry: dict[str, Any]) -> None:
         return
     path = _path.parent.parent / "test_objects.csv"
     try:
+        details = entry.get("details") or {}
+        row = object_csv_row(
+            (
+                identifier,
+                entry["kind"],
+                entry["source"],
+                entry["created_at"],
+                entry.get("agent_name") or "",
+                json.dumps(details, ensure_ascii=False) if details else "",
+            )
+        )
         new_file = not path.exists()
         with path.open("a", encoding="utf-8", newline="") as file:
-            writer = csv.writer(file)
             if new_file:
-                writer.writerow(["identifier", "kind", "source", "created_at", "agent", "details"])
-            details = entry.get("details") or {}
-            writer.writerow(
-                csv_safe(value)
-                for value in (
-                    identifier,
-                    entry["kind"],
-                    entry["source"],
-                    entry["created_at"],
-                    entry.get("agent_name") or "",
-                    json.dumps(details, ensure_ascii=False) if details else "",
-                )
-            )
+                file.write("identifier,kind,source,created_at,agent,details\r\n")
+            file.write(row)
     except OSError:
         logger.exception("test objects export to %s failed", path)
 

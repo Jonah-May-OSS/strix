@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-import json
 from typing import TYPE_CHECKING, Any
 
-from strix.interface.viewer.native import run_native
-from strix.report.writer import publish_artifact, reporter_path
+from strix.report.writer import format_document, publish_artifact
 
 
 if TYPE_CHECKING:
@@ -18,14 +16,13 @@ def _request(
     tool_version: str | None,
     repository_context: dict[str, Any] | None,
     coverage: dict[str, Any] | None,
-) -> bytes:
-    request = {
+) -> dict[str, Any]:
+    return {
         "reports": reports,
         "tool_version": tool_version,
         "repository_context": repository_context,
         "coverage": coverage,
     }
-    return json.dumps(request, ensure_ascii=False, allow_nan=False, default=str).encode("utf-8")
 
 
 def build_sarif_report(
@@ -36,7 +33,7 @@ def build_sarif_report(
     coverage: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     payload = _request(vulnerability_reports, tool_version, repository_context, coverage)
-    return dict(json.loads(run_native([reporter_path(), "format-sarif"], payload)))
+    return format_document("format-sarif", payload)
 
 
 def build_sarif_document(

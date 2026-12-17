@@ -2,46 +2,50 @@
 
 from __future__ import annotations
 
+import atexit
 import json
-import tempfile
+import subprocess
 from pathlib import Path
 from typing import Any
 
 from strix.core.paths import run_record_path
-from strix.interface.viewer.native import executable, run_native
+from strix.interface.viewer.native import _ReportPipe, executable
 
 
-_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+_records = _ReportPipe("run-records")
+atexit.register(_records.close)
 
 
-def csv_safe(value: object) -> str:
-    """Return ``value`` as a CSV cell a spreadsheet will not treat as a formula.
+def _exchange(operation: str, *values: object) -> Any:
+    fields = (
+        json.dumps(v, ensure_ascii=False, allow_nan=False, default=str, separators=(",", ":"))
+        for v in values
+    )
+    request = b"\t".join((operation.encode(), *(field.encode() for field in fields)))
+    try:
+        timeout = 30 if operation in {"read", "write", "csv"} else 120
+        response = _records.exchange(Path(reporter_path()), request, timeout=timeout)
+        status, payload = response.split(b"\t", 1)
+        value = json.loads(payload)
+    except ValueError as exc:
+        raise OSError("Invalid run record worker response") from exc
+    if status != b"ok" and operation not in {"read", "write", "csv"}:
+        raise subprocess.CalledProcessError(1, ["strix-report", operation], stderr=value)
+    if status != b"ok":
+        raise OSError(value)
+    return value
 
-    Excel, LibreOffice and Sheets evaluate a cell whose first character is one of
-    ``= + - @``, tab or carriage return. The :mod:`csv` module quotes CSV syntax
-    but has no notion of formula triggers, so such a value reaches the cell intact
-    and is executed on open (CWE-1236). Vulnerability titles quote text from the
-    scanned target, which is exactly the attacker-influenced input this guards
-    against.
 
-    Prefixing with an apostrophe is the standard mitigation (OWASP): the rest of
-    the cell is kept as literal text instead of being evaluated. Excel shows the
-    apostrophe when it opens a ``.csv`` directly, which is cosmetic — the point is
-    that nothing runs.
-    """
-    text = str(value)
-    if text.startswith(_CSV_FORMULA_PREFIXES):
-        return "'" + text
-    return text
+def object_csv_row(fields: tuple[str, ...]) -> str:
+    """Encode the six report fields as one spreadsheet-safe CSV row."""
+    return str(_exchange("csv", fields))
 
 
 def read_run_record(run_dir: Path) -> dict[str, Any]:
-    path = run_record_path(run_dir)
-    if not path.exists():
-        return {}
+    path = run_record_path(run_dir).absolute()
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+        data = _exchange("read", path)
+    except OSError as exc:
         raise RuntimeError(f"run.json at {path} is unreadable: {exc}") from exc
     if not isinstance(data, dict):
         raise TypeError(f"run.json at {path} is not an object")
@@ -49,10 +53,7 @@ def read_run_record(run_dir: Path) -> dict[str, Any]:
 
 
 def write_run_record(run_dir: Path, run_record: dict[str, Any]) -> None:
-    atomic_write_text(
-        run_record_path(run_dir),
-        json.dumps(run_record, ensure_ascii=False, indent=2, default=str),
-    )
+    _exchange("write", run_record_path(run_dir).absolute(), run_record)
 
 
 def reporter_path() -> str:
@@ -63,21 +64,19 @@ def reporter_path() -> str:
 
 
 def format_record(operation: str, data: dict[str, Any]) -> str:
-    payload = json.dumps(data, ensure_ascii=False, allow_nan=False, default=str).encode("utf-8")
-    return run_native([reporter_path(), operation], payload).decode("utf-8")
+    return str(_exchange(operation, data))
 
 
-def publish_artifact(kind: str, destination: Path, data: bytes) -> bytes:
-    """Hand a supplied report to the native renderer and atomic publisher."""
-    return run_native(
-        [reporter_path(), "publish-artifact", kind, str(destination.absolute()), "--replace"], data
-    )
+def format_document(operation: str, data: dict[str, Any]) -> dict[str, Any]:
+    return dict(_exchange(operation, data))
+
+
+def publish_artifact(kind: str, destination: Path, data: object) -> None:
+    _exchange(kind, destination.absolute(), data)
 
 
 def write_executive_report(run_dir: Path, final_scan_result: str) -> None:
-    publish_artifact(
-        "executive", run_dir / "penetration_test_report.md", final_scan_result.encode("utf-8")
-    )
+    publish_artifact("executive", run_dir / "penetration_test_report.md", final_scan_result)
 
 
 def write_vulnerabilities(
@@ -85,33 +84,8 @@ def write_vulnerabilities(
     vulnerability_reports: list[dict[str, Any]],
     saved_vuln_ids: set[str],
 ) -> int:
-    payload = (
-        json.dumps(sorted(saved_vuln_ids))
-        + "\n"
-        + json.dumps(vulnerability_reports, ensure_ascii=False, default=str, allow_nan=False)
+    published = _exchange(
+        "findings", run_dir.absolute(), sorted(saved_vuln_ids), vulnerability_reports
     )
-    published = json.loads(publish_artifact("findings", run_dir, payload.encode("utf-8")))
     saved_vuln_ids.update(published)
     return len(published)
-
-
-def atomic_write_text(path: Path, payload: str) -> None:
-    """Write *payload* to *path* via a sibling temp file and an atomic rename.
-
-    ``newline=""`` disables newline translation so *payload* lands byte-for-byte:
-    the CSV index carries its own ``\\r\\n`` terminators, which text mode would turn
-    into ``\\r\\r\\n`` on Windows.
-    """
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(
-        mode="w",
-        encoding="utf-8",
-        newline="",
-        dir=str(path.parent),
-        prefix=f".{path.name}.",
-        suffix=".tmp",
-        delete=False,
-    ) as tmp:
-        tmp.write(payload)
-        tmp_path = Path(tmp.name)
-    tmp_path.replace(path)

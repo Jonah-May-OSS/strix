@@ -32,7 +32,7 @@ import logging
 import subprocess
 from typing import TYPE_CHECKING, Any
 
-from strix.report.writer import format_record, publish_artifact
+from strix.report.writer import format_document, publish_artifact
 from strix.skills import get_available_skills
 
 
@@ -329,15 +329,14 @@ def build_coverage_document(
         "gaps": gaps,
         "exit_reason": exit_reason,
     }
-    return dict(json.loads(format_record("format-coverage", payload)))
+    return format_document("format-coverage", payload)
 
 
 def write_coverage(run_dir: Path, document: dict[str, Any]) -> Path:
     """Write ``coverage.json`` into the run directory and return its path."""
     path = run_dir / COVERAGE_FILENAME
     try:
-        payload = json.dumps(document, ensure_ascii=False, allow_nan=False, default=str)
-        publish_artifact("coverage", path, payload.encode("utf-8"))
+        publish_artifact("coverage", path, document)
     except (subprocess.SubprocessError, ValueError) as exc:
         raise OSError("Could not publish coverage.json") from exc
     logger.info(

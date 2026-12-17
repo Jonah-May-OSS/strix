@@ -310,3 +310,31 @@ Compared `LLMUsageLedger.to_record()` at `604bf92d` with the release statistics 
 | Automatic, 500 | 6.082 ms | 5.252 ms | 6.191 ms | 7.920 ms |
 
 Rust computes the token denominator once for all unpriced agents. The previous manual-rate path recomputed it for each one. Changed automatic-rate reports and small ledgers pay more for worker communication. These samples exclude provider batching and worker startup. Totals, per-agent costs and estimates matched on 240 seeded comparisons covering both rate modes, missing token totals and cached counts above input counts.
+
+### Run record storage across the Python boundary
+
+Windows, release worker, Python baseline from `1bb1d97b`. We alternated the old and new application writers twice in one Python process. Each cell shows the two median times in ms for 21 calls after one warmup. The temporary records contained per-agent token counts, costs, Unicode, escaped strings and a nested 128-character label. All three files matched byte for byte.
+
+| Agents | Bytes | Python write | Rust via pipe write | Python read | Rust via pipe read |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 4 | 1,809 | 0.78 / 0.80 | 1.00 / 1.01 | 0.14 / 0.17 | 0.45 / 0.42 |
+| 100 | 43,621 | 1.10 / 1.06 | 1.41 / 1.46 | 0.30 / 0.32 | 0.67 / 0.67 |
+| 1,000 | 439,296 | 3.28 / 3.71 | 4.81 / 4.65 | 2.32 / 2.36 | 3.27 / 3.12 |
+
+Both operations regressed in this comparison. Timings include Python JSON conversion, transport and native validation. They exclude worker startup. Memory use was not measured.
+
+### Shared writer and SARIF worker
+
+Repeated the same fixtures on Windows with Python 3.14.6. Each time is the median of three fresh process medians, each over 31 warm calls after one warmup. Every run checked exact Python JSON bytes and decoded values. Executive publication used 100 lines of sample Markdown.
+
+| Operation (ms) | Python records (1bb1d97b) | Initial worker (3df2cc44) | Shared writer |
+| --- | ---: | ---: | ---: |
+| 4 agents write / read | 1.054 / 0.190 | 1.296 / 0.537 | 1.138 / 0.370 |
+| 100 agents write / read | 1.465 / 0.525 | 1.913 / 0.925 | 1.663 / 0.741 |
+| 1,000 agents write / read | 4.850 / 3.587 | 6.221 / 4.774 | 5.637 / 4.594 |
+| Executive publication | 13.174 | 13.102 | 2.248 |
+| Python RSS (MiB) | 24.57 | 25.42 | 25.16 |
+| Rust child RSS (MiB) | 0 | 6.09 | 6.69 |
+| Combined RSS (MiB) | 24.57 | 31.53 | 31.85 |
+
+RSS is the median of process-tree working set snapshots from psutil after record operations and before executive publication. It includes benchmark imports, can count shared pages twice and does not measure peak memory or a full application session. Reusing the worker and its deadline thread improved all measured timings against the initial worker. Record calls still cost more than direct Python I/O, and the resident worker increased combined memory.
