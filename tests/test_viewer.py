@@ -10,7 +10,7 @@ import urllib.request
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
-from strix.core.paths import latest_run_dir, runs_base_dir
+from strix.core.paths import runs_base_dir
 from strix.interface.viewer.cli import run_view
 from strix.interface.viewer.native import saved_data
 from strix.interface.viewer.server import serve
@@ -41,7 +41,7 @@ def _make_run(base: Path, name: str, *, status: str, end_time: str | None) -> Pa
 
 def test_latest_run_dir_none_when_no_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(tmp_path)
-    assert latest_run_dir() is None
+    assert json.loads(saved_data(runs_base_dir(), "names")) == []
     assert runs_base_dir() == tmp_path / "strix_runs"
 
 
@@ -79,7 +79,7 @@ def test_latest_run_dir_picks_newest_by_record_mtime(
     # Force a newer mtime on the second run's record.
     os.utime(newer / "run.json", (2_000_000_000, 2_000_000_000))
     os.utime(older / "run.json", (1_000_000_000, 1_000_000_000))
-    assert latest_run_dir() == newer
+    assert json.loads(saved_data(runs_base_dir(), "names")) == [newer.name, older.name]
 
 
 def test_read_run_summary_finished_flag(tmp_path: Path) -> None:

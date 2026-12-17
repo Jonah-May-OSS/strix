@@ -67,9 +67,17 @@ def format_record(operation: str, data: dict[str, Any]) -> str:
     return run_native([reporter_path(), operation], payload).decode("utf-8")
 
 
+def publish_artifact(kind: str, destination: Path, data: bytes) -> bytes:
+    """Hand a supplied report to the native renderer and atomic publisher."""
+    return run_native(
+        [reporter_path(), "publish-artifact", kind, str(destination.absolute()), "--replace"], data
+    )
+
+
 def write_executive_report(run_dir: Path, final_scan_result: str) -> None:
-    body = run_native([reporter_path(), "format-executive"], final_scan_result.encode("utf-8"))
-    atomic_write_text(run_dir / "penetration_test_report.md", body.decode("utf-8"))
+    publish_artifact(
+        "executive", run_dir / "penetration_test_report.md", final_scan_result.encode("utf-8")
+    )
 
 
 def write_vulnerabilities(
@@ -77,29 +85,14 @@ def write_vulnerabilities(
     vulnerability_reports: list[dict[str, Any]],
     saved_vuln_ids: set[str],
 ) -> int:
-    """Publish validated output only after the whole batch renders successfully."""
-    binary = reporter_path()
     payload = (
         json.dumps(sorted(saved_vuln_ids))
         + "\n"
         + json.dumps(vulnerability_reports, ensure_ascii=False, default=str, allow_nan=False)
     )
-    run_dir.mkdir(parents=True, exist_ok=True)
-    destination = run_dir / "vulnerabilities"
-    with tempfile.TemporaryDirectory(dir=run_dir) as scratch:
-        staged = Path(scratch).absolute() / "artifacts"
-        run_native([binary, "stage-findings", str(staged)], payload.encode("utf-8"))
-        destination.mkdir(exist_ok=True)
-        if destination.is_symlink() or destination.resolve().parent != run_dir.resolve():
-            raise ValueError("Invalid findings directory")
-        published = set()
-        for path in (staged / "vulnerabilities").iterdir():
-            path.replace(destination / path.name)
-            published.add(path.stem)
-        for name in ("vulnerabilities.csv", "vulnerabilities.json"):
-            (staged / name).replace(run_dir / name)
-        saved_vuln_ids.update(published)
-        return len(published)
+    published = json.loads(publish_artifact("findings", run_dir, payload.encode("utf-8")))
+    saved_vuln_ids.update(published)
+    return len(published)
 
 
 def atomic_write_text(path: Path, payload: str) -> None:

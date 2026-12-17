@@ -135,3 +135,49 @@ each request. The JSON content hashes matched after normalization.
 An unchanged request now crosses the local pipe to check its validator. The
 native process skips page rendering on a match. The additional round trip
 cost 0.274 ms in this test.
+
+## Authenticated run and report reads on Windows x64
+
+The loopback HTTP test compared 8e36aee3 with a persistent Rust reader for
+run metadata and executive reports. It used a completed run with no agent graph
+and a 32 KiB Markdown report. Each value is the median of three 40-request
+medians after warmup. Every request opened a new connection. The test alternated
+revision order and compared normalized JSON hashes, which matched for both
+artifacts. Unchanged requests returned HTTP 304 with no body.
+
+| Request | Previous | Shared Rust reader |
+| --- | ---: | ---: |
+| Run metadata with viewer fields | 7.934 ms | 2.101 ms |
+| Executive report | 7.429 ms | 2.010 ms |
+| Unchanged executive report | 1.235 ms | 1.768 ms |
+
+The shared reader avoids launching an executable for a full response. Checking
+an unchanged report now adds a local pipe round trip and a digest for small
+files, costing 0.533 ms here.
+
+
+## Consolidated saved-report benchmark on Windows x64
+
+The comparison uses db80c519 as the baseline. Both versions used the same
+Python interpreter and their own release binary. Each row is the median of
+three alternating runs after warmup. The viewer used fresh loopback connections
+and 20 requests per run. The artifact writer used five calls per run. Fixtures
+contained 100 synthetic findings with 256-byte descriptions. The history test
+used one verified fixture run and the transcript fixture had no chat events.
+Normalized viewer response hashes matched. The findings JSON and SARIF files
+also had matching byte hashes.
+
+| Operation | Previous (ms) | Consolidated (ms) |
+| --- | ---: | ---: |
+| Verified history | 7.417 | 1.661 |
+| Full findings array | 7.693 | 2.362 |
+| Empty transcript | 8.167 | 3.116 |
+| First publication, 100 findings | 72.242 | 42.163 |
+| Forced rewrite of all 100 Markdown files | 74.004 | 101.561 |
+| Incremental publication, no Markdown changes | 11.764 | 11.065 |
+| SARIF publication | 10.193 | 10.143 |
+
+Initial publication installs the Markdown directory in one rename. A forced
+rewrite still replaces files individually so unrelated files are preserved.
+That operation regressed by 27.6 ms in this Windows test. The measurements
+exclude scanning, network delivery and browser rendering.

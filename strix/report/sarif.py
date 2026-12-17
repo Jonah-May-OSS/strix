@@ -6,14 +6,14 @@ import json
 from typing import TYPE_CHECKING, Any
 
 from strix.interface.viewer.native import run_native
-from strix.report.writer import atomic_write_text, reporter_path
+from strix.report.writer import publish_artifact, reporter_path
 
 
 if TYPE_CHECKING:
     from pathlib import Path
 
 
-def _serialize(
+def _request(
     reports: list[dict[str, Any]],
     tool_version: str | None,
     repository_context: dict[str, Any] | None,
@@ -25,8 +25,7 @@ def _serialize(
         "repository_context": repository_context,
         "coverage": coverage,
     }
-    payload = json.dumps(request, ensure_ascii=False, allow_nan=False, default=str).encode("utf-8")
-    return run_native([reporter_path(), "format-sarif"], payload)
+    return json.dumps(request, ensure_ascii=False, allow_nan=False, default=str).encode("utf-8")
 
 
 def build_sarif_report(
@@ -36,9 +35,8 @@ def build_sarif_report(
     repository_context: dict[str, Any] | None = None,
     coverage: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    return dict(
-        json.loads(_serialize(vulnerability_reports, tool_version, repository_context, coverage))
-    )
+    payload = _request(vulnerability_reports, tool_version, repository_context, coverage)
+    return dict(json.loads(run_native([reporter_path(), "format-sarif"], payload)))
 
 
 def build_sarif_document(
@@ -60,8 +58,8 @@ def write_sarif_report(
     repository_context: dict[str, Any] | None = None,
     coverage: dict[str, Any] | None = None,
 ) -> None:
-    body = _serialize(vulnerability_reports, tool_version, repository_context, coverage)
-    atomic_write_text(output_path, body.decode("utf-8"))
+    payload = _request(vulnerability_reports, tool_version, repository_context, coverage)
+    publish_artifact("sarif", output_path, payload)
 
 
 def write_sarif(

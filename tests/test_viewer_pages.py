@@ -21,7 +21,7 @@ def put(directory: Path, rows: list[dict[str, Any]]) -> None:
 
 
 def test_native_page_validation_and_recovery(tmp_path: Path) -> None:
-    cache = native.ReportPages()
+    cache = native.ReportReader()
     try:
         path = tmp_path / "vulnerabilities.json"
         path.write_text("invalid", encoding="utf-8")
@@ -50,7 +50,7 @@ def test_native_page_validation_and_recovery(tmp_path: Path) -> None:
 def test_rejects_invalid_page_frames(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad: bytes
 ) -> None:
-    pages = native.ReportPages()
+    pages = native.ReportReader()
     monkeypatch.setattr(pages.pipe, "exchange", lambda *_: bad)
     with pytest.raises(ValueError):
         pages.page(tmp_path, 1, None, None)
@@ -87,11 +87,21 @@ def test_etags_follow_access_checks(tmp_path: Path, monkeypatch: pytest.MonkeyPa
             assert status == 200 and tag and body
             assert get(path, cookie, tag) == (304, tag, b"")
             assert get(path, "", tag)[0] == 403
+        for endpoint in ("/api/runs", "/api/vulnerabilities"):
+            status, tag, body = get(endpoint, cookie)
+            assert status == 200 and tag and body
+            assert get(endpoint, cookie, tag) == (304, tag, b"")
+        status, locked_tag, locked_body = get("/api/runs", "", get("/api/runs", cookie)[1])
+        assert status == 200 and json.loads(locked_body) == {"locked": True, "count": 2, "runs": []}
+        assert get("/api/runs", cookie, locked_tag)[0] == 200
+        old_report = get("/api/report?run=old", cookie)[1]
+        assert get("/api/report", cookie, old_report)[0] == 200
         history = "/api/findings?run=old&page=1"
         status, tag, body = get(history, cookie)
         assert status == 200 and json.loads(body)["items"][0]["id"] == "old"
         verified = False
         assert get(history, cookie, tag)[0] == 401
+        assert get("/api/report?run=old", cookie, old_report)[0] == 401
         assert get("/api/findings?page=-1", cookie)[0] == 400
         assert get("/api/findings?page=abc", cookie)[0] == 400
         assert json.loads(get("/api/vulnerabilities", cookie)[2]) == [{"id": "current"}]
@@ -105,3 +115,35 @@ def test_etags_follow_access_checks(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     finally:
         httpd.shutdown()
         httpd.server_close()
+
+
+def test_shared_reader_invalidates_only_changed_snapshots(tmp_path: Path) -> None:
+    reader = native.ReportReader()
+    try:
+        record = tmp_path / "run.json"
+        record.write_text('{"status":"completed","end_time":"today"}')
+        (tmp_path / ".state").mkdir()
+        graph = tmp_path / ".state/agents.json"
+        graph.write_text('{"statuses":{}}')
+        base, _ = reader.snapshot(tmp_path, "run", None)
+        viewer, body = reader.snapshot(tmp_path, "viewer", base)
+        assert body and json.loads(body)["viewer_agent_count"] == 0
+        assert viewer != base
+        graph.write_text('{"statuses":{"one":"done"}}')
+        assert reader.snapshot(tmp_path, "run", base) == (base, None)
+        changed, body = reader.snapshot(tmp_path, "viewer", viewer)
+        assert changed != viewer and body and json.loads(body)["viewer_agent_count"] == 1
+        report = tmp_path / "penetration_test_report.md"
+        report.write_text("first", encoding="utf-8")
+        tag, _ = reader.snapshot(tmp_path, "report", None)
+        report.write_text("other", encoding="utf-8")
+        _, body = reader.snapshot(tmp_path, "report", tag)
+        assert body and json.loads(body) == {"markdown": "other"}
+        record.write_text("{")
+        with pytest.raises(ValueError):
+            reader.snapshot(tmp_path, "run", base)
+        record.write_text("{}")
+        _, body = reader.snapshot(tmp_path, "run", base)
+        assert body and json.loads(body) == {"finished": False}
+    finally:
+        reader.close()

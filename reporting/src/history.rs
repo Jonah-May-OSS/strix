@@ -185,19 +185,31 @@ pub fn list(base: Option<&String>, query: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn viewer_history(base: &Path) -> Result<()> {
+/// Locked callers can count regular records, but never read their contents.
+pub fn viewer_history(base: &Path, locked: bool) -> Result<Value> {
+    let records = if base.is_dir() {
+        enumerate(base, locked)?
+    } else {
+        vec![]
+    };
     let mut entries = Vec::new();
-    for run in runs(base)? {
-        if let Some(data) = scan(&run, "", true)? {
-            entries.push(data);
+    if !locked {
+        for run in &records {
+            if let Some(data) = scan(run, "", true)? {
+                entries.push(data);
+            }
         }
     }
-    serde_json::to_writer(
-        std::io::stdout().lock(),
-        &json!({
-            "locked":false, "count":entries.len(), "runs":entries
-        }),
-    )?;
+    Ok(json!({"locked":locked, "count":records.len(), "runs":entries}))
+}
+
+pub fn names(base: &Path) -> Result<()> {
+    let names: Vec<_> = if base.is_dir() {
+        enumerate(base, true)?.into_iter().map(|r| r.name).collect()
+    } else {
+        vec![]
+    };
+    serde_json::to_writer(std::io::stdout().lock(), &names)?;
     Ok(())
 }
 

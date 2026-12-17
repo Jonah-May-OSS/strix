@@ -11,7 +11,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from strix.interface.viewer.native import ReportPages
+from strix.interface.viewer.native import ReportReader
 
 
 ROOT = Path("benchmarks/rust-report/target")
@@ -21,7 +21,7 @@ NATIVE = (ROOT / "report-bench").resolve()
 
 def measure(root: Path, native: bool) -> tuple[list[float], str]:
     os.environ["STRIX_REPORT_BIN"] = str(NATIVE) if native else "disabled"
-    cache = ReportPages() if native else Baseline()
+    cache = ReportReader() if native else Baseline()
     times = []
     results = []
     try:
@@ -31,7 +31,7 @@ def measure(root: Path, native: bool) -> tuple[list[float], str]:
             times.append((time.perf_counter() - start) * 1000)
             results.append(json.loads(data) if isinstance(data, bytes) else data)
     finally:
-        if isinstance(cache, ReportPages):
+        if isinstance(cache, ReportReader):
             cache.close()
     return times, json.dumps(results, sort_keys=True)
 

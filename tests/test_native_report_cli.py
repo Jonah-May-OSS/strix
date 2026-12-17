@@ -52,6 +52,7 @@ def test_installed_report(tmp_path: Path) -> None:
     assert pdf.stdout.startswith(b"%PDF") and b"/Encrypt" in pdf.stdout
     assert cli("report", "deliver", root, "--submit").returncode == 2
     assert cli("report", "viewer-relay").returncode == 2
+    assert cli("report", "publish-artifact", "findings", root, "--replace").returncode == 2
 
 
 @pytest.mark.parametrize(
@@ -102,7 +103,7 @@ def test_reuse_native_index(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr(Path, "read_text", lambda *_: pytest.fail("Python parsed findings"))
     path = tmp_path / "vulnerabilities.json"
     path.write_text('[{"id":"a","title":"Inventory","severity":"high"}]')
-    cache = native.ReportPages()
+    cache = native.ReportReader()
     try:
         tag, summary = cache.page(tmp_path, 0, None, None)
         assert summary and json.loads(summary)["counts"]["high"] == 1

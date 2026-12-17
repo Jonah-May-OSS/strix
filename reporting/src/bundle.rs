@@ -20,7 +20,7 @@ fn source(path: &Path) -> io::Result<fs::File> {
     fs::File::open(path)
 }
 
-fn output(path: &Path) -> io::Result<BufWriter<fs::File>> {
+pub(crate) fn output(path: &Path) -> io::Result<BufWriter<fs::File>> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]

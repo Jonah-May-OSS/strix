@@ -51,7 +51,11 @@ fn stamp(path: &Path) -> Result<Option<Stamp>> {
         identity: (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()),
         // Some filesystems coalesce equal-length writes into one timestamp.
         // Distinguish small snapshots without rereading large findings arrays.
-        small_digest: if meta.len() <= 65536 && path.file_name().is_some_and(|n| n == FINDINGS) {
+        small_digest: if meta.len() <= 65536
+            && path
+                .file_name()
+                .is_some_and(|n| n == FINDINGS || n == RUN || n == REPORT || n == "agents.json")
+        {
             use std::hash::{DefaultHasher, Hasher};
             use std::io::Read;
             let mut hash = DefaultHasher::new();
@@ -128,6 +132,15 @@ fn summary_with_graph(root: &Path, include_graph: bool) -> Result<Value> {
     Ok(run)
 }
 
+fn document(root: &Path, kind: &str, missing: bool) -> Result<Value> {
+    let data = match kind {
+        "report" => json!({"markdown":read(root,REPORT)?}),
+        _ if missing => json!({"finished":false}),
+        _ => summary_with_graph(root, kind == "viewer")?,
+    };
+    Ok(data)
+}
+
 /// Return only the requested saved artifact. Session checks belong to the caller.
 pub fn saved(root: &Path, kind: &str, mut out: impl Write) -> Result<()> {
     let root = root.canonicalize()?;
@@ -153,11 +166,7 @@ pub fn saved(root: &Path, kind: &str, mut out: impl Write) -> Result<()> {
         }
         out.write_all(rows.as_bytes())?;
     } else {
-        let mut data = match kind {
-            "report" => json!({"markdown":read(&root,REPORT)?}),
-            _ if before[0].is_none() => json!({"finished":false}),
-            _ => summary_with_graph(&root, kind == "viewer")?,
-        };
+        let mut data = document(&root, kind, before[0].is_none())?;
         if snapshot(&root, names)? != before {
             return Err("report changed".into());
         }
@@ -207,12 +216,18 @@ impl PageCache {
 }
 
 /// One private pipe per viewer. Keep a single index and discard it on file replacement.
-pub fn pages(input: impl io::BufRead, mut out: impl Write) -> Result<()> {
+pub fn pages(
+    input: impl io::BufRead,
+    mut out: impl Write,
+    history: impl Fn(&Path, bool) -> Result<Value>,
+) -> Result<()> {
     #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
     struct Query {
         root: PathBuf,
-        page: usize,
+        page: Option<usize>,
         selected: Option<String>,
+        kind: Option<String>,
         #[serde(default)]
         conditional: bool,
         previous: Option<String>,
@@ -221,27 +236,80 @@ pub fn pages(input: impl io::BufRead, mut out: impl Write) -> Result<()> {
     let mut cached = PageCache::default();
     for request in input.lines() {
         let q: Query = serde_json::from_str(&request?)?;
-        let path = q.root.join(FINDINGS);
-        let before = stamp(&path)?;
-        // Conditional frames have a quoted hex ETag, a tab and optional JSON.
-        // Unchanged pages never open the index or serialize finding details.
+        let kind = q.kind.as_deref().unwrap_or("findings");
+        // A snapshot never accepts a filename. Keep the old page-only request
+        // shape so an older viewer can still read pages from a newer binary.
+        if q.page.is_none() && matches!(kind, "history" | "locked") {
+            let result = history(&q.root, kind == "locked")?;
+            let body = serde_json::to_vec(&result)?;
+            let tag = format!("\"{:016x}\"", hashes.hash_one((&q.root, kind, &body)));
+            if q.conditional {
+                write!(out, "{tag}\t")?;
+            }
+            if !q.conditional || q.previous.as_deref() != Some(&tag) {
+                out.write_all(&body)?;
+            }
+            writeln!(out)?;
+            out.flush()?;
+            continue;
+        }
+        let names: &[&str] = match (kind, q.page) {
+            ("findings", Some(_)) => &[FINDINGS],
+            ("run", None) => &[RUN],
+            ("viewer", None) => &[RUN, GRAPH],
+            ("report", None) => &[REPORT],
+            ("transcript", None) => TRANSCRIPT,
+            ("vulnerabilities", None) => &[FINDINGS],
+            _ => return Err("unsupported viewer request".into()),
+        };
+        let root = q.root.canonicalize()?;
+        let before = snapshot(&root, names)?;
         let tag = format!(
             "\"{:016x}\"",
-            hashes.hash_one((&path, &before, q.page, &q.selected))
+            hashes.hash_one((&root, kind, &before, q.page, &q.selected))
         );
         if q.conditional && q.previous.as_deref() == Some(&tag) {
             writeln!(out, "{tag}\t")?;
             out.flush()?;
             continue;
         }
-        let result = cached.read(&path, &before, q.page, q.selected.as_deref())?;
-        if stamp(&path)? != before {
-            return Err("findings changed".into());
+        let mut body = Vec::new();
+        match (kind, q.page) {
+            (_, Some(page)) => {
+                let result = cached.read(
+                    &root.join(FINDINGS),
+                    &before[0],
+                    page,
+                    q.selected.as_deref(),
+                )?;
+                serde_json::to_writer(&mut body, &result)?;
+            }
+            ("transcript", None) => replay(&root, &mut body)?,
+            ("vulnerabilities", None) => {
+                // Preserve number spelling and whitespace inside strings. JSON
+                // allows literal line breaks only outside strings after validation.
+                saved(&root, kind, &mut body)?;
+                body.retain(|ch| !matches!(ch, b'\r' | b'\n'));
+                let start = body
+                    .iter()
+                    .position(|ch| !ch.is_ascii_whitespace())
+                    .unwrap_or(0);
+                let end = body
+                    .iter()
+                    .rposition(|ch| !ch.is_ascii_whitespace())
+                    .map_or(0, |i| i + 1);
+                body.truncate(end);
+                body.drain(..start);
+            }
+            _ => serde_json::to_writer(&mut body, &document(&root, kind, before[0].is_none())?)?,
+        }
+        if snapshot(&root, names)? != before {
+            return Err("report changed".into());
         }
         if q.conditional {
             write!(out, "{tag}\t")?;
         }
-        serde_json::to_writer(&mut out, &result)?;
+        out.write_all(&body)?;
         out.write_all(b"\n")?;
         out.flush()?;
     }
@@ -417,6 +485,56 @@ mod page_tests {
 
     fn read(cache: &mut PageCache, path: &Path, page: usize, id: Option<&str>) -> Result<Value> {
         cache.read(path, &stamp(path)?, page, id)
+    }
+
+    #[test]
+    fn snapshots_are_scoped_and_match_one_shot_reads() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("saved-frames-{}", std::process::id()));
+        fs::create_dir(&root)?;
+        fs::create_dir(root.join(".state"))?;
+        fs::write(root.join(RUN), r#"{"status":"completed","end_time":"now"}"#)?;
+        fs::write(root.join(GRAPH), r#"{"statuses":{"a":"done"}}"#)?;
+        fs::write(root.join(REPORT), "one\ntwo\tthree")?;
+        let mut input = String::new();
+        fs::write(
+            root.join(FINDINGS),
+            "\u{feff} \r\n[\n {\"id\":\"x\\ny\",\"number\":1.00}\n ] \r\n",
+        )?;
+        for kind in [
+            "run",
+            "viewer",
+            "report",
+            "viewer",
+            "vulnerabilities",
+            "transcript",
+        ] {
+            input.push_str(&json!({"root":root,"kind":kind,"conditional":true}).to_string());
+            input.push('\n');
+        }
+        let mut output = Vec::new();
+        pages(input.as_bytes(), &mut output, |_, _| unreachable!())?;
+        let output = String::from_utf8(output)?;
+        let frames: Vec<_> = output
+            .lines()
+            .map(|line| line.split_once('\t').unwrap())
+            .collect();
+        assert_eq!(frames.len(), 6);
+        assert!(frames[4].1.contains("1.00"));
+        assert_eq!(serde_json::from_str::<Value>(frames[4].1)?[0]["id"], "x\ny");
+        assert!(serde_json::from_str::<Value>(frames[5].1)?["agents"].is_array());
+        assert_ne!(frames[0].0, frames[1].0);
+        assert_eq!(frames[1], frames[3]);
+        for (i, kind) in ["run", "viewer", "report"].iter().enumerate() {
+            let mut expected = Vec::new();
+            saved(&root, kind, &mut expected)?;
+            assert_eq!(frames[i].1.as_bytes(), expected);
+        }
+        for kind in ["../run.json", "approvals", "unknown", "findings"] {
+            let invalid = json!({"root":root,"kind":kind}).to_string();
+            assert!(pages(invalid.as_bytes(), Vec::new(), |_, _| unreachable!()).is_err());
+        }
+        fs::remove_dir_all(root)?;
+        Ok(())
     }
 
     #[test]

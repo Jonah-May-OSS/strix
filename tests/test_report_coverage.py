@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Any
 
+import pytest
+
 from strix.report.coverage import (
     _SKILL_PHRASINGS,
     build_coverage_document,
@@ -161,6 +163,13 @@ def test_failed_run_status_makes_the_record_partial() -> None:
     )
 
     assert doc["completeness"]["complete"] is False
+
+
+def test_failed_coverage_publication_preserves_io_error_contract(tmp_path: Path) -> None:
+    (tmp_path / "coverage.json").mkdir()
+    with pytest.raises(OSError):
+        write_coverage(tmp_path, _document())
+    assert (tmp_path / "coverage.json").is_dir()
 
 
 def test_write_coverage_emits_a_top_level_artifact(tmp_path: Path) -> None:

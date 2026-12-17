@@ -12,6 +12,7 @@ mod coverage;
 mod export;
 mod history;
 mod pdf;
+mod publish;
 mod relay;
 mod render;
 mod rows;
@@ -219,8 +220,18 @@ fn run(mut args: Vec<String>) -> Result<()> {
         Some("format-sarif") if args.len() == 1 && !io::stdin().is_terminal() => {
             return sarif::serialize(io::stdin().lock(), BufWriter::new(io::stdout().lock()));
         }
-        Some("stage-findings") if args.len() == 2 && !io::stdin().is_terminal() => {
-            return bundle::stage(io::stdin().lock(), Path::new(&args[1]));
+        Some("publish-artifact")
+            if args.len() == 4
+                && args[3] == "--replace"
+                && !io::stdin().is_terminal()
+                && !io::stdout().is_terminal() =>
+        {
+            return publish::run(
+                &args[1],
+                Path::new(&args[2]),
+                io::stdin().lock(),
+                io::stdout().lock(),
+            );
         }
         Some("format-executive") if args.len() == 1 && !io::stdin().is_terminal() => {
             let mut body = String::new();
@@ -232,8 +243,14 @@ fn run(mut args: Vec<String>) -> Result<()> {
         Some("viewer-data") if args.len() == 3 && args[1] == "summaries" => {
             return history::summaries(Path::new(&args[2]))
         }
-        Some("viewer-data") if args.len() == 3 && args[1] == "history" => {
-            return history::viewer_history(Path::new(&args[2]))
+        Some("viewer-data") if args.len() == 3 && args[1] == "names" => {
+            return history::names(Path::new(&args[2]))
+        }
+        Some("viewer-data")
+            if args.len() == 3 && matches!(args[1].as_str(), "history" | "locked") =>
+        {
+            let data = history::viewer_history(Path::new(&args[2]), args[1] == "locked")?;
+            return Ok(serde_json::to_writer(io::stdout().lock(), &data)?);
         }
         Some("viewer-data") if args.len() == 3 => {
             return strix_viewer::saved(
@@ -243,7 +260,11 @@ fn run(mut args: Vec<String>) -> Result<()> {
             )
         }
         Some("viewer-pages") if args.len() == 1 && !io::stdin().is_terminal() => {
-            return strix_viewer::pages(io::stdin().lock(), io::stdout().lock())
+            return strix_viewer::pages(
+                io::stdin().lock(),
+                BufWriter::new(io::stdout().lock()),
+                history::viewer_history,
+            )
         }
         Some("viewer-relay") if args.len() == 1 => return relay::viewer(),
         Some("deliver") if args.len() == 3 && args[2] == "--submit" => {

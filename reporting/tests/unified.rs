@@ -522,3 +522,41 @@ fn ticket_cli_handles_literals_and_rejects_bad_sites_and_records() {
         assert_eq!(f.invoke(&args).status.code(), Some(1));
     }
 }
+
+#[test]
+fn locked_history_counts_only_and_names_do_not_read_records() {
+    let f = Fixture::new("private-history");
+    fs::create_dir(f.0.join("broken")).unwrap();
+    fs::write(f.0.join("broken/run.json"), "{").unwrap();
+    assert_eq!(
+        f.json(&["viewer-data", "locked", "."]),
+        json!({"locked":true,"count":2,"runs":[]})
+    );
+    assert_eq!(
+        f.json(&["viewer-data", "names", "."])
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        f.json(&["viewer-data", "history", "missing"]),
+        json!({"locked":false,"count":0,"runs":[]})
+    );
+    assert!(!f.invoke(&["viewer-data", "history", "."]).status.success());
+    fs::write(f.0.join("broken/run.json"), r#"{"status":"running"}"#).unwrap();
+    fs::write(
+        f.0.join("broken/vulnerabilities.json"),
+        r#"[{"severity":"info"}]"#,
+    )
+    .unwrap();
+    let data = f.json(&["viewer-data", "history", "."]);
+    assert_eq!(data["count"], 2);
+    let run = data["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "broken")
+        .unwrap();
+    assert_eq!(run["severity_counts"]["low"], 1);
+}

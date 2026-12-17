@@ -3,19 +3,21 @@
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import time
 from typing import TYPE_CHECKING
 
 from rich.console import Console
+from rich.markup import escape
 
 from strix.core.paths import (
     RUNS_DIR_NAME,
-    latest_run_dir,
     run_dir_for,
     run_record_path,
     runs_base_dir,
 )
+from strix.interface.viewer.native import saved_data
 from strix.interface.viewer.server import authorized_url, bundle_is_built, serve
 from strix.interface.viewer.transcript import read_run_summary
 
@@ -66,9 +68,8 @@ def run_view(argv: list[str]) -> None:
         )
         raise SystemExit(1)
 
-    run_dir = _resolve_run_dir(args.run, console)
-
     try:
+        run_dir = _resolve_run_dir(args.run, console)
         summary = read_run_summary(run_dir)
         state_label = summary["state_label"]
     except (OSError, ValueError, KeyError) as exc:
@@ -96,7 +97,7 @@ def run_view(argv: list[str]) -> None:
     posthog.viewer_opened(source="cli", live=live)
 
     console.print()
-    console.print(f"Serving [bold white]{run_name}[/] ({state_label}) at:")
+    console.print(f"Serving [bold white]{escape(run_name)}[/] ({state_label}) at:")
     # Print the URL alone on its own line with soft_wrap so Rich never inserts a
     # wrap into the (long, tokened) link -- that keeps it selectable/copyable.
     console.print(f"  [#60a5fa]{open_url}[/]", soft_wrap=True)
@@ -115,38 +116,24 @@ def run_view(argv: list[str]) -> None:
 
 
 def _resolve_run_dir(run: str | None, console: Console) -> Path:
-    if run:
-        run_dir = run_dir_for(run)
-        if not run_record_path(run_dir).is_file():
-            _fail_no_run(console, requested=run)
-        return run_dir
-
-    latest = latest_run_dir()
-    if latest is None:
-        _fail_no_run(console, requested=None)
-    return latest
+    if run and run_record_path(run_dir_for(run)).is_file():
+        return run_dir_for(run)
+    available = json.loads(saved_data(runs_base_dir(), "names"))
+    if not run and available:
+        return run_dir_for(available[0])
+    return _fail_no_run(console, requested=run, available=available)
 
 
-def _fail_no_run(console: Console, *, requested: str | None) -> NoReturn:
-    base = runs_base_dir()
-    available = (
-        sorted(
-            (child.name for child in base.iterdir() if run_record_path(child).is_file()),
-            reverse=True,
-        )
-        if base.is_dir()
-        else []
-    )
-
+def _fail_no_run(console: Console, *, requested: str | None, available: list[str]) -> NoReturn:
     if requested:
-        console.print(f"[bold red]No run named '{requested}' under ./{RUNS_DIR_NAME}.[/]")
+        console.print(f"[bold red]No run named '{escape(requested)}' under ./{RUNS_DIR_NAME}.[/]")
     else:
         console.print(f"[bold red]No runs found under ./{RUNS_DIR_NAME}.[/]")
 
     if available:
         console.print("Available runs:")
         for name in available[:20]:
-            console.print(f"  [cyan]{name}[/]")
+            console.print(f"  [cyan]{escape(name)}[/]")
     raise SystemExit(1)
 
 
