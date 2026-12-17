@@ -173,14 +173,23 @@ fn pdf_private_pipes() {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        child.stdin.take().unwrap().write_all(password).unwrap();
+        // Conflicting stdin sources are rejected during argument parsing.
+        // The child may close the pipe before the parent writes any bytes.
+        if let Err(err) = child.stdin.take().unwrap().write_all(password) {
+            assert_eq!(path, "-");
+            assert_eq!(err.kind(), std::io::ErrorKind::BrokenPipe);
+        }
         child.wait_with_output().unwrap()
     };
     for (input, password) in [("example", "short"), ("-", "private-test-value")] {
         let result = pipe(input, password.as_bytes());
         assert!(!result.status.success());
         assert!(result.stdout.is_empty());
-        assert!(!String::from_utf8_lossy(&result.stderr).contains(password));
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(!error.contains(password));
+        if input == "-" {
+            assert!(error.contains("cannot read password and findings from the same input"));
+        }
     }
     fs::remove_file(f.0.join("example/vulnerabilities.json")).unwrap();
     let result = pipe("example", b"private-test-value\r\n");
