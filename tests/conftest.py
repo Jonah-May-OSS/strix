@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from strix.interface.tui import approval_history
+from strix.interface.viewer import native
 
 
 @pytest.fixture(autouse=True)
@@ -62,4 +63,14 @@ def _isolate_approval_history(
     """Keep approval history out of the developer's real ``~/.strix``."""
     monkeypatch.setattr(
         approval_history, "HISTORY_DIR", tmp_path_factory.mktemp("approval-history")
+    )
+
+
+@pytest.fixture(autouse=True)
+def _isolate_viewer_auth(
+    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    """Never read or mutate a developer's viewer verification record."""
+    monkeypatch.setattr(
+        native, "AUTH_PATH", tmp_path_factory.mktemp("viewer-auth") / "viewer-auth.json"
     )

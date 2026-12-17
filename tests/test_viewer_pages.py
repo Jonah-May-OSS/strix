@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 
 import pytest
 
-from strix.interface.viewer import auth, native, server
+from strix.interface.viewer import native, server
 
 
 if TYPE_CHECKING:
@@ -64,7 +64,7 @@ def test_etags_follow_access_checks(tmp_path: Path, monkeypatch: pytest.MonkeyPa
         put(directory, [{"id": name}])
     run = tmp_path / "current"
     verified = True
-    monkeypatch.setattr(auth, "is_verified", lambda: verified)
+    monkeypatch.setattr(native, "is_verified", lambda: verified)
     httpd, url, token = server.serve(run, open_browser=False)
 
     def get(path: str, cookie: str = "", tag: str = "") -> tuple[int, str, bytes]:

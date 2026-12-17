@@ -340,7 +340,7 @@ def test_feedback_records_telemetry_on_success(
     _bundle(tmp_path, monkeypatch)
 
     sent: list[bool] = []
-    monkeypatch.setattr("strix.interface.viewer.auth.feedback_submit", lambda *_a: None)
+    monkeypatch.setattr("strix.interface.viewer.native.feedback_submit", lambda *_a: None)
     monkeypatch.setattr(
         "strix.telemetry.posthog.viewer_feedback_submitted", lambda: sent.append(True)
     )
@@ -515,11 +515,12 @@ def test_no_other_page_may_frame_the_viewer(
 def test_auth_status_reflects_expiry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     run_dir = _make_run(tmp_path, "status", status="running", end_time=None)
     _bundle(tmp_path, monkeypatch)
-    monkeypatch.setattr(
-        "strix.interface.viewer.auth.read_auth", lambda: {"email": "a@b.com", "token": "t"}
-    )
+
     verified = {"value": True}
-    monkeypatch.setattr("strix.interface.viewer.auth.is_verified", lambda: verified["value"])
+    monkeypatch.setattr(
+        "strix.interface.viewer.native.auth_status",
+        lambda: {"email": "a@b.com", "verified": verified["value"]},
+    )
 
     httpd, url, token = serve(run_dir, open_browser=False)
     try:
@@ -545,7 +546,9 @@ def test_auth_mutations_require_session(tmp_path: Path, monkeypatch: pytest.Monk
     run_dir = _make_run(tmp_path, "authmut", status="running", end_time=None)
     _bundle(tmp_path, monkeypatch)
     forgotten = {"value": False}
-    monkeypatch.setattr("strix.interface.viewer.auth.forget", lambda: forgotten.update(value=True))
+    monkeypatch.setattr(
+        "strix.interface.viewer.native.forget", lambda: forgotten.update(value=True)
+    )
 
     httpd, url, _ = serve(run_dir, open_browser=False)
     try:
@@ -593,9 +596,7 @@ def test_report_send_requires_session_cookie(
     _bundle(tmp_path, monkeypatch)
 
     # A verified machine token exists, but that alone must not authorize a caller.
-    monkeypatch.setattr(
-        "strix.interface.viewer.auth.read_auth", lambda: {"email": "a@b.com", "token": "t"}
-    )
+    monkeypatch.setattr("strix.interface.viewer.native.is_verified", lambda: True)
 
     httpd, url, token = serve(run_dir, open_browser=False)
     try:
@@ -619,9 +620,7 @@ def test_report_send_rejects_live_run(tmp_path: Path, monkeypatch: pytest.Monkey
     # fail closed even for a verified, session-holding caller.
     run_dir = _make_run(tmp_path, "live", status="running", end_time=None)
     _bundle(tmp_path, monkeypatch)
-    monkeypatch.setattr(
-        "strix.interface.viewer.auth.read_auth", lambda: {"email": "a@b.com", "token": "t"}
-    )
+    monkeypatch.setattr("strix.interface.viewer.native.is_verified", lambda: True)
 
     httpd, url, token = serve(run_dir, open_browser=False)
     try:
@@ -640,7 +639,7 @@ def test_historical_run_data_requires_verification(
     _bundle(tmp_path, monkeypatch)
 
     verified = {"value": False}
-    monkeypatch.setattr("strix.interface.viewer.auth.is_verified", lambda: verified["value"])
+    monkeypatch.setattr("strix.interface.viewer.native.is_verified", lambda: verified["value"])
 
     httpd, url, token = serve(launched, open_browser=False)
     try:
@@ -673,7 +672,7 @@ def test_runs_list_requires_session_and_verification(
     _make_run(tmp_path, "other", status="completed", end_time="2026-01-01T00:00:00Z")
     _bundle(tmp_path, monkeypatch)
 
-    monkeypatch.setattr("strix.interface.viewer.auth.is_verified", lambda: True)
+    monkeypatch.setattr("strix.interface.viewer.native.is_verified", lambda: True)
 
     def _runs(cookie: str | None) -> dict[str, object]:
         headers = {"Cookie": cookie} if cookie else {}
@@ -709,9 +708,9 @@ def test_concurrent_servers_use_distinct_cookies(
     run_b = _make_run(tmp_path / "b", "run-b", status="running", end_time=None)
     _bundle(tmp_path, monkeypatch)
     monkeypatch.setattr(
-        "strix.interface.viewer.auth.read_auth", lambda: {"email": "a@b.com", "token": "t"}
+        "strix.interface.viewer.native.auth_status",
+        lambda: {"verified": True, "email": "user@example.invalid"},
     )
-    monkeypatch.setattr("strix.interface.viewer.auth.is_verified", lambda: True)
 
     httpd_a, url_a, token_a = serve(run_a, open_browser=False)
     httpd_b, url_b, token_b = serve(run_b, open_browser=False)
@@ -771,9 +770,7 @@ def test_missing_native_reporter_returns_actionable_error(
 ) -> None:
     run_dir = _make_run(tmp_path, "finished", status="completed", end_time="2026-01-01T00:00:00Z")
     _bundle(tmp_path, monkeypatch)
-    monkeypatch.setattr(
-        "strix.interface.viewer.auth.read_auth", lambda: {"email": "a@b.com", "token": "t"}
-    )
+    monkeypatch.setattr("strix.interface.viewer.native.is_verified", lambda: True)
     monkeypatch.setenv("STRIX_REPORT_BIN", "unavailable")
     httpd, url, token = serve(run_dir, open_browser=False)
     try:
