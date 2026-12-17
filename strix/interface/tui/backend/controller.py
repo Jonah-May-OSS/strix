@@ -21,6 +21,7 @@ from strix.interface.tui.backend.projection import (
     StateProjection,
     project,
     project_items,
+    project_snapshot,
 )
 from strix.interface.utils import is_subscription_run
 
@@ -259,9 +260,15 @@ class TuiController:
 
     def collection(self, name: str) -> list[dict[str, Any]]:
         """Return one bounded terminal projection with stable item identities."""
+        if name == "events":
+            return project_items(self.live_view.events)
+        return project_snapshot(name, self.snapshot_source(name))[0]
+
+    def snapshot_source(self, name: str) -> list[dict[str, Any]]:
+        """Select the app-owned rows and agent fields for native projection."""
         if name == "agents":
             pending_agents = {item["agent_id"] for item in self._pending_approvals()}
-            agents = [
+            return [
                 {
                     **{
                         key: agent[key]
@@ -282,20 +289,11 @@ class TuiController:
                 }
                 for agent in self.live_view.agents.values()
             ]
-            result: list[dict[str, Any]] = project("agents", agents) if agents else []
-            return result
-        if name == "events":
-            return project_items(self.live_view.events)
         if name == "vulnerabilities":
             reports = (
                 self.report_state.vulnerability_reports if self.report_state is not None else []
-            )[-MAX_TERMINAL_VULNERABILITIES:]
-            result = project_items(reports)
-            for index, projected in enumerate(result):
-                report_id = projected.get("id")
-                if not isinstance(report_id, str) or not report_id:
-                    projected["id"] = f"vulnerability-{index}"
-            return result
+            )
+            return reports[-MAX_TERMINAL_VULNERABILITIES:]
         raise ValueError(f"Unknown collection: {name}")
 
     def collection_snapshot(self, name: str) -> tuple[int | None, list[dict[str, Any]]]:

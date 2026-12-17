@@ -342,7 +342,7 @@ pub fn stream(reader: impl BufRead, mut writer: impl Write) -> Result<()> {
         let (op, payload) = line.split_once('\t').ok_or("missing operation")?;
         match op {
             "frames" => writer.write_all(&frames::render(payload)?)?,
-            "index" => writer.write_all(&diff::index(payload)?)?,
+            "snapshot-batch" => writer.write_all(&diff::batch(payload)?)?,
             "snapshot-diff" => writer.write_all(&diff::snapshot(payload)?)?,
             "single-event" => writer.write_all(&diff::single_event(payload)?)?,
             "event-diff" => writer.write_all(&diff::events(payload)?)?,

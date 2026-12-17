@@ -102,6 +102,22 @@ def single_event(previous: bytes, row: dict[str, Any], revision: int) -> tuple[b
     return index, frames
 
 
+def project_snapshot(
+    name: str, source: list[dict[str, Any]]
+) -> tuple[list[dict[str, Any]], list[bytes]]:
+    """Receive display rows and their comparison index from the same native pass."""
+    rows: list[dict[str, Any]] = []
+    indices: list[bytes] = []
+    if source:
+        for offset, batch in _batches(source, 512 * 1024):
+            header = _encode([name, offset])
+            reply = _exchange("snapshot-batch", header[:-1] + b"," + batch + b"]")
+            body, index = reply.split(b"\t", 1)
+            rows.extend(json.loads(body))
+            indices.append(index)
+    return rows, indices
+
+
 def collection_diff(
     name: str, rows: list[dict[str, Any]], previous: bytes | None
 ) -> tuple[bytes, bool, list[dict[str, Any]]]:
@@ -112,7 +128,7 @@ def collection_diff(
         payload = b"[" + token + b"," + ids + b"," + _encode(MAX_TERMINAL_EVENTS) + b"]"
         reply = _exchange("event-diff", payload)
     else:
-        batches = (_exchange("index", batch) for _, batch in _batches(rows, 512 * 1024) if rows)
+        rows, batches = project_snapshot(name, rows)
         payload = b"[" + token + b",[" + b",".join(batches) + b"]]"
         reply = _exchange("snapshot-diff", payload)
 

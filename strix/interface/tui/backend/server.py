@@ -342,8 +342,10 @@ class TuiBackendServer:
                 state.source_cursor = cursor
                 return
             rows = project_items(events)
-        else:
+        elif name == "events":
             cursor, rows = self.controller.collection_snapshot(name)
+        else:
+            cursor, rows = None, self.controller.snapshot_source(name)
 
         index, bootstrap, values = collection_diff(name, rows, previous)
         if bootstrap or values:

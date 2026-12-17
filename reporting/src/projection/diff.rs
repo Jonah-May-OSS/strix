@@ -25,8 +25,7 @@ fn response(index: impl Serialize, bootstrap: bool, changes: Vec<Change>) -> Res
 
 // Hash projected rows in bounded batches. Keep placeholders so positions still
 // refer to the original Python list. Canonicalize nested objects before hashing.
-pub(super) fn index(input: &str) -> Result<Vec<u8>> {
-    let rows: Vec<Value> = serde_json::from_str(input)?;
+fn index(rows: Vec<Value>) -> Result<Vec<u8>> {
     let mut entries = Index::new();
     for mut row in rows {
         row.sort_all_objects();
@@ -36,6 +35,30 @@ pub(super) fn index(input: &str) -> Result<Vec<u8>> {
         entries.push((id.to_owned(), format!("{:x}", digest.finalize())));
     }
     Ok(serde_json::to_vec(&entries)?)
+}
+
+// Serialize before canonicalizing keys for the digest. This preserves wire order.
+pub(super) fn batch(input: &str) -> Result<Vec<u8>> {
+    let (name, offset, rows): (&str, usize, Value) = serde_json::from_str(input)?;
+    let Value::Array(mut rows) = (match name {
+        "agents" => super::dispatch("agents", rows)?,
+        "vulnerabilities" => super::dispatch("items", rows)?,
+        _ => return Err("invalid snapshot collection".into()),
+    }) else {
+        return Err("expected snapshot rows".into());
+    };
+    if name == "vulnerabilities" {
+        for (i, row) in rows.iter_mut().enumerate() {
+            if row["id"].as_str().unwrap_or_default().is_empty() {
+                let position = offset.checked_add(i).ok_or("snapshot position overflow")?;
+                row["id"] = Value::String(format!("vulnerability-{position}"));
+            }
+        }
+    }
+    let mut output = serde_json::to_vec(&rows)?;
+    output.push(b'\t');
+    output.extend(index(rows)?);
+    Ok(output)
 }
 
 pub(super) fn snapshot(input: &str) -> Result<Vec<u8>> {
@@ -156,6 +179,29 @@ pub(super) fn single_event(input: &str) -> Result<Vec<u8>> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn index(input: &str) -> Result<Vec<u8>> {
+        super::index(serde_json::from_str(input)?)
+    }
+
+    #[test]
+    fn finding_ids_use_absolute_offsets_and_the_projected_content() -> Result<()> {
+        let rows = json!([{},{"id":""},{"id":9},{"id":"saved","title":"a\u{1b}[31mb"}]);
+        let (projected, entries) = read(batch(&json!(["vulnerabilities", 37, rows]).to_string())?)?;
+        assert_eq!(
+            projected,
+            json!([
+                {"id":"vulnerability-37"},{"id":"vulnerability-38"},{"id":"vulnerability-39"},
+                {"id":"saved","title":"ab"}
+            ])
+        );
+        assert_eq!(
+            serde_json::to_vec(&entries)?,
+            index(&projected.to_string())?
+        );
+        assert!(batch(r#"["events",0,[]]"#).is_err());
+        Ok(())
+    }
 
     fn read(raw: Vec<u8>) -> Result<(Value, Value)> {
         let (index, plan) = std::str::from_utf8(&raw)?.split_once('\t').unwrap();

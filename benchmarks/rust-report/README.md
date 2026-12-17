@@ -256,3 +256,16 @@ Windows, warm release worker. Alternated the server, controller and live view fr
 | Retained event collection state after bootstrap | 16,206,367 B | 59,292 / 59,276 B |
 
 The state measurement recursively sums Python `sys.getsizeof` for the server's event collection state, counting each object once. It excludes the live event source, transient buffers and worker memory. It cannot establish a process-wide RAM saving. Initial delivery avoids duplicate projection. The initial Rust implementation at `07e76e9e` took 1.576 ms per append. The revised version sends one request per single event, borrows IDs from the input and reads only the changed suffix of the live event index.
+
+### Agent and finding snapshots
+
+Compared separate projection and indexing requests at `2cee09af` with one combined request per batch. On Windows, a warm release worker ran 16 consecutive updates per case. The table reports medians after discarding the first call. The 40 agents used fixed timestamps. Each of the 1,000 findings had a 1,024-character description. Edits changed the last agent name or finding title. Timing ended before socket I/O. Captured frame hashes matched in each case.
+
+| Snapshot | Separate requests | Combined request |
+| --- | ---: | ---: |
+| Unchanged agents | 1.082 ms | 0.707 ms |
+| One agent edited | 1.445 ms | 0.927 ms |
+| Unchanged findings | 23.051 ms | 15.524 ms |
+| One finding edited | 24.261 ms | 16.617 ms |
+
+Rust assigns missing finding IDs from the absolute position in the retained snapshot. If an edit moves a row across a pipe batch boundary, its fallback ID stays the same.

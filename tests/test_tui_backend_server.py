@@ -484,6 +484,33 @@ async def test_failed_event_delivery_does_not_advance_native_index(
 
 
 @pytest.mark.asyncio
+async def test_finding_identity_survives_batch_boundary_changes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    controller = TuiController(args())
+    rows = [{"title": "first", "description": "x" * (512 * 1024)}, {"title": "second"}]
+    controller.report_state = cast("Any", SimpleNamespace(vulnerability_reports=rows))
+    server = TuiBackendServer(controller)
+    frames: list[bytes] = []
+
+    async def capture(raw: bytes) -> None:
+        frames.append(raw)
+
+    monkeypatch.setattr(server, "_send_raw", capture)
+    await server._send_collection_if_changed("vulnerabilities")
+    items = json.loads(frames[0])["payload"]["items"]
+    assert [row["id"] for row in items] == ["vulnerability-0", "vulnerability-1"]
+    assert all("id" not in row for row in rows)
+
+    rows[0]["description"] = "short"
+    await server._send_collection_if_changed("vulnerabilities")
+    await server._send_collection_if_changed("vulnerabilities")
+    assert len(frames) == 2
+    operations = json.loads(frames[1])["payload"]["operations"]
+    assert operations == [{"op": "upsert", "item": {**rows[0], "id": "vulnerability-0"}}]
+
+
+@pytest.mark.asyncio
 async def test_finding_reorder_replaces_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
     controller = TuiController(args())
     rows = [{"id": "one"}, {"id": "two"}]
