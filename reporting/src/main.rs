@@ -32,6 +32,7 @@ Usage:
   strix-report pdf INPUT [--password-stdin] -o FILE
   strix-report transcript RUN_DIRECTORY
   strix-report summary|json|markdown|csv|sarif|html INPUT [-o OUTPUT]
+  strix-report ticket github|jira --help
   strix-report github INPUT FINDING_ID [--repo OWNER/REPO] [-o OUTPUT]
   strix-report jira INPUT FINDING_ID --project KEY [--site NAME.atlassian.net] [--issue-type Task] [-o OUTPUT]
 
@@ -190,8 +191,7 @@ fn findings(source: &Path, pdf: bool) -> Result<BufReader<Box<dyn io::Read>>> {
     Ok(input)
 }
 
-fn run() -> Result<()> {
-    let mut args: Vec<_> = env::args().skip(1).collect();
+fn run(mut args: Vec<String>) -> Result<()> {
     match args.first().map(String::as_str) {
         Some("export") if args.get(1).is_some_and(|m| m == "bundle") => {
             if args.len() != 5 || !matches!(args[3].as_str(), "-o" | "--output") || args[4] == "-" {
@@ -279,7 +279,10 @@ fn run() -> Result<()> {
         }
         _ => {}
     }
-    let options = Options::parse(args)?;
+    render_command(Options::parse(args)?)
+}
+
+fn render_command(options: Options) -> Result<()> {
     let pdf = options.mode == "pdf";
     let pipe = pdf && options.output.as_deref() == Some(Path::new("-"));
     if pipe && io::stdout().is_terminal() {
@@ -337,7 +340,21 @@ fn run() -> Result<()> {
 }
 
 fn main() -> std::process::ExitCode {
-    match run() {
+    let mut args: Vec<_> = env::args().skip(1).collect();
+    let result = if args.first().is_some_and(|arg| arg == "ticket") {
+        args.remove(0);
+        match tracker::ticket_options(args) {
+            Ok(Some(opts)) => render_command(opts),
+            Ok(None) => return std::process::ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("strix ticket: {err}");
+                return std::process::ExitCode::from(2);
+            }
+        }
+    } else {
+        run(args)
+    };
+    match result {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("strix-report: {err}");

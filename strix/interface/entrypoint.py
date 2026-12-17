@@ -27,9 +27,7 @@ def main() -> None:
     if sys.argv[1:2] == ["report"]:
         sys.exit(run_report(sys.argv[2:]))
     if sys.argv[1:2] == ["ticket"]:
-        from strix.interface.tickets import run_ticket  # noqa: PLC0415
-
-        sys.exit(run_ticket(sys.argv[2:]))
+        sys.exit(run_report(sys.argv[1:]))
 
     from strix.interface.main import main as run_cli  # noqa: PLC0415
 

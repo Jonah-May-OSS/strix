@@ -364,3 +364,161 @@ fn summary_listing_uses_instruction_then_highest_severity_and_handles_damage() {
     assert_eq!(broken["findings"], 0);
     assert_eq!(broken["title"], "");
 }
+
+#[test]
+fn ticket_cli_requires_explicit_destinations_and_only_accepts_ticket_operations() {
+    let f = Fixture::new("ticket-options");
+    for args in [
+        vec!["ticket", "github", "example", "demo-001"],
+        vec!["ticket", "jira", "example", "demo-001", "--project", "OPS"],
+        vec![
+            "ticket",
+            "jira",
+            "example",
+            "demo-001",
+            "--site",
+            "demo.atlassian.net",
+        ],
+        vec![
+            "ticket",
+            "github",
+            "example",
+            "demo-001",
+            "--site",
+            "demo.atlassian.net",
+        ],
+        vec![
+            "ticket",
+            "github",
+            "example",
+            "demo-001",
+            "--repo",
+            "org/demo",
+            "--repo",
+            "org/other",
+        ],
+        vec![
+            "ticket", "github", "example", "demo-001", "--repo", "org/demo", "-o", "out",
+        ],
+        vec![
+            "ticket", "github", "example", "demo-001", "--repo", "--submit",
+        ],
+        vec!["ticket", "deliver", "example", "--submit"],
+        vec!["ticket", "viewer-data", "run", "example"],
+        vec!["ticket", "export", "json", "example"],
+        vec!["ticket"],
+    ] {
+        let result = f.invoke(&args);
+        assert_eq!(result.status.code(), Some(2), "{args:?}");
+        assert!(result.stdout.is_empty());
+    }
+    assert!(!f.0.join("out").exists());
+    for args in [
+        vec!["ticket", "--help"],
+        vec!["ticket", "github", "-h"],
+        vec!["ticket", "jira", "--help"],
+    ] {
+        let result = f.invoke(&args);
+        assert!(result.status.success());
+        assert!(String::from_utf8_lossy(&result.stdout).contains("--submit SHA256"));
+    }
+}
+
+#[test]
+fn ticket_previews_match_the_native_api_and_bind_content_without_credentials() {
+    let f = Fixture::new("ticket-app");
+    let report = f.0.join("example/vulnerabilities.json");
+    fs::write(&report,r#"[{"id":"one","title":"Update dependency","cvss":0,"severity":"low","description":"One\n![image](https://example.org)","remediation_steps":["Upgrade","Verify"],"poc_script_code":"OMIT_SCRIPT","evidence":"OMIT_EVIDENCE"},{"id":"two","title":"OMIT_OTHER"}]"#).unwrap();
+    for args in [
+        vec!["github", "example", "one", "--repo", "org/demo"],
+        vec![
+            "jira",
+            "example/vulnerabilities.json",
+            "one",
+            "--site",
+            "demo.atlassian.net",
+            "--project",
+            "SEC",
+            "--issue-type",
+            "Bug",
+        ],
+    ] {
+        let direct = f.invoke(&args);
+        let mut app = vec!["ticket"];
+        app.extend_from_slice(&args);
+        let preview = f.invoke(&app);
+        assert!(preview.status.success());
+        assert_eq!(preview.stdout, direct.stdout);
+        assert_eq!(preview.stderr, direct.stderr);
+        assert!(!String::from_utf8_lossy(&preview.stdout).contains("OMIT_"));
+        let draft: Value = serde_json::from_slice(&preview.stdout).unwrap();
+        if args[0] == "github" {
+            assert_eq!(draft["url"], "https://api.github.com/repos/org/demo/issues");
+            let body = draft["payload"]["body"].as_str().unwrap();
+            assert!(body.contains("\n    ![image]"));
+            assert!(body.contains("Upgrade\n    Verify"));
+        } else {
+            assert_eq!(draft["url"], "https://demo.atlassian.net/rest/api/3/issue");
+            let fields = &draft["payload"]["fields"];
+            assert_eq!(fields["project"], json!({"key":"SEC"}));
+            assert_eq!(fields["issuetype"]["name"], "Bug");
+            assert_eq!(fields["description"]["type"], "doc");
+            assert_eq!(fields["description"]["version"], 1);
+        }
+        let err = String::from_utf8(preview.stderr).unwrap();
+        let digest = err.split_whitespace().last().unwrap();
+        assert_eq!(digest.len(), 64);
+        app.extend(["--submit", digest]);
+        assert_eq!(f.invoke(&app).status.code(), Some(1));
+        let old = fs::read_to_string(&report).unwrap();
+        fs::write(&report, old.replace("Update dependency", "Changed")).unwrap();
+        assert!(String::from_utf8_lossy(&f.invoke(&app).stderr).contains("preview mismatch"));
+        fs::write(&report, old).unwrap();
+    }
+}
+
+#[test]
+fn ticket_cli_handles_literals_and_rejects_bad_sites_and_records() {
+    let f = Fixture::new("ticket-input");
+    let path = f.0.join("-report");
+    fs::write(&path, r#"[{"id":"--submit","title":"Literal"}]"#).unwrap();
+    let args = [
+        "ticket",
+        "github",
+        "--repo=org/demo",
+        "--",
+        "-report",
+        "--submit",
+    ];
+    assert_eq!(f.json(&args)["payload"]["title"], "Literal");
+    for site in [
+        "demo.atlassian.net@other.example",
+        "demo.atlassian.net/other",
+        "localhost",
+    ] {
+        assert_eq!(
+            f.invoke(&[
+                "ticket",
+                "jira",
+                "--site",
+                site,
+                "--project=SEC",
+                "--",
+                "-report",
+                "--submit"
+            ])
+            .status
+            .code(),
+            Some(1)
+        );
+    }
+    for invalid in [
+        "[]",
+        "{}",
+        "invalid",
+        r#"[{"id":"--submit"},{"id":"--submit"}]"#,
+    ] {
+        fs::write(&path, invalid).unwrap();
+        assert_eq!(f.invoke(&args).status.code(), Some(1));
+    }
+}
