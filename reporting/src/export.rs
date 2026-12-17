@@ -2,8 +2,9 @@ use crate::{
     render::{markdown, text},
     Result,
 };
+use serde::Serialize;
 use serde_json::{json, Value};
-use std::io::Write;
+use std::{borrow::Cow, fmt, io::Write};
 
 pub fn begin(mode: &str, w: &mut impl Write) -> Result<()> {
     let head = match mode {
@@ -33,7 +34,7 @@ pub fn record(
         "json" => serde_json::to_writer(w, row)?,
         "sarif" => serde_json::to_writer(w, &sarif(row, level))?,
         "csv" => {
-            let cells = [
+            for (i, key) in [
                 "id",
                 "title",
                 "severity",
@@ -42,8 +43,15 @@ pub fn record(
                 "target",
                 "remediation_steps",
             ]
-            .map(|key| csv(&text(&row[key])));
-            write!(w, "{}\r\n", cells.join(","))?;
+            .iter()
+            .enumerate()
+            {
+                if i != 0 {
+                    w.write_all(b",")?;
+                }
+                write!(w, "{}", Csv(&cell(&row[*key])))?;
+            }
+            w.write_all(b"\r\n")?;
         }
         "markdown" => {
             if !first {
@@ -84,26 +92,65 @@ pub fn finish(mode: &str, w: &mut impl Write, counts: [u64; 4]) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn csv(s: &str) -> String {
-    let risky = s.starts_with(['\t', '\n', '\r'])
-        || s.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
-            .starts_with(['=', '+', '-', '@']);
-    let prefix = if risky { "'" } else { "" };
-    format!("\"{prefix}{}\"", s.replace('"', "\"\""))
+// Most report cells are already strings. Borrow them and escape directly into
+// the output buffer so large evidence fields don't need intermediate copies.
+fn cell(value: &Value) -> Cow<'_, str> {
+    match value {
+        Value::String(s) => Cow::Borrowed(s),
+        Value::Null => Cow::Borrowed(""),
+        other => Cow::Owned(text(other)),
+    }
 }
 
-fn escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#39;")
+struct Csv<'a>(&'a str);
+
+impl fmt::Display for Csv<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let s = self.0;
+        let risky = s.starts_with(['\t', '\n', '\r'])
+            || s.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
+                .starts_with(['=', '+', '-', '@']);
+        f.write_str(if risky { "\"'" } else { "\"" })?;
+        for part in s.split_inclusive('"') {
+            f.write_str(part)?;
+            if part.ends_with('"') {
+                f.write_str("\"")?;
+            }
+        }
+        f.write_str("\"")
+    }
+}
+
+pub(crate) fn csv(s: &str) -> String {
+    Csv(s).to_string()
+}
+
+struct Html<'a>(&'a str);
+
+impl fmt::Display for Html<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut start = 0;
+        for (i, byte) in self.0.bytes().enumerate() {
+            let entity = match byte {
+                b'&' => "&amp;",
+                b'<' => "&lt;",
+                b'>' => "&gt;",
+                b'"' => "&quot;",
+                b'\'' => "&#39;",
+                _ => continue,
+            };
+            f.write_str(&self.0[start..i])?;
+            f.write_str(entity)?;
+            start = i + 1;
+        }
+        f.write_str(&self.0[start..])
+    }
 }
 
 fn html(w: &mut impl Write, row: &Value, level: usize) -> Result<()> {
-    let severity = escape(row["severity"].as_str().unwrap_or("Unknown"));
-    let id = escape(row["id"].as_str().unwrap_or("Unassigned"));
-    let title = escape(row["title"].as_str().unwrap_or("Untitled finding"));
+    let severity = Html(row["severity"].as_str().unwrap_or("Unknown"));
+    let id = Html(row["id"].as_str().unwrap_or("Unassigned"));
+    let title = Html(row["title"].as_str().unwrap_or("Untitled finding"));
     write!(w,"<article><div class=\"meta\"><b class=\"s{level}\">{severity}</b> {id}</div><h2>{title}</h2>")?;
     for (key, label) in [
         ("timestamp", "Recorded"),
@@ -149,16 +196,16 @@ fn html(w: &mut impl Write, row: &Value, level: usize) -> Result<()> {
         } else if key == "remediation_steps" && value.is_array() {
             write!(w, "<h3>{label}</h3><ol>")?;
             for step in value.as_array().unwrap() {
-                write!(w, "<li>{}</li>", escape(&text(step)))?;
+                write!(w, "<li>{}</li>", Html(&cell(step)))?;
             }
             w.write_all(b"</ol>")?;
         } else {
-            let body = text(value);
+            let body = cell(value);
             if body.is_empty() {
                 continue;
             }
             let tag = if key == "poc_script_code" { "pre" } else { "p" };
-            write!(w, "<h3>{label}</h3><{tag}>{}</{tag}>", escape(&body))?;
+            write!(w, "<h3>{label}</h3><{tag}>{}</{tag}>", Html(&body))?;
         }
     }
     w.write_all(b"</article>")?;
@@ -172,14 +219,19 @@ fn details(w: &mut impl Write, item: &Value) -> Result<()> {
         if value.is_null() {
             continue;
         }
-        let label = escape(&field.replace('_', " "));
-        let body = escape(&text(value));
+        let label = field.replace('_', " ");
+        let body = cell(value);
         let tag = if matches!(field.as_str(), "snippet" | "fix_before" | "fix_after") {
             "pre"
         } else {
             "span"
         };
-        write!(w, "<dt>{label}</dt><dd><{tag}>{body}</{tag}></dd>")?;
+        write!(
+            w,
+            "<dt>{}</dt><dd><{tag}>{}</{tag}></dd>",
+            Html(&label),
+            Html(&body)
+        )?;
     }
     w.write_all(b"</dl>")?;
     Ok(())
@@ -209,7 +261,32 @@ fn location(item: &Value) -> Option<Value> {
     Some(json!({"physicalLocation":physical}))
 }
 
-fn sarif(row: &Value, level: usize) -> Value {
+#[derive(Serialize)]
+struct FindingResult<'a> {
+    #[serde(rename = "ruleId")]
+    rule_id: &'a str,
+    level: &'static str,
+    message: Message<'a>,
+    properties: Properties<'a>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    locations: Vec<Value>,
+}
+#[derive(Serialize)]
+struct Message<'a> {
+    text: &'a str,
+}
+#[derive(Serialize)]
+struct Properties<'a> {
+    strix: Metadata<'a>,
+}
+#[derive(Serialize)]
+struct Metadata<'a> {
+    id: &'a Value,
+    severity: &'a Value,
+    cvss: &'a Value,
+}
+
+fn sarif(row: &Value, level: usize) -> FindingResult<'_> {
     let rule = ["cwe", "cve", "id"]
         .iter()
         .find_map(|k| row[*k].as_str().filter(|v| !v.is_empty()))
@@ -218,16 +295,23 @@ fn sarif(row: &Value, level: usize) -> Value {
         .as_str()
         .filter(|v| !v.is_empty())
         .unwrap_or("Untitled finding");
-    let mut result = json!({"ruleId":rule,"level":(["error","error","warning","note"][level]),
-        "message":{"text":title},"properties":{"strix":{"id":row["id"],"severity":row["severity"],"cvss":row["cvss"]}}});
     let locations: Vec<_> = row["code_locations"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(location)
         .collect();
-    if !locations.is_empty() {
-        result["locations"] = Value::Array(locations);
+    FindingResult {
+        rule_id: rule,
+        level: ["error", "error", "warning", "note"][level],
+        message: Message { text: title },
+        properties: Properties {
+            strix: Metadata {
+                id: &row["id"],
+                severity: &row["severity"],
+                cvss: &row["cvss"],
+            },
+        },
+        locations,
     }
-    result
 }
