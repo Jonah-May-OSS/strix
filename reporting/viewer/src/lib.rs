@@ -51,7 +51,11 @@ fn stamp(path: &Path) -> Result<Option<Stamp>> {
         identity: (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()),
         // Some filesystems coalesce equal-length writes into one timestamp.
         // Distinguish small snapshots without rereading large findings arrays.
-        small_digest: if meta.len() <= 65536 && path.file_name().is_some_and(|n| n == FINDINGS) {
+        small_digest: if meta.len() <= 65536
+            && path
+                .file_name()
+                .is_some_and(|n| n == FINDINGS || n == RUN || n == REPORT || n == "agents.json")
+        {
             use std::hash::{DefaultHasher, Hasher};
             use std::io::Read;
             let mut hash = DefaultHasher::new();
@@ -128,6 +132,15 @@ fn summary_with_graph(root: &Path, include_graph: bool) -> Result<Value> {
     Ok(run)
 }
 
+fn document(root: &Path, kind: &str, missing: bool) -> Result<Value> {
+    let data = match kind {
+        "report" => json!({"markdown":read(root,REPORT)?}),
+        _ if missing => json!({"finished":false}),
+        _ => summary_with_graph(root, kind == "viewer")?,
+    };
+    Ok(data)
+}
+
 /// Return only the requested saved artifact. Session checks belong to the caller.
 pub fn saved(root: &Path, kind: &str, mut out: impl Write) -> Result<()> {
     let root = root.canonicalize()?;
@@ -153,11 +166,7 @@ pub fn saved(root: &Path, kind: &str, mut out: impl Write) -> Result<()> {
         }
         out.write_all(rows.as_bytes())?;
     } else {
-        let mut data = match kind {
-            "report" => json!({"markdown":read(&root,REPORT)?}),
-            _ if before[0].is_none() => json!({"finished":false}),
-            _ => summary_with_graph(&root, kind == "viewer")?,
-        };
+        let mut data = document(&root, kind, before[0].is_none())?;
         if snapshot(&root, names)? != before {
             return Err("report changed".into());
         }
@@ -209,10 +218,12 @@ impl PageCache {
 /// One private pipe per viewer. Keep a single index and discard it on file replacement.
 pub fn pages(input: impl io::BufRead, mut out: impl Write) -> Result<()> {
     #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
     struct Query {
         root: PathBuf,
-        page: usize,
+        page: Option<usize>,
         selected: Option<String>,
+        kind: Option<String>,
         #[serde(default)]
         conditional: bool,
         previous: Option<String>,
@@ -221,22 +232,38 @@ pub fn pages(input: impl io::BufRead, mut out: impl Write) -> Result<()> {
     let mut cached = PageCache::default();
     for request in input.lines() {
         let q: Query = serde_json::from_str(&request?)?;
-        let path = q.root.join(FINDINGS);
-        let before = stamp(&path)?;
-        // Conditional frames have a quoted hex ETag, a tab and optional JSON.
-        // Unchanged pages never open the index or serialize finding details.
+        let kind = q.kind.as_deref().unwrap_or("findings");
+        // A snapshot never accepts a filename. Keep the old page-only request
+        // shape so an older viewer can still read pages from a newer binary.
+        let names: &[&str] = match (kind, q.page) {
+            ("findings", Some(_)) => &[FINDINGS],
+            ("run", None) => &[RUN],
+            ("viewer", None) => &[RUN, GRAPH],
+            ("report", None) => &[REPORT],
+            _ => return Err("unsupported viewer request".into()),
+        };
+        let root = q.root.canonicalize()?;
+        let before = snapshot(&root, names)?;
         let tag = format!(
             "\"{:016x}\"",
-            hashes.hash_one((&path, &before, q.page, &q.selected))
+            hashes.hash_one((&root, kind, &before, q.page, &q.selected))
         );
         if q.conditional && q.previous.as_deref() == Some(&tag) {
             writeln!(out, "{tag}\t")?;
             out.flush()?;
             continue;
         }
-        let result = cached.read(&path, &before, q.page, q.selected.as_deref())?;
-        if stamp(&path)? != before {
-            return Err("findings changed".into());
+        let result = match q.page {
+            Some(page) => cached.read(
+                &root.join(FINDINGS),
+                &before[0],
+                page,
+                q.selected.as_deref(),
+            )?,
+            None => document(&root, kind, before[0].is_none())?,
+        };
+        if snapshot(&root, names)? != before {
+            return Err("report changed".into());
         }
         if q.conditional {
             write!(out, "{tag}\t")?;
@@ -417,6 +444,48 @@ mod page_tests {
 
     fn read(cache: &mut PageCache, path: &Path, page: usize, id: Option<&str>) -> Result<Value> {
         cache.read(path, &stamp(path)?, page, id)
+    }
+
+    #[test]
+    fn snapshots_are_scoped_and_match_one_shot_reads() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("saved-frames-{}", std::process::id()));
+        fs::create_dir(&root)?;
+        fs::create_dir(root.join(".state"))?;
+        fs::write(root.join(RUN), r#"{"status":"completed","end_time":"now"}"#)?;
+        fs::write(root.join(GRAPH), r#"{"statuses":{"a":"done"}}"#)?;
+        fs::write(root.join(REPORT), "one\ntwo\tthree")?;
+        let mut input = String::new();
+        for kind in ["run", "viewer", "report", "viewer"] {
+            input.push_str(&json!({"root":root,"kind":kind,"conditional":true}).to_string());
+            input.push('\n');
+        }
+        let mut output = Vec::new();
+        pages(input.as_bytes(), &mut output)?;
+        let output = String::from_utf8(output)?;
+        let frames: Vec<_> = output
+            .lines()
+            .map(|line| line.split_once('\t').unwrap())
+            .collect();
+        assert_eq!(frames.len(), 4);
+        assert_ne!(frames[0].0, frames[1].0);
+        assert_eq!(frames[1], frames[3]);
+        for (i, kind) in ["run", "viewer", "report"].iter().enumerate() {
+            let mut expected = Vec::new();
+            saved(&root, kind, &mut expected)?;
+            assert_eq!(frames[i].1.as_bytes(), expected);
+        }
+        for kind in [
+            "../run.json",
+            "transcript",
+            "history",
+            "vulnerabilities",
+            "findings",
+        ] {
+            let invalid = json!({"root":root,"kind":kind}).to_string();
+            assert!(pages(invalid.as_bytes(), Vec::new()).is_err());
+        }
+        fs::remove_dir_all(root)?;
+        Ok(())
     }
 
     #[test]

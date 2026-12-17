@@ -162,7 +162,7 @@ class _ReportPipe:
             return line
 
 
-class ReportPages:
+class ReportReader:
     """Serialize read-only queries over one private pipe and reuse the Rust index."""
 
     def __init__(self) -> None:
@@ -175,29 +175,29 @@ class ReportPages:
     def page(
         self, root: Path, page: int, selected: str | None, previous: str | None
     ) -> tuple[str, bytes | None]:
-        """Return the Rust validator and serialized body, without decoding evidence."""
+        return self._read(root, previous, page=page, selected=selected)
+
+    def snapshot(self, root: Path, kind: str, previous: str | None) -> tuple[str, bytes | None]:
+        return self._read(root, previous, kind=kind)
+
+    def _read(self, root: Path, previous: str | None, **query: object) -> tuple[str, bytes | None]:
+        """Return the Rust validator and serialized body without decoding the report."""
         if self.binary is None:
             raise FileNotFoundError("Install strix-report or configure STRIX_REPORT_BIN")
         request = json.dumps(
-            {
-                "root": str(root.absolute()),
-                "page": page,
-                "selected": selected,
-                "conditional": True,
-                "previous": previous,
-            }
+            {"root": str(root.absolute()), "conditional": True, "previous": previous, **query}
         )
         frame = self.pipe.exchange(self.binary, request.encode())
         tag, separator, body = frame.removesuffix(b"\n").partition(b"\t")
         if not separator or not re.fullmatch(rb'"[0-9a-f]{16}"', tag):
             self.close()
-            raise ValueError("Invalid findings validator")
+            raise ValueError("Invalid report validator")
         validator = tag.decode("ascii")
         if not body and previous == validator:
             return validator, None
         if not body.startswith(b"{") or not body.endswith(b"}"):
             self.close()
-            raise ValueError("Invalid findings response")
+            raise ValueError("Invalid report response")
         return validator, body
 
 

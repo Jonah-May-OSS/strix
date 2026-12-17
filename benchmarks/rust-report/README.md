@@ -135,3 +135,22 @@ each request. The JSON content hashes matched after normalization.
 An unchanged request now crosses the local pipe to check its validator. The
 native process skips page rendering on a match. The additional round trip
 cost 0.274 ms in this test.
+
+## Authenticated run and report reads on Windows x64
+
+The loopback HTTP test compared 8e36aee3 with a persistent Rust reader for
+run metadata and executive reports. It used a completed run with no agent graph
+and a 32 KiB Markdown report. Each value is the median of three 40-request
+medians after warmup. Every request opened a new connection. The test alternated
+revision order and compared normalized JSON hashes, which matched for both
+artifacts. Unchanged requests returned HTTP 304 with no body.
+
+| Request | Previous | Shared Rust reader |
+| --- | ---: | ---: |
+| Run metadata with viewer fields | 7.934 ms | 2.101 ms |
+| Executive report | 7.429 ms | 2.010 ms |
+| Unchanged executive report | 1.235 ms | 1.768 ms |
+
+The shared reader avoids launching an executable for a full response. Checking
+an unchanged report now adds a local pipe round trip and a digest for small
+files, costing 0.533 ms here.
