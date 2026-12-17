@@ -213,7 +213,7 @@ See the [viewer documentation](https://docs.strix.ai/usage/viewer) for the optio
 
 Platform wheels and standalone releases include [Strix Report](reporting/README.md).
 Use `strix report` to read saved runs without loading the interactive application.
-The same commands are available through the independent `strix-report` binary without Python.
+For a Python-free install, download the [portable `strix-report` package](reporting/README.md#portable-packages).
 
 ```sh
 strix report list
