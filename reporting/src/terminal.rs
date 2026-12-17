@@ -303,8 +303,16 @@ pub fn render(input: &Value) -> Result<Spans> {
 
 /// Read one self-contained snapshot at a time. Flush before waiting for the next.
 pub fn stats_stream(reader: impl std::io::BufRead, mut writer: impl std::io::Write) -> Result<()> {
+    let mut pricing = crate::pricing::Resolver::default();
     for line in reader.lines() {
-        let snapshot: Value = serde_json::from_str(&line?)?;
+        let line = line?;
+        if let Some(input) = line.strip_prefix("pricing\t") {
+            serde_json::to_writer(&mut writer, &pricing.lookup(input)?)?;
+            writer.write_all(b"\n")?;
+            writer.flush()?;
+            continue;
+        }
+        let snapshot: Value = serde_json::from_str(&line)?;
         if !matches!(snapshot["kind"].as_str(), Some("live" | "final")) {
             return Err("expected terminal statistics".into());
         }
