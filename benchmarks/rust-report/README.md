@@ -104,3 +104,16 @@ Run `python -m strix.interface.entrypoint ticket` or `strix-report ticket` with
 `jira reporting/example.json demo-001 --site demo.atlassian.net --project SEC --issue-type Bug`.
 Set `STRIX_REPORT_BIN` to the absolute path of the release executable for both Python launchers.
 These numbers include startup and preview generation only. No request was submitted.
+
+
+## Viewer server import on Windows x64
+
+The median time to import the local viewer server went from 492.8 ms at 53296f90
+to 137.5 ms with the Rust relay client. Median peak process working set at the
+end of import went from 45.2 MiB to 26.7 MiB. Each revision ran in a fresh
+interpreter nine times after one warmup, alternating revision order. Time
+`from strix.interface.viewer import server` with `time.perf_counter()` and query
+`GetProcessMemoryInfo` immediately afterwards. The new import leaves Requests
+and the configuration loader unloaded. Configuration loads on the first relay
+request. These measurements exclude the Rust child, network activity and
+subsequent viewer use.

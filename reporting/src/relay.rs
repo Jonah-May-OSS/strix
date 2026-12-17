@@ -21,21 +21,42 @@ struct Request {
     strict: bool,
 }
 
-fn post(url: &str, strict: bool, body: &[u8]) -> Result<u16> {
+fn request(
+    url: &str,
+    strict: bool,
+    body: &[u8],
+    seconds: u64,
+) -> Result<ureq::http::Response<ureq::Body>> {
     let client = ureq::Agent::config_builder()
         .tls_config(tracker::tls_config(strict).build())
         .https_only(true)
         .max_redirects(0)
         .http_status_as_error(false)
-        .timeout_global(Some(Duration::from_secs(30)))
+        .timeout_global(Some(Duration::from_secs(seconds)))
         .build()
         .new_agent();
-    let response = client
+    Ok(client
         .post(url)
         .header("Content-Type", "application/json")
         .header("Accept", "application/json")
-        .send(body)?;
-    Ok(response.status().as_u16())
+        .send(body)?)
+}
+
+fn post(url: &str, strict: bool, body: &[u8]) -> Result<u16> {
+    Ok(request(url, strict, body, 30)?.status().as_u16())
+}
+
+fn relay_base(app_url: &str) -> Result<&str> {
+    let base = app_url.trim_end_matches('/');
+    let origin = base.strip_prefix("https://").ok_or("HTTPS required")?;
+    if origin.is_empty()
+        || origin.starts_with('/')
+        || origin.contains(['@', '?', '#', '\\'])
+        || origin.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err("invalid relay configuration".into());
+    }
+    Ok(base)
 }
 
 fn deliver(
@@ -43,15 +64,9 @@ fn deliver(
     request: Request,
     send: impl FnOnce(&str, bool, &[u8]) -> Result<u16>,
 ) -> Result<Value> {
-    let base = request.app_url.trim_end_matches('/');
-    let origin = base.strip_prefix("https://").ok_or("HTTPS required")?;
-    if origin.is_empty()
-        || origin.starts_with('/')
-        || origin.contains(['@', '?', '#', '\\'])
-        || origin.chars().any(|c| c.is_whitespace() || c.is_control())
-        || request.token.trim().is_empty()
-    {
-        return Err("invalid relay configuration".into());
+    let base = relay_base(&request.app_url)?;
+    if request.token.trim().is_empty() {
+        return Err("missing viewer token".into());
     }
     let path = root.join("run.json");
     if !path.symlink_metadata()?.is_file() {
@@ -103,7 +118,7 @@ fn deliver(
     Ok(json!({"error":error}))
 }
 
-pub fn run(root: &Path) -> Result<()> {
+fn read_request<T: serde::de::DeserializeOwned>() -> Result<T> {
     if io::stdin().is_terminal() || io::stdout().is_terminal() {
         return Err("private viewer pipes required".into());
     }
@@ -112,7 +127,74 @@ pub fn run(root: &Path) -> Result<()> {
     if data.len() > 65536 {
         return Err("oversized viewer request".into());
     }
-    let request = serde_json::from_slice(&data).map_err(|_| "invalid viewer request")?;
+    serde_json::from_slice(&data).map_err(|_| "invalid viewer request".into())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ViewerRequest {
+    app_url: String,
+    strict: bool,
+    action: Action,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum Action {
+    Start { email: String },
+    Verify { email: String, code: String },
+    Feedback { email: String, message: String },
+}
+
+fn viewer_call(
+    input: ViewerRequest,
+    send: impl FnOnce(&str, bool, &[u8]) -> Result<(u16, Vec<u8>)>,
+) -> Result<Value> {
+    use Action::*;
+    let base = relay_base(&input.app_url)?;
+    let (route, payload) = match &input.action {
+        Start { email } => ("otp/start", json!({"email":email})),
+        Verify { email, code } => ("otp/verify", json!({"email":email, "code":code})),
+        Feedback { email, message } => ("feedback", json!({"email":email, "message":message})),
+    };
+    let url = format!("{base}/api/oss/{route}");
+    let (status, bytes) = send(&url, input.strict, &serde_json::to_vec(&payload)?)?;
+    let data: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+    let error = match (input.action, status) {
+        (Start { .. } | Feedback { .. }, 200) => return Ok(json!({"ok":true})),
+        (Verify { .. }, 200) if data["token"].as_str().is_some_and(|s| !s.is_empty()) => {
+            return Ok(json!({"ok":true, "record":data}))
+        }
+        (Verify { .. }, 403) => "invalid_code",
+        (Start { .. } | Feedback { .. }, 429) => "rate_limited",
+        (Start { .. }, 400) if data["error"] == "work_email_required" => "work_email_required",
+        (Start { .. }, 400) => "invalid_email",
+        (Feedback { .. }, 400) if data["error"] == "invalid_email" => "invalid_email",
+        (Feedback { .. }, 400) => "invalid_message",
+        _ => "unavailable",
+    };
+    Ok(json!({"error":error}))
+}
+
+pub fn viewer() -> Result<()> {
+    let input = read_request()?;
+    let reply = viewer_call(input, |url, strict, body| {
+        let mut response = request(url, strict, body, 15)?;
+        let status = response.status().as_u16();
+        let bytes = response
+            .body_mut()
+            .with_config()
+            .limit(65536)
+            .read_to_vec()?;
+        Ok((status, bytes))
+    })
+    .unwrap_or_else(|_| json!({"error":"unavailable"}));
+    serde_json::to_writer(io::stdout().lock(), &reply)?;
+    Ok(())
+}
+
+pub fn run(root: &Path) -> Result<()> {
+    let request = read_request()?;
     let response =
         deliver(root, request, post).unwrap_or_else(|_| json!({"error":"pdf_generation_failed"}));
     serde_json::to_writer(io::stdout().lock(), &response)?;
@@ -122,6 +204,101 @@ pub fn run(root: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fixture(action: Value) -> ViewerRequest {
+        serde_json::from_value(
+            json!({"app_url":"https://example.invalid/base/","strict":true,"action":action}),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn relay_routes_are_fixed_and_forward_only_expected_fields() {
+        let email = "sample@example.invalid";
+        for (action, route, payload) in [
+            (
+                json!({"kind":"start","email":email}),
+                "otp/start",
+                json!({"email":email}),
+            ),
+            (
+                json!({"kind":"verify","email":email,"code":"fixture"}),
+                "otp/verify",
+                json!({"email":email,"code":"fixture"}),
+            ),
+            (
+                json!({"kind":"feedback","email":email,"message":"sample"}),
+                "feedback",
+                json!({"email":email,"message":"sample"}),
+            ),
+        ] {
+            let reply = viewer_call(fixture(action), |url, strict, body| {
+                assert!(strict);
+                assert_eq!(url, format!("https://example.invalid/base/api/oss/{route}"));
+                assert_eq!(serde_json::from_slice::<Value>(body)?, payload);
+                Ok((
+                    200,
+                    br#"{"token":"sample","expires_at":"2030-01-01T00:00:00Z"}"#.to_vec(),
+                ))
+            })
+            .unwrap();
+            assert_eq!(reply["ok"], true);
+            assert_eq!(reply.get("record").is_some(), route == "otp/verify");
+        }
+    }
+
+    #[test]
+    fn relay_maps_errors_without_echoing_response_text() {
+        for (kind, status, reason, expected) in [
+            ("start", 400, "work_email_required", "work_email_required"),
+            ("start", 400, "other", "invalid_email"),
+            ("start", 429, "other", "rate_limited"),
+            ("verify", 403, "other", "invalid_code"),
+            ("verify", 200, "other", "unavailable"),
+            ("feedback", 429, "other", "rate_limited"),
+            ("feedback", 400, "invalid_email", "invalid_email"),
+            ("feedback", 400, "other", "invalid_message"),
+            ("feedback", 307, "other", "unavailable"),
+            ("start", 500, "other", "unavailable"),
+        ] {
+            let mut action = json!({"kind":kind,"email":"local@example.invalid"});
+            if kind == "verify" {
+                action["code"] = json!("fixture");
+            }
+            if kind == "feedback" {
+                action["message"] = json!("fixture");
+            }
+            let reply = viewer_call(fixture(action), |_, _, _| {
+                Ok((
+                    status,
+                    serde_json::to_vec(&json!({"error":reason,"detail":"private"}))?,
+                ))
+            })
+            .unwrap();
+            assert_eq!(reply, json!({"error":expected}));
+        }
+    }
+
+    #[test]
+    fn invalid_routes_and_insecure_bases_cannot_send() {
+        let action = json!({"kind":"start","email":"fixture"});
+        for base in [
+            "http://example.invalid",
+            "https://",
+            "https://user@example.invalid",
+            "https://example.invalid?x",
+        ] {
+            let mut input = fixture(action.clone());
+            input.app_url = base.into();
+            assert!(viewer_call(input, |_, _, _| panic!("unexpected request")).is_err());
+        }
+        for bad in [
+            json!({"kind":"other","email":"fixture"}),
+            json!({"kind":"start","email":"fixture","url":"other"}),
+        ] {
+            assert!(serde_json::from_value::<Action>(bad).is_err());
+        }
+    }
 
     #[test]
     fn only_ciphertext_reaches_relay() {

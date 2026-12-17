@@ -54,8 +54,7 @@ def saved_data(root: Path, kind: str) -> bytes:
         raise ValueError("Report unavailable") from exc
 
 
-def deliver_report(run_dir: Path, token: str) -> tuple[str, str]:
-    """Send once after the viewer has authorized this completed run."""
+def _relay(args: list[str], payload: dict[str, Any]) -> dict[str, Any]:
     from strix.interface.viewer import auth  # noqa: PLC0415
 
     binary = executable("strix-report", "STRIX_REPORT_BIN")
@@ -66,9 +65,9 @@ def deliver_report(run_dir: Path, token: str) -> tuple[str, str]:
     url = auth.relay_url()
     if mode not in {"0", "1"} or not url.startswith("https://"):
         raise auth.RelayError("strict_tls_unavailable" if mode != "0" else "unavailable")
-    request = json.dumps({"token": token, "app_url": url, "strict": mode == "1"}).encode()
+    request = json.dumps({**payload, "app_url": url, "strict": mode == "1"}).encode()
     try:
-        raw = run_native([str(binary), "deliver", str(run_dir.absolute()), "--submit"], request)
+        raw = run_native([str(binary), *args], request)
         result = json.loads(raw)
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
         # Delivery may already have happened. Do not retry automatically.
@@ -76,10 +75,30 @@ def deliver_report(run_dir: Path, token: str) -> tuple[str, str]:
     if not isinstance(result, dict):
         raise auth.RelayError("unavailable")
     error = result.get("error")
-    if error == "pdf_generation_failed":
+    if args[0] == "deliver" and error == "pdf_generation_failed":
         raise ValueError("Native rendering failed")
     if error:
         raise auth.RelayError(str(error))
+    return result
+
+
+def viewer_relay(**action: str) -> dict[str, Any]:
+    from strix.interface.viewer import auth  # noqa: PLC0415
+
+    try:
+        result = _relay(["viewer-relay"], {"action": action})
+    except FileNotFoundError as exc:
+        raise auth.RelayError("unavailable") from exc
+    if result.get("ok") is not True:
+        raise auth.RelayError("unavailable")
+    return result
+
+
+def deliver_report(run_dir: Path, token: str) -> tuple[str, str]:
+    """Send once after the viewer has authorized this completed run."""
+    from strix.interface.viewer import auth  # noqa: PLC0415
+
+    result = _relay(["deliver", str(run_dir.absolute()), "--submit"], {"token": token})
     password, filename = result.get("password"), result.get("filename")
     if not isinstance(password, str) or len(password) != 32 or not isinstance(filename, str):
         raise auth.RelayError("unavailable")

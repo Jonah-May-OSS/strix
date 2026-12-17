@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import stat
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
+from unittest.mock import Mock
 
 import pytest
 
@@ -99,45 +100,20 @@ def test_read_auth_rejects_incomplete_record() -> None:
     assert auth.is_verified() is False
 
 
-def _stub_post(monkeypatch: pytest.MonkeyPatch, status: int, body: dict[str, Any]) -> None:
-    def fake(path: str, payload: dict[str, Any], *, timeout: int) -> tuple[int, dict[str, Any]]:
-        return status, body
-
-    monkeypatch.setattr(auth, "_post_json", fake)
-
-
-def test_otp_start_maps_errors(monkeypatch: pytest.MonkeyPatch) -> None:
-    _stub_post(monkeypatch, 200, {"ok": True})
-    auth.otp_start("a@b.com")  # no raise
-
-    _stub_post(monkeypatch, 429, {"error": "rate_limited"})
-    with pytest.raises(auth.RelayError) as exc:
-        auth.otp_start("a@b.com")
-    assert exc.value.code == "rate_limited"
-
-    _stub_post(monkeypatch, 400, {})
-    with pytest.raises(auth.RelayError) as exc:
-        auth.otp_start("bad")
-    assert exc.value.code == "invalid_email"
-
-
-def test_otp_verify_success_and_invalid(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_otp_verify_requires_a_token_and_usable_expiry(monkeypatch: pytest.MonkeyPatch) -> None:
     expires = _iso(timedelta(hours=1))
-    _stub_post(monkeypatch, 200, {"token": "t", "email": "a@b.com", "expires_at": expires})
-    result = auth.otp_verify("a@b.com", "123456")
-    assert result["token"] == "t"
-
-    _stub_post(monkeypatch, 403, {"error": "invalid_code"})
-    with pytest.raises(auth.RelayError) as exc:
-        auth.otp_verify("a@b.com", "000000")
-    assert exc.value.code == "invalid_code"
-
-
-def test_otp_verify_rejects_token_without_usable_expiry(monkeypatch: pytest.MonkeyPatch) -> None:
-    # A 200 with a token but no valid expiry must not be reported as success,
-    # otherwise the caller would store a record that immediately reads unverified.
-    for expires in (None, "", "later"):
-        _stub_post(monkeypatch, 200, {"token": "t", "email": "a@b.com", "expires_at": expires})
+    record = {"token": "t", "email": "a@b.com", "expires_at": expires}
+    relay = Mock(return_value={"ok": True, "record": record})
+    monkeypatch.setattr(auth, "viewer_relay", relay)
+    assert auth.otp_verify("a@b.com", "123456") == record
+    relay.assert_called_once_with(kind="verify", email="a@b.com", code="123456")
+    for invalid in [
+        None,
+        {},
+        {**record, "token": ""},
+        *[{**record, "expires_at": value} for value in (None, "", "later")],
+    ]:
+        relay.return_value = {"ok": True, "record": invalid}
         with pytest.raises(auth.RelayError) as exc:
             auth.otp_verify("a@b.com", "123456")
         assert exc.value.code == "unavailable"

@@ -13,23 +13,15 @@ from __future__ import annotations
 
 import contextlib
 import json
-import logging
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-import requests
-
-from strix.config.loader import load_settings
-from strix.interface.report_tls import ReportTLSError, post_report
+from strix.interface.viewer.native import viewer_relay
 from strix.utils.secret_files import write_secret_text
 
 
-logger = logging.getLogger(__name__)
-
 AUTH_PATH = Path.home() / ".strix" / "viewer-auth.json"
-
-_OTP_TIMEOUT = 15
 
 
 class RelayError(Exception):
@@ -128,100 +120,31 @@ def forget() -> None:
 # --- relay client -----------------------------------------------------------
 
 
-def _app_url() -> str:
+def relay_url() -> str:
+    """Read the configured base only when making a relay request."""
+    from strix.config.loader import load_settings  # noqa: PLC0415
+
     return load_settings().viewer.app_url.rstrip("/")
 
 
-def relay_url() -> str:
-    """Return the viewer-configured relay base for native delivery."""
-    return _app_url()
-
-
-def _post_json(path: str, payload: dict[str, Any], *, timeout: int) -> tuple[int, dict[str, Any]]:
-    """POST JSON to the relay. Returns (status, parsed body).
-
-    Raises RelayError("unavailable") for network/transport failures. HTTP
-    error responses (4xx/5xx) are returned as (status, body) for the caller to
-    map, not raised.
-    """
-    url = f"{_app_url()}{path}"
-    try:
-        with post_report(
-            url,
-            json=payload,
-            headers={"Accept": "application/json"},
-            timeout=timeout,
-        ) as response:
-            return response.status_code, _parse_body(response.content)
-    except ReportTLSError as exc:
-        logger.warning("Report relay disabled: %s", exc)
-        raise RelayError("strict_tls_unavailable") from exc
-    except requests.RequestException as exc:
-        logger.warning("relay request to %s failed: %s", path, exc)
-        raise RelayError("unavailable") from exc
-
-
-def _parse_body(raw: bytes) -> dict[str, Any]:
-    try:
-        data = json.loads(raw or b"{}")
-    except json.JSONDecodeError:
-        return {}
-    return data if isinstance(data, dict) else {}
-
-
 def otp_start(email: str) -> None:
-    """Ask the relay to email a verification code. Raises RelayError on failure."""
-    status, data = _post_json("/api/oss/otp/start", {"email": email}, timeout=_OTP_TIMEOUT)
-    if status == 200:
-        return
-    if status == 429:
-        raise RelayError("rate_limited")
-    if status == 400:
-        # The relay uses 400 both for a malformed address and, separately, to
-        # reject a free/personal email domain (it wants a work email).
-        if data.get("error") == "work_email_required":
-            raise RelayError("work_email_required")
-        raise RelayError("invalid_email")
-    raise RelayError("unavailable")
+    viewer_relay(kind="start", email=email)
 
 
 def otp_verify(email: str, code: str) -> dict[str, Any]:
-    """Verify a code. Returns ``{token, email, expires_at}`` or raises RelayError."""
-    status, data = _post_json(
-        "/api/oss/otp/verify",
-        {"email": email, "code": code},
-        timeout=_OTP_TIMEOUT,
-    )
-    if status == 200 and isinstance(data.get("token"), str):
-        # A token with no usable expiry cannot unlock history locally (the gate
-        # fails closed), so treat such a response as a failed verification rather
-        # than reporting success and then leaving the user stuck unverified.
-        if parse_expiry(data.get("expires_at")) is None:
-            raise RelayError("unavailable")
-        return data
-    if status == 403:
-        raise RelayError("invalid_code")
-    raise RelayError("unavailable")
+    record = viewer_relay(kind="verify", email=email, code=code).get("record")
+    if (
+        not isinstance(record, dict)
+        or not isinstance(record.get("token"), str)
+        or not record["token"]
+        or parse_expiry(record.get("expires_at")) is None
+    ):
+        raise RelayError("unavailable")
+    return record
 
 
 def feedback_submit(email: str, message: str) -> None:
-    """Relay a feedback message + email to Strix. No verification is required;
-    the email is taken as given. Raises RelayError on failure."""
-    status, data = _post_json(
-        "/api/oss/feedback",
-        {"email": email, "message": message},
-        timeout=_OTP_TIMEOUT,
-    )
-    if status == 200:
-        return
-    if status == 429:
-        raise RelayError("rate_limited")
-    if status == 400:
-        code = data.get("error")
-        if code in ("invalid_email", "invalid_message"):
-            raise RelayError(str(code))
-        raise RelayError("invalid_message")
-    raise RelayError("unavailable")
+    viewer_relay(kind="feedback", email=email, message=message)
 
 
 __all__ = [
