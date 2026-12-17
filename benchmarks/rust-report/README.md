@@ -181,3 +181,25 @@ Initial publication installs the Markdown directory in one rename. A forced
 rewrite still replaces files individually so unrelated files are preserved.
 That operation regressed by 27.6 ms in this Windows test. The measurements
 exclude scanning, network delivery and browser rendering.
+
+## Streaming export comparison
+
+On Linux x86-64, the 50,000-record fixture produced byte-identical CSV, SARIF and HTML across the three paths below. The baseline is the Unicode release at `c218c772`. The updated Rust exporter borrows strings, escapes directly into the buffered writer and serializes SARIF metadata by reference. The Python 3.15 entry point launches that same updated binary.
+
+| Format | Baseline CPU ms | Updated CPU ms | Wrapper CPU ms | Updated peak KiB | Wrapper peak KiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| CSV | 217.04 | 181.25 | 207.37 | 4,736 | 12,544 |
+| SARIF | 226.07 | 183.82 | 206.43 | 4,864 | 12,544 |
+| HTML | 299.91 | 235.28 | 262.49 | 4,736 | 12,544 |
+
+Build each revision with the locked release command above and save the executables as `before` and `after`. Set `STRIX_REPORT_BIN` to the absolute path of `after`. For each format, compare SHA-256 of stdout before timing. Run the following commands nine times per format, rotating the starting command each round, and take column medians.
+
+```sh
+input="$b/target/report-50000.json"
+format=html  # repeat with csv and sarif
+"$b/target/measure" ./before "$format" "$input"
+"$b/target/measure" ./after "$format" "$input"
+"$b/target/measure" python -c 'from strix.interface import main; main()' report "$format" "$input"
+```
+
+The launcher reports elapsed seconds, CPU seconds and Linux peak RSS in KiB. For the wrapper, peak RSS is the largest individual process peak recorded by `wait4`. It does not sum simultaneous memory use. Both native versions peaked between 4,736 and 4,864 KiB. The main improvement within Rust was CPU time.

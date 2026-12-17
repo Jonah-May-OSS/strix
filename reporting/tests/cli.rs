@@ -204,3 +204,33 @@ fn normalized_keys_are_sorted_recursively() {
         r#"{"critical":0,"high":0,"low":0,"medium":0}"#
     );
 }
+
+#[test]
+fn escapes_adjacent_delimiters_without_splitting_unicode() {
+    let data = json!([{"title":"é\"\"雪\"", "description":"é<>&\"'雪&amp;",
+        "target":"\u{feff} =1","remediation_steps":["a\"","雪"],
+        "evidence":[{"a_b<&":"雪\"'"}]}])
+    .to_string();
+    let html = ok(&["html", "-"], &data);
+    assert!(html.contains("é&lt;&gt;&amp;&quot;&#39;雪&amp;amp;"));
+    assert!(html.contains("<dt>a b&lt;&amp;</dt><dd><span>雪&quot;&#39;</span>"));
+    let csv = ok(&["csv", "-"], &data);
+    assert!(
+        csv.ends_with("\"\",\"é\"\"\"\"雪\"\"\",\"\",\"\",\"\",\"'\u{feff} =1\",\"a\"\"\n雪\"\r\n")
+    );
+}
+
+#[test]
+fn sarif_preserves_metadata_types_and_omits_empty_locations() {
+    let input = r#"[{"id":"é","cwe":"CWE-20","cve":"ignored","cvss":7.5,"severity":"High","title":"A \"quote\""},{}]"#;
+    let doc = parsed(&["sarif", "-"], input);
+    assert_eq!(
+        doc["runs"][0]["results"],
+        json!([
+            {"ruleId":"CWE-20","level":"error","message":{"text":"A \"quote\""},
+             "properties":{"strix":{"id":"é","severity":"High","cvss":7.5}}},
+            {"ruleId":"finding","level":"note","message":{"text":"Untitled finding"},
+             "properties":{"strix":{"id":null,"severity":null,"cvss":null}}}
+        ])
+    );
+}
