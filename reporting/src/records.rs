@@ -75,11 +75,11 @@ fn pretty(input: &str, mut file: impl Write) -> io::Result<()> {
     file.write_all(&out)
 }
 
-fn replace(path: &Path, record: &str) -> io::Result<()> {
+pub(super) fn replace(path: &Path, record: &str) -> io::Result<()> {
     if !is_object(record)? {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "expected run record object",
+            "expected JSON object",
         ));
     }
     let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
@@ -87,7 +87,7 @@ fn replace(path: &Path, record: &str) -> io::Result<()> {
     let mut random = [0; 16];
     getrandom::fill(&mut random).map_err(|_| io::Error::other("missing temporary file entropy"))?;
     let temp = parent.join(format!(
-        ".run.json.{:032x}.tmp",
+        ".strix-record.{:032x}.tmp",
         u128::from_le_bytes(random)
     ));
     let mut file = bundle::output(&temp)?;

@@ -17,8 +17,12 @@ from rich.markup import escape
 import strix.interface.cloud.http as http  # noqa: PLR0402
 from strix.interface.cloud.arguments import CloudArgumentParser
 from strix.interface.cloud.render import emit, json_mode
-from strix.interface.platform_cli import AUTH_PATH, read_record, save_record
-from strix.interface.platform_identity import read_or_create_identity
+from strix.interface.platform_cli import (
+    AUTH_PATH,
+    read_or_create_identity,
+    read_record,
+    save_record,
+)
 from strix.interface.terminal_text import sanitize_terminal_text
 
 

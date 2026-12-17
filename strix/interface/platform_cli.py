@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import subprocess
 import sys
 import time
 import webbrowser
@@ -25,9 +26,9 @@ from rich.panel import Panel
 from rich.text import Text
 
 from strix.config import load_settings
-from strix.interface.platform_identity import read_or_create_identity
 from strix.interface.terminal_text import sanitize_terminal_text
 from strix.interface.url_safety import is_safe_web_url
+from strix.interface.viewer.native import executable, run_native
 from strix.utils.secret_files import write_secret_text
 
 
@@ -60,6 +61,29 @@ def _terminal_markup(value: object) -> str:
 
 def _app_url() -> str:
     return load_settings().viewer.app_url.rstrip("/")
+
+
+def read_or_create_identity(*, device_name: str | None = None) -> dict[str, str]:
+    """Pass only the local storage directory and optional label to the native helper."""
+    binary = executable("strix-report", "STRIX_REPORT_BIN")
+    if binary is None:
+        raise FileNotFoundError("Install strix-report or configure STRIX_REPORT_BIN")
+    payload = json.dumps({"directory": str(AUTH_PATH.parent), "device_name": device_name})
+    try:
+        result = json.loads(run_native([str(binary), "cli-identity"], payload.encode()))
+    except (subprocess.SubprocessError, ValueError) as exc:
+        raise OSError("CLI identity helper failed") from exc
+    if isinstance(result, dict) and "error" in result:
+        raise ValueError(result["error"])
+    if not isinstance(result, dict) or not all(
+        isinstance(result.get(key), str) and result[key]
+        for key in ("client_instance_id", "device_name")
+    ):
+        raise OSError("Invalid CLI identity response")
+    return {
+        "client_instance_id": result["client_instance_id"],
+        "device_name": result["device_name"],
+    }
 
 
 def read_record() -> dict[str, Any] | None:

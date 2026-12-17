@@ -185,3 +185,9 @@ The separate `STRIX_TRANSCRIPT_BIN` setting overrides native replay only. Replay
 export STRIX_REPORT_BIN="$PWD/reporting/target/release/strix-report"
 uv run pytest tests/test_native_transcript.py tests/test_native_pdf.py tests/test_native_report_cli.py
 ```
+
+### Local device identity
+
+Cloud login and stored-session workspace switching use a matching local `strix-report` build to maintain `~/.strix/cli-identity.json`. The helper receives the storage directory and optional device label on stdin. It preserves existing installation IDs and uses a random UUID for new installations. The default label contains the operating system and an ID prefix. It never needs the machine name, platform token or account data.
+
+A sibling `.cli-identity.lock` serializes concurrent initialization. The lock file remains after the helper exits. Identity files are atomically replaced on change with owner-only permissions on Unix. The helper rejects symlink identity files and control characters remaining after whitespace normalization.

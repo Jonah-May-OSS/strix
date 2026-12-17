@@ -9,7 +9,7 @@ import pytest
 import requests
 from rich.console import Console
 
-from strix.interface import cloud, platform_cli, platform_identity
+from strix.interface import cloud, platform_cli
 from strix.interface.cloud import http
 from strix.interface.cloud import session as cloud_session
 
@@ -154,13 +154,23 @@ def test_session_json_errors_preserve_machine_readable_server_details(capsys: An
     }
 
 
-def test_cli_device_identity_is_stable_and_privacy_safe(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_identity_adapter_preserves_legacy_id_without_touching_session(auth_path: Path) -> None:
+    path = auth_path.with_name("cli-identity.json")
+    path.write_text(json.dumps({"client_instance_id": "legacy-id", "device_name": "Original"}))
+    auth_path.write_text("unchanged")
+    updated = platform_cli.read_or_create_identity(device_name="Build laptop")
+    assert updated == {"client_instance_id": "legacy-id", "device_name": "Build laptop"}
+    assert json.loads(path.read_text()) == updated
+    assert auth_path.read_text() == "unchanged"
+    with pytest.raises(ValueError, match="device name"):
+        platform_cli.read_or_create_identity(device_name="x" * 81)
+    assert platform_cli.read_or_create_identity() == updated
+
+
+def test_identity_adapter_fails_closed_without_native_helper(
+    auth_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    path = tmp_path / "cli-identity.json"
-    monkeypatch.setattr(platform_identity, "IDENTITY_PATH", path)
-    first = platform_identity.read_or_create_identity()
-    second = platform_identity.read_or_create_identity(device_name="  Build   laptop  ")
-    assert second["client_instance_id"] == first["client_instance_id"]
-    assert second["device_name"] == "Build laptop"
-    assert path.stat().st_mode & 0o777 == 0o600
+    monkeypatch.setenv("STRIX_REPORT_BIN", "untrusted-relative-file")
+    with pytest.raises(FileNotFoundError, match="STRIX_REPORT_BIN"):
+        platform_cli.read_or_create_identity()
+    assert not auth_path.with_name("cli-identity.json").exists()
