@@ -166,9 +166,9 @@ fn terminal_retains_only_recent_calls_and_updates_by_agent() -> Result<()> {
         json!({"type":"function_call_output","call_id":"same","output":"child"}),
         "4",
     )?;
-    let window = replay.window.as_ref().unwrap();
-    assert_eq!(window.events[0]["data"]["result"], "child");
-    assert_eq!(window.events[0]["version"], 1);
+    let window = replay.window.as_mut().unwrap();
+    assert_eq!(window.events[0].tool_mut()?["data"]["result"], "child");
+    assert_eq!(window.events[0].tool_mut()?["version"], 1);
     // The evicted root call can no longer be updated. Its result starts a new event.
     replay.ingest(
         "root",

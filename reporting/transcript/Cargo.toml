@@ -5,6 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
+serde = { version = "1", features = ["derive"] }
 rusqlite = { version = "0.37", features = ["bundled"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 time = { version = "0.3", features = ["formatting", "parsing", "macros"] }

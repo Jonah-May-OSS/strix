@@ -2,6 +2,7 @@
 #[cfg(test)]
 mod tests;
 use rusqlite::{Connection, OpenFlags};
+use serde::Serialize;
 use serde_json::{json, Value};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -114,11 +115,49 @@ fn attribution(data: &mut Value, name: &str, args: &Value) {
     }
 }
 
+// Chat rows are immutable. Keep their fixed fields inline instead of allocating
+// nested JSON maps for every visible message. Tool results remain editable.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Entry {
+    Chat {
+        id: String,
+        agent_id: String,
+        timestamp: String,
+        #[serde(rename = "type")]
+        kind: &'static str,
+        version: u8,
+        data: Message,
+    },
+    Tool(Value),
+}
+
+#[derive(Serialize)]
+struct Message {
+    role: String,
+    content: String,
+    metadata: Metadata,
+}
+
+#[derive(Serialize)]
+struct Metadata {
+    source: &'static str,
+}
+
+impl Entry {
+    fn tool_mut(&mut self) -> Result<&mut Value> {
+        match self {
+            Self::Tool(value) => Ok(value),
+            Self::Chat { .. } => Err("invalid transcript call index".into()),
+        }
+    }
+}
+
 // The terminal only retains its recent window. Absolute sequence numbers
 // keep IDs stable across evictions and let late results update retained calls.
 struct Window {
     limit: usize,
-    events: VecDeque<Value>,
+    events: VecDeque<Entry>,
     skipped: usize,
     instruction: bool,
 }
@@ -148,11 +187,10 @@ impl Replay {
         }
     }
 
-    fn event(&mut self, agent: &str, kind: &str, at: &str, data: Value) -> Value {
+    fn advance(&mut self) {
         if let Some(window) = &mut self.window {
             if window.events.len() == window.limit {
-                let oldest = window.events.pop_front().unwrap();
-                if oldest["type"] == "tool" {
+                if let Some(Entry::Tool(oldest)) = window.events.pop_front() {
                     self.calls.remove(&(
                         oldest["agent_id"].as_str().unwrap().into(),
                         oldest["data"]["call_id"].as_str().unwrap().into(),
@@ -164,7 +202,6 @@ impl Replay {
             self.chat.push(b',');
         }
         self.count += 1;
-        json!({"id":format!("{kind}_{}",self.count),"agent_id":agent,"timestamp":at,"type":kind,"version":0,"data":data})
     }
 
     fn message(
@@ -173,14 +210,21 @@ impl Replay {
         at: &str,
         role: &str,
         text: &str,
-        source: &str,
+        source: &'static str,
     ) -> Result<()> {
-        let e = self.event(
-            agent,
-            "chat",
-            at,
-            json!({"role":role,"content":text,"metadata":{"source":source}}),
-        );
+        self.advance();
+        let e = Entry::Chat {
+            id: format!("chat_{}", self.count),
+            agent_id: agent.into(),
+            timestamp: at.into(),
+            kind: "chat",
+            version: 0,
+            data: Message {
+                role: role.into(),
+                content: text.into(),
+                metadata: Metadata { source },
+            },
+        };
         if let Some(window) = &mut self.window {
             window.instruction |= source == "user_instruction";
             window.events.push_back(e);
@@ -216,23 +260,23 @@ impl Replay {
         let key = (agent.to_owned(), id.clone());
         let event = if let Some(&i) = self.calls.get(&key) {
             let e = match &mut self.window {
-                Some(window) => &mut window.events[i - window.skipped],
+                Some(window) => window.events[i - window.skipped].tool_mut()?,
                 None => &mut self.tools[i].1,
             };
             e["version"] = json!(e["version"].as_u64().unwrap_or_default() + 1);
             e["timestamp"] = json!(at);
             e
         } else {
-            let e = self.event(
-                agent,
-                "tool",
-                at,
-                json!({"agent_id":agent,"call_id":id,"args":{},"tool_name":"tool"}),
-            );
+            self.advance();
+            let e = json!({
+                "id":format!("tool_{}",self.count),"agent_id":agent,"timestamp":at,
+                "type":"tool","version":0,
+                "data":{"agent_id":agent,"call_id":id,"args":{},"tool_name":"tool"}
+            });
             if let Some(window) = &mut self.window {
                 self.calls.insert(key, self.count - 1);
-                window.events.push_back(e);
-                window.events.back_mut().unwrap()
+                window.events.push_back(Entry::Tool(e));
+                window.events.back_mut().unwrap().tool_mut()?
             } else {
                 self.calls.insert(key, self.tools.len());
                 self.tools.push((self.chat.len(), e));

@@ -206,6 +206,17 @@ The launcher reports elapsed seconds, CPU seconds and Linux peak RSS in KiB. For
 
 ## Saved terminal history
 
-The Windows comparison used a local SQLite database with 50,000 assistant messages from one session. Each message contained its row number and 150 characters of padding. The Go terminal keeps the most recent 10,000 events. After one warmup, the median of five calls to a fresh terminal view's `hydrate_from_run_dir` was 302 ms at `50ea6751` and 213 ms with native replay. The latter includes launching the release binary, transferring the retained events and attaching their live indexes.
+The Windows comparison used a local SQLite database with 50,000 assistant messages from one session. Each message contained its row number and 150 characters of padding. The Go terminal keeps the most recent 10,000 events. After one warmup, the median of five calls to a fresh terminal view's `hydrate_from_run_dir` was 302 ms at `50ea6751` and 120 ms with native replay. The latter includes launching the release binary, transferring the retained events and attaching their live indexes.
 
 Both versions returned the same SHA-256 digest of the retained events serialized with Python's `json.dumps(events, sort_keys=True)`. This measures local history loading only. The full viewer transcript remains uncapped.
+
+### Windows memory measurements
+
+The same fixture was replayed in five fresh Python 3.14 processes per version. A separate observer sampled private bytes using psutil every 4 ms plus sampling overhead, from immediately before hydration until it returned. Each sample summed the Python interpreter and its native child if present. The table shows medians of the per-run observations. Brief spikes can be missed.
+
+| Isolated history reader | Before hydration | Peak during hydration | Peak increase |
+| --- | ---: | ---: | ---: |
+| Python at `50ea6751` | 290.9 MiB | 349.7 MiB | 58.6 MiB |
+| Rust with deferred Python imports | 10.1 MiB | 26.8 MiB | 16.7 MiB |
+
+The Python baseline imported the interactive controller, server and model SDK. The new reader defers those dependencies until live functionality needs them. The full interactive application can still load them. The native child alone peaked at 9.0 MiB, down from 24.0 MiB with the earlier JSON-map event representation. The memory measurements and the uninstrumented wall times above were collected separately.

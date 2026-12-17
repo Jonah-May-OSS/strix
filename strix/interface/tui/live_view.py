@@ -10,10 +10,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from pathlib import Path
 
-from agents.tool import ToolOutputImage
-
 from strix.interface.viewer.native import terminal_history
-from strix.tools.mcp import resolve_mcp_call
 
 
 class TuiLiveView:
@@ -41,6 +38,8 @@ class TuiLiveView:
         server. ``describe_mcp`` resolves with an empty tool, which tells both
         renderers to present the row as inspecting the connection itself.
         """
+        from strix.tools.mcp import resolve_mcp_call  # noqa: PLC0415 - live events only
+
         info = resolve_mcp_call(tool_name, args)
         if info is None:
             return {}
@@ -392,6 +391,8 @@ def _image_url_from_result(result: Any) -> str | None:
             url = result.get("image_url")
             return url if isinstance(url, str) and url.startswith("data:image/") else None
         return None
+    from agents.tool import ToolOutputImage  # noqa: PLC0415 - live SDK objects only
+
     if isinstance(result, ToolOutputImage) and isinstance(result.image_url, str):
         return result.image_url if result.image_url.startswith("data:image/") else None
     return None
