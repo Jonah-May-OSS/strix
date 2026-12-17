@@ -94,6 +94,14 @@ def project_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return output
 
 
+def single_event(previous: bytes, row: dict[str, Any], revision: int) -> tuple[bytes, list[bytes]]:
+    """Project and frame the common one-event update in one pipe exchange."""
+    args = _encode([row, MAX_TERMINAL_EVENTS, PROTOCOL_VERSION, revision])
+    reply = _exchange("single-event", b"[" + previous + b"," + args[1:])
+    index, *frames = reply.split(b"\t")
+    return index, frames
+
+
 def collection_diff(
     name: str, rows: list[dict[str, Any]], previous: bytes | None
 ) -> tuple[bytes, bool, list[dict[str, Any]]]:

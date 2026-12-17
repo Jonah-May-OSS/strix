@@ -247,12 +247,12 @@ Reassembled rows matched by SHA-256 in all three cases. The two paths produced t
 
 ## Terminal collection change detection
 
-Windows, warm release worker. Compared the server from `b760a093` with the new server in one Python process, both using the same worker. Each controller held 5,000 fixed-timestamp user messages with 1,000 ASCII characters plus a sequence number and the application's generated event IDs. The test captured encoded frames before socket I/O. SHA-256 matched across implementations for the bootstrap and for the full stream after 31 appends.
+Windows, warm release worker. Alternated the server, controller and live view from `b760a093` with the updated versions twice in one Python process, using the same worker. Both rounds are shown. Each controller held 5,000 fixed-timestamp user messages with 1,000 ASCII characters plus a sequence number and the application's generated event IDs. The test captured encoded frames before socket I/O. SHA-256 matched across implementations for the bootstrap and for the full stream after 31 appends.
 
 | Measurement | Previous server | Rust change detection |
 | --- | ---: | ---: |
-| Initial event delivery, median of 7 after warm-up | 353.21 ms | 174.38 ms |
-| Append one event at capacity, median of 30 after warm-up | 0.740 ms | 1.576 ms |
-| Retained event collection state after bootstrap | 16,206,367 B | 59,292 B |
+| Initial event delivery, median of 7 after warm-up | 283.07 / 270.01 ms | 161.69 / 143.73 ms |
+| Append one event at capacity, median of 30 after warm-up | 0.629 / 0.623 ms | 0.460 / 0.487 ms |
+| Retained event collection state after bootstrap | 16,206,367 B | 59,292 / 59,276 B |
 
-The state measurement recursively sums Python `sys.getsizeof` for the server's event collection state, counting each object once. It excludes the live event source, transient buffers and worker memory. It cannot establish a process-wide RAM saving. Initial delivery avoids duplicate projection. Incremental updates now send the ordered ID list to the worker, adding about 0.84 ms in this test.
+The state measurement recursively sums Python `sys.getsizeof` for the server's event collection state, counting each object once. It excludes the live event source, transient buffers and worker memory. It cannot establish a process-wide RAM saving. Initial delivery avoids duplicate projection. The initial Rust implementation at `07e76e9e` took 1.576 ms per append. The revised version sends one request per single event, borrows IDs from the input and reads only the changed suffix of the live event index.

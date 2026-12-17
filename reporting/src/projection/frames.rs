@@ -85,7 +85,25 @@ impl Batch {
 }
 
 pub(super) fn render(input: &str) -> Result<Vec<u8>> {
-    let mut batch: Batch = serde_json::from_str(input)?;
+    render_batch(serde_json::from_str(input)?, input.len())
+}
+
+pub(super) fn event_delta(version: u64, revision: u64, rows: Vec<Value>) -> Result<Vec<u8>> {
+    render_batch(
+        Batch {
+            version,
+            collection: "events".into(),
+            revision: revision.checked_add(1).ok_or("revision overflow")?,
+            base_revision: Some(revision),
+            offset: 0,
+            total: rows.len(),
+            rows,
+        },
+        0,
+    )
+}
+
+fn render_batch(mut batch: Batch, size_hint: usize) -> Result<Vec<u8>> {
     if batch.offset > batch.total
         || batch.rows.len() > batch.total - batch.offset
         || (batch.rows.is_empty() && batch.total != 0)
@@ -102,7 +120,7 @@ pub(super) fn render(input: &str) -> Result<Vec<u8>> {
         }
         *row = copy(row, None, 0);
     }
-    let mut out = Vec::with_capacity(input.len() + 256);
+    let mut out = Vec::with_capacity(size_hint + 256);
     batch.encode(batch.offset, &batch.rows, &mut out)?;
     Ok(out)
 }

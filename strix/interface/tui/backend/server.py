@@ -11,7 +11,13 @@ from collections import deque
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from strix.interface.tui.backend.projection import collection_diff, collection_frames, wire_bytes
+from strix.interface.tui.backend.projection import (
+    collection_diff,
+    collection_frames,
+    project_items,
+    single_event,
+    wire_bytes,
+)
 from strix.interface.tui.backend.protocol import (
     MAX_COLLECTION_FRAME_BYTES,
     MAX_COMMAND_BYTES,
@@ -311,18 +317,31 @@ class TuiBackendServer:
         base_revision: int | None = None,
     ) -> None:
         for raw in collection_frames(name, revision, values, base_revision):
-            if not raw or len(raw) > MAX_COLLECTION_FRAME_BYTES:
-                raise _MessageTooLargeError("Invalid terminal collection frame size")
-            await self._send_raw(raw)
+            await self._send_collection_frame(raw)
+
+    async def _send_collection_frame(self, raw: bytes) -> None:
+        if not raw or len(raw) > MAX_COLLECTION_FRAME_BYTES:
+            raise _MessageTooLargeError("Invalid terminal collection frame size")
+        await self._send_raw(raw)
 
     async def _send_collection_if_changed(self, name: str, *, resync: bool = False) -> None:
         state = self._collections[name]
         cursor: int | None
         previous = None if resync else state.index
         if previous is not None and state.source_cursor is not None:
-            cursor, rows = self.controller.collection_changes(name, state.source_cursor)
+            cursor, events = self.controller.event_changes(state.source_cursor)
             if cursor == state.source_cursor:
                 return
+            if len(events) == 1:
+                index, frames = single_event(previous, events[0], state.revision)
+                for raw in frames:
+                    await self._send_collection_frame(raw)
+                if frames:
+                    state.revision += 1
+                state.index = index
+                state.source_cursor = cursor
+                return
+            rows = project_items(events)
         else:
             cursor, rows = self.controller.collection_snapshot(name)
 

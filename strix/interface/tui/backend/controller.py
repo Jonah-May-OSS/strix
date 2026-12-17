@@ -305,16 +305,10 @@ class TuiController:
             return cursor, project_items(events)
         return None, self.collection(name)
 
-    def collection_changes(
-        self,
-        name: str,
-        cursor: int,
-    ) -> tuple[int, list[dict[str, Any]]]:
-        """Return event upserts since a monotonic source cursor."""
-        if name != "events":
-            raise ValueError(f"Collection {name!r} does not expose incremental changes")
+    def event_changes(self, cursor: int) -> tuple[int, list[dict[str, Any]]]:
+        """Return changed source rows for the native terminal projection."""
         next_cursor, events = self.live_view.event_changes_since(cursor)
-        return next_cursor, project_items(events[-MAX_TERMINAL_EVENTS:])
+        return next_cursor, events[-MAX_TERMINAL_EVENTS:]
 
     async def handle(self, command: str, payload: dict[str, Any]) -> dict[str, Any]:
         handlers = {

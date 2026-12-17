@@ -12,6 +12,7 @@ import pytest
 from agents.tool import ToolOutputImage
 
 from strix.config.settings import DEFAULT_MAX_TURNS
+from strix.interface.tui.backend import projection
 from strix.interface.tui.backend.controller import TuiController
 from strix.interface.tui.backend.protocol import (
     MAX_COMMAND_BYTES,
@@ -439,6 +440,20 @@ async def test_agents_collection_has_no_state_cap_and_sends_delete_and_resync() 
         await server.close()
 
 
+def test_changed_events_keep_latest_edit_order_and_skip_unchanged_rows() -> None:
+    view = TuiController(args()).live_view
+    for text in ("before", "first", "second"):
+        view.record_user_message("demo", text)
+    cursor, rows = view.event_snapshot()
+    view._bump_event(rows[1])
+    view._bump_event(rows[2])
+    view._bump_event(rows[1])
+    latest, changed = view.event_changes_since(cursor)
+    assert changed == [rows[2], rows[1]]
+    assert view.event_changes_since(latest) == (latest, [])
+    assert view.event_snapshot()[1] == rows
+
+
 @pytest.mark.asyncio
 async def test_failed_event_delivery_does_not_advance_native_index(
     monkeypatch: pytest.MonkeyPatch,
@@ -458,6 +473,8 @@ async def test_failed_event_delivery_does_not_advance_native_index(
     controller.live_view.record_user_message("demo", "next private message")
     with pytest.raises(ConnectionError):
         await server._send_collection_if_changed("events")
+    # A replacement worker must be able to retry using only the committed index.
+    projection._pipe.close()
     await server._send_collection_if_changed("events")
     assert len(frames) == 3
     assert frames[1] == frames[2]

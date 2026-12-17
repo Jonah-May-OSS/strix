@@ -1,8 +1,9 @@
 //! Stateless change plans. The caller commits the returned index only after delivery.
 use crate::Result;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 type Index = Vec<(String, String)>;
@@ -81,30 +82,74 @@ pub(super) fn snapshot(input: &str) -> Result<Vec<u8>> {
     response(current, bootstrap, changes)
 }
 
-pub(super) fn events(input: &str) -> Result<Vec<u8>> {
-    // The source cursor already selects changed events. Retain only ordered IDs.
-    let (previous, ids, limit): (Option<Vec<String>>, Vec<Value>, usize) =
-        serde_json::from_str(input)?;
-    let bootstrap = previous.is_none();
-    let mut order = previous.unwrap_or_default();
-    let mut seen: HashSet<_> = order.iter().cloned().collect();
+// Borrow unescaped IDs directly from the input rather than allocating one
+// string for each of the 5,000 events on every update.
+#[derive(Deserialize, Serialize, Hash, PartialEq, Eq, Clone)]
+struct Id<'a>(#[serde(borrow)] Cow<'a, str>);
+
+fn event_plan<'a>(
+    order: &mut Vec<Id<'a>>,
+    ids: impl ExactSizeIterator<Item = Option<&'a str>>,
+    limit: usize,
+) -> Vec<Change> {
+    // Searching the ordered slice once costs less than building a full set.
+    let mut seen = (ids.len() > 1).then(|| order.iter().cloned().collect::<HashSet<_>>());
     let mut changes = Vec::new();
-    for (item, id) in ids.into_iter().enumerate() {
-        if let Value::String(id) = id {
-            if !id.is_empty() {
-                if seen.insert(id.clone()) {
-                    order.push(id);
-                }
-                changes.push(Upsert { item });
-            }
+    for (item, id) in ids.enumerate() {
+        let Some(id) = id.filter(|id| !id.is_empty()) else {
+            continue;
+        };
+        let id = Id(Cow::Borrowed(id));
+        let new = match &mut seen {
+            Some(set) => set.insert(id.clone()),
+            None => !order.contains(&id),
+        };
+        if new {
+            order.push(id);
         }
+        changes.push(Upsert { item });
     }
     let excess = order.len().saturating_sub(limit);
-    if bootstrap && excess > 0 {
+    changes.extend(order.drain(..excess).map(|id| Delete {
+        id: id.0.into_owned(),
+    }));
+    changes
+}
+
+pub(super) fn events(input: &str) -> Result<Vec<u8>> {
+    let (previous, ids, limit): (Option<Vec<Id>>, Vec<Value>, usize) = serde_json::from_str(input)?;
+    let bootstrap = previous.is_none();
+    let mut order = previous.unwrap_or_default();
+    let changes = event_plan(&mut order, ids.iter().map(Value::as_str), limit);
+    if bootstrap && changes.iter().any(|op| matches!(op, Delete { .. })) {
         return Err("event snapshot exceeds terminal history limit".into());
     }
-    changes.extend(order.drain(..excess).map(|id| Delete { id }));
     response(order, bootstrap, changes)
+}
+
+// A single changed event can be projected, compared and framed in one request.
+// Larger updates still use the bounded batch protocol.
+pub(super) fn single_event(input: &str) -> Result<Vec<u8>> {
+    let (mut order, row, limit, version, revision): (Vec<Id>, Value, usize, u64, u64) =
+        serde_json::from_str(input)?;
+    if !row.is_object() {
+        return Err("expected event object".into());
+    }
+    let row = super::item(&row)?;
+    let changes = event_plan(&mut order, std::iter::once(row["id"].as_str()), limit);
+    let mut output = serde_json::to_vec(&order)?;
+    if !changes.is_empty() {
+        let mut ops = Vec::new();
+        for change in changes {
+            ops.push(match change {
+                Upsert { .. } => serde_json::json!({"op":"upsert","item":row}),
+                Delete { id } => serde_json::json!({"op":"delete","id":id}),
+            });
+        }
+        output.push(b'\t');
+        output.extend(super::frames::event_delta(version, revision, ops)?);
+    }
+    Ok(output)
 }
 
 #[cfg(test)]
@@ -115,6 +160,32 @@ mod tests {
     fn read(raw: Vec<u8>) -> Result<(Value, Value)> {
         let (index, plan) = std::str::from_utf8(&raw)?.split_once('\t').unwrap();
         Ok((serde_json::from_str(index)?, serde_json::from_str(plan)?))
+    }
+
+    #[test]
+    fn single_event_matches_batch_projection_and_eviction() -> Result<()> {
+        let previous = json!(["first", "quoted\"id"]);
+        for id in ["quoted\"id", "new"] {
+            let row = json!({"id":id, "data":{"text":"雪\t\n\u{1b}[31mred\u{1b}[0m"}});
+            let (ids, frame) = read(single_event(&json!([previous, row, 2, 3, 7]).to_string())?)?;
+            let (batch_ids, _) = read(events(&json!([previous, [id], 2]).to_string())?)?;
+            assert_eq!(ids, batch_ids);
+            let projected = crate::projection::item(&row)?;
+            let mut ops = vec![json!({"op":"upsert","item":projected})];
+            if id == "new" {
+                ops.push(json!({"op":"delete","id":"first"}));
+            }
+            assert_eq!(
+                frame,
+                json!({"version":3,"type":"collection_delta","payload":{
+                    "collection":"events","base_revision":7,"revision":8,"cursor":0,
+                    "next_cursor":ops.len(),"done":true,"operations":ops
+                }})
+            );
+        }
+        assert_eq!(single_event(r#"[["a"],{},2,3,7]"#)?, br#"["a"]"#);
+        assert!(single_event(r#"[[],null,2,3,7]"#).is_err());
+        Ok(())
     }
 
     #[test]
