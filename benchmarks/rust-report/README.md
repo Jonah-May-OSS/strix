@@ -203,3 +203,9 @@ format=html  # repeat with csv and sarif
 ```
 
 The launcher reports elapsed seconds, CPU seconds and Linux peak RSS in KiB. For the wrapper, peak RSS is the largest individual process peak recorded by `wait4`. It does not sum simultaneous memory use. Both native versions peaked between 4,736 and 4,864 KiB. The main improvement within Rust was CPU time.
+
+## Saved terminal history
+
+The Windows comparison used a local SQLite database with 50,000 assistant messages from one session. Each message contained its row number and 150 characters of padding. The Go terminal keeps the most recent 10,000 events. After one warmup, the median of five calls to a fresh terminal view's `hydrate_from_run_dir` was 302 ms at `50ea6751` and 213 ms with native replay. The latter includes launching the release binary, transferring the retained events and attaching their live indexes.
+
+Both versions returned the same SHA-256 digest of the retained events serialized with Python's `json.dumps(events, sort_keys=True)`. This measures local history loading only. The full viewer transcript remains uncapped.

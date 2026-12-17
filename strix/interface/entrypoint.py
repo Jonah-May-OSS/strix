@@ -25,6 +25,7 @@ def run_report(argv: list[str]) -> int:
     if argv and argv[0] in {
         "shell-completions",
         "history-picker",
+        "tui-history",
         "deliver",
         "viewer-pages",
         "viewer-data",

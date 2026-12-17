@@ -18,11 +18,7 @@ import pytest
 from strix.core import execution
 from strix.core.paths import runtime_state_dir
 from strix.interface.tui.backend.live_view import TuiLiveView as GoTuiLiveView
-from strix.interface.tui.live_view import (
-    _INTERNAL_TURN_PREFIXES,
-    TuiLiveView,
-    _is_internal_agent_turn,
-)
+from strix.interface.tui.live_view import TuiLiveView
 
 
 if TYPE_CHECKING:
@@ -193,24 +189,6 @@ def test_resume_treats_each_agents_first_user_turn_as_its_task(tmp_path: Path) -
     assert _user_messages(view) == ["also try the password reset"]
 
 
-def test_internal_turn_classifier_matches_every_injected_form() -> None:
-    for content in (
-        # Coordinator deliveries, which wrap the stall, terminal and budget notices.
-        "[Message from recon (a1) | type=information | priority=normal]\nfound it",
-        "[Message from recon (a1) | type=stalled | priority=high]\n[Agent stalled] recon (a1)",
-        "[Message from system (system) | type=budget_extended | priority=normal]\n"
-        "[Budget] extended",
-        # Budget warnings, the only notices injected without a wrapper.
-        "[NOTICE] Turn budget: 350/500 used (70%).",
-        "[URGENT] Scan cost budget: $9.50/$10.00 spent (95%).",
-        "[CRITICAL] Turn budget: 480/500 used (96%).",
-        "== Inherited context from parent (background only) ==",
-        "Your previous message ended a turn without a tool call.",
-        "Your previous response ended the autonomous run without a lifecycle tool call.",
-    ):
-        assert _is_internal_agent_turn(content), content
-
-
 def _injected_strings(module: ModuleType) -> list[str]:
     """Every string a module can inject, and nothing it merely mentions.
 
@@ -244,37 +222,37 @@ def _injected_strings(module: ModuleType) -> list[str]:
     return literals
 
 
-def test_internal_turn_prefixes_still_match_what_is_injected() -> None:
-    """The classifier copies sentences out of another module, so they can drift.
-
-    Both nudges are written inline in strix.core.execution, so there is nothing to
-    import and compare against. Read them back out of what that module can inject.
-    """
-    injected = _injected_strings(execution)
-    nudges = [prefix for prefix in _INTERNAL_TURN_PREFIXES if prefix.startswith("Your previous")]
-    assert nudges, "the no-tool-call nudges are no longer in the classifier"
-    for nudge in nudges:
-        assert any(nudge in literal for literal in injected), (
-            f"the classifier expects {nudge!r}, which strix.core.execution no longer "
-            f"injects. A resumed scan would show that nudge as the user's own message."
-        )
+def test_internal_turn_prefixes_still_match_what_is_injected(tmp_path: Path) -> None:
+    """Replay the real application nudges through the native classifier."""
+    nudges = {text for text in _injected_strings(execution) if text.startswith("Your previous")}
+    assert len(nudges) >= 2
+    items = [{"role": "user", "content": text} for text in ["task", *nudges, "typed"]]
+    _write_run(tmp_path, items)
+    view = TuiLiveView()
+    view.hydrate_from_run_dir(tmp_path)
+    assert _user_messages(view) == ["typed"]
 
 
-def test_internal_turn_classifier_keeps_bracketed_user_text() -> None:
-    """A leading bracket is not enough: typed text often starts with one."""
-    for content in (
-        '[{"id": 1, "role": "admin"}, {"id": 2}]',
-        "[link](https://example.com) check this endpoint",
-        "[URGENT] stop testing the admin panel",
-        "[2026-01-01 12:00:03] ERROR auth failed - look into this",
-        "[note] creds are admin:hunter2",
-        "[Agent] can you check this?",
-        "[]",
-        "check the coupon endpoint next",
-        "Use creds admin:hunter2 for the login form",
-        "stop",
-    ):
-        assert not _is_internal_agent_turn(content), content
+def test_terminal_tail_and_live_updates_share_the_same_event_index(tmp_path: Path) -> None:
+    _write_run(
+        tmp_path,
+        [
+            {"role": "assistant", "content": "expired"},
+            {"type": "function_call", "name": "sample", "call_id": "saved"},
+            {"role": "assistant", "content": "still visible"},
+        ],
+    )
+    view = GoTuiLiveView()
+    view._history_limit = 2
+    view.hydrate_from_run_dir(tmp_path)
+    cursor, events = view.event_snapshot()
+    assert [event["id"] for event in events] == ["tool_2", "chat_3"]
+    view._record_tool_output_data("root", {"call_id": "saved", "output": "done"})
+    _, changed = view.event_changes_since(cursor)
+    assert changed == [events[0]]
+    assert changed[0]["data"]["result"] == "done"
+    view.record_user_message("root", "follow-up")
+    assert view.events[-1]["id"] == "chat_4"
 
 
 @pytest.mark.parametrize("view_class", [TuiLiveView, GoTuiLiveView])

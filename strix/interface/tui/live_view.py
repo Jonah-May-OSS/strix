@@ -1,4 +1,4 @@
-"""TUI-owned projection of SDK session history and stream events."""
+"""Live terminal events and their connection to native saved history."""
 
 from __future__ import annotations
 
@@ -12,12 +12,13 @@ if TYPE_CHECKING:
 
 from agents.tool import ToolOutputImage
 
-from strix.core.paths import runtime_state_dir
-from strix.interface.tui.history import load_session_history
+from strix.interface.viewer.native import terminal_history
 from strix.tools.mcp import resolve_mcp_call
 
 
 class TuiLiveView:
+    _history_limit = 0  # Unbounded for clients without a rolling window.
+
     def __init__(self) -> None:
         self.agents: dict[str, dict[str, Any]] = {}
         self.events: list[dict[str, Any]] = []
@@ -89,70 +90,26 @@ class TuiLiveView:
         return True
 
     def hydrate_from_run_dir(self, run_dir: Path) -> None:
-        # Armed before the agents are added so the root agent's arrival puts the
-        # user's opening message ahead of the replayed history.
-        self._load_run_record(run_dir)
-        state_dir = runtime_state_dir(run_dir)
-        agents_path = state_dir / "agents.json"
-        if not agents_path.exists():
-            return
-        try:
-            agents_data = json.loads(agents_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            return
-        statuses = agents_data.get("statuses") or {}
-        names = agents_data.get("names") or {}
-        parent_of = agents_data.get("parent_of") or {}
-        errors = agents_data.get("errors") or {}
-        if not isinstance(statuses, dict):
-            return
-        for agent_id, status in statuses.items():
-            if not isinstance(agent_id, str):
-                continue
+        """Attach a native replay to the live UI's event and tool indexes."""
+        agents, events, skipped, instruction = terminal_history(run_dir, self._history_limit)
+        for agent in agents:
             self.upsert_agent(
-                agent_id,
-                name=names.get(agent_id, agent_id) if isinstance(names, dict) else agent_id,
-                parent_id=parent_of.get(agent_id) if isinstance(parent_of, dict) else None,
-                status=str(status),
-                error_message=errors.get(agent_id) if isinstance(errors, dict) else None,
+                agent["id"],
+                name=agent["name"],
+                parent_id=agent["parent_id"],
+                status=agent["status"],
+                error_message=agent.get("error_message"),
             )
-        # Ahead of the replayed history, so it opens the transcript.
+        self._user_instruction_shown |= instruction
         self.flush_user_instruction()
-        self._hydrate_sdk_session_history(run_dir, statuses.keys())
-
-    def _load_run_record(self, run_dir: Path) -> None:
-        """Take the user's opening message off the record."""
-        try:
-            record = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            return
-        if not isinstance(record, dict):
-            return
-        instruction = record.get("user_instruction")
-        if not isinstance(instruction, str):
-            return
-        start_time = record.get("start_time")
-        # Stamped with the run's start so it sorts ahead of replayed history.
-        self.set_user_instruction(
-            instruction,
-            timestamp=start_time if isinstance(start_time, str) else None,
-        )
-
-    def _hydrate_sdk_session_history(self, run_dir: Path, agent_ids: Any) -> None:
-        # An agent's first user turn is the task it was launched with, not
-        # something the user typed at it, so it is replayed as context rather
-        # than as a message.
-        tasked: set[str] = set()
-        for agent_id, item, timestamp in load_session_history(run_dir, agent_ids):
-            first_user_turn = agent_id not in tasked
-            if item.get("role") == "user" and item.get("type") in {None, "message"}:
-                tasked.add(agent_id)
-            self._ingest_session_history_item(
-                agent_id,
-                item,
-                timestamp=timestamp,
-                first_user_turn=first_user_turn,
-            )
+        self._next_event_id += skipped
+        for saved in events:
+            data = saved["data"]
+            agent_id = saved["agent_id"]
+            event = self._append_event(agent_id, saved["type"], data, timestamp=saved["timestamp"])
+            event["version"] = saved["version"]
+            if saved["type"] == "tool":
+                self._tool_event_by_agent_and_call_id[agent_id, data["call_id"]] = event
 
     def upsert_agent(
         self,
@@ -236,61 +193,6 @@ class TuiLiveView:
             delta = getattr(data, "delta", "")
             if delta:
                 self._record_assistant_message(agent_id, str(delta), final=False)
-
-    def _ingest_session_history_item(
-        self,
-        agent_id: str,
-        item: dict[str, Any],
-        *,
-        timestamp: str,
-        first_user_turn: bool = False,
-    ) -> None:
-        item_type = item.get("type")
-        role = item.get("role")
-        if role in {"user", "assistant"} and (item_type in {None, "message"}):
-            content = _session_message_text(item)
-            if not content:
-                return
-            # A live run only shows what the user actually typed; the agent's
-            # task and the guidance the system feeds it stay out of the
-            # transcript. Replayed history has to make the same distinction, or
-            # resuming attributes all of it to the user.
-            if role == "user" and (first_user_turn or _is_internal_agent_turn(content)):
-                return
-            self._append_event(
-                agent_id,
-                "chat",
-                {
-                    "role": role,
-                    "content": content,
-                    "metadata": {"source": "sdk_session"},
-                },
-                timestamp=timestamp,
-            )
-            return
-
-        if item_type == "function_call":
-            self._record_tool_call_data(
-                agent_id,
-                {
-                    "call_id": str(item.get("call_id") or item.get("id") or ""),
-                    "tool_name": str(item.get("name") or "tool"),
-                    "args": _parse_json_object(item.get("arguments")),
-                },
-                timestamp=timestamp,
-            )
-            return
-
-        if item_type == "function_call_output":
-            self._record_tool_output_data(
-                agent_id,
-                {
-                    "call_id": str(item.get("call_id") or item.get("id") or ""),
-                    "tool_name": "tool",
-                    "output": item.get("output"),
-                },
-                timestamp=timestamp,
-            )
 
     def _record_assistant_message(self, agent_id: str, content: str, *, final: bool) -> None:
         if not content:
@@ -436,39 +338,6 @@ def _sdk_tool_output_data(item: Any) -> dict[str, Any]:
 def _sdk_message_text(item: Any) -> str:
     raw = getattr(item, "raw_item", None)
     return _message_content_text(_raw_field(raw, "content", []))
-
-
-def _session_message_text(item: dict[str, Any]) -> str:
-    return _message_content_text(item.get("content", ""))
-
-
-# Guidance the system feeds an agent is injected as a user turn, which is the
-# same shape a typed message takes, so replayed history cannot tell them apart by
-# role alone. These are the exact openings it arrives with. Matching the full
-# opening rather than just a leading bracket keeps pasted JSON, markdown links and
-# a typed "[URGENT] stop" out of it.
-_INTERNAL_TURN_PREFIXES = (
-    # strix.core.agents._message_to_session_item: everything the coordinator
-    # delivers from another agent or from the system, which wraps the stall,
-    # terminal and budget-extension notices in strix.core.execution too.
-    "[Message from ",
-    # strix.core.inputs.child_initial_input: a subagent's parent context.
-    "== Inherited context from parent",
-    # strix.core.execution: the no-tool-call recovery nudge, both modes.
-    "Your previous message ended a turn without a tool call.",
-    "Your previous response ended the autonomous run without a lifecycle tool call.",
-    # strix.core.hooks: budget warnings, the only notices injected unwrapped.
-    *(
-        f"[{label}] {subject}"
-        for label in ("NOTICE", "URGENT", "CRITICAL")
-        for subject in ("Turn budget:", "Scan cost budget:")
-    ),
-)
-
-
-def _is_internal_agent_turn(content: str) -> bool:
-    """Report whether a replayed user turn is system guidance, not a typed message."""
-    return content.lstrip().startswith(_INTERNAL_TURN_PREFIXES)
 
 
 def _message_content_text(content: Any) -> str:

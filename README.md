@@ -78,11 +78,13 @@ Use an absolute path to a trusted build. Editable installs use this setting to l
 - **Shell completion** — Run `strix completions bash`, `strix completions zsh` or `strix completions fish` to print the shell integration. Candidate selection is local.
 - **Saved-run picker** — In an interactive terminal, `strix --resume` opens the picker. Type to filter by name, title, target or status. Use arrows, Page Up, Page Down, Home or End to move. Escape clears a search, then cancels. Enter resumes the highlighted run if saved state is available.
 
+The terminal and web viewer share a read-only Rust transcript reader. The terminal keeps the most recent 10,000 events. Open the web viewer to read the full saved transcript.
+
 ## Development and tests
 
 | Component | Responsibility |
 | --- | --- |
-| [Rust](reporting/src/) | Saved reports, issue payloads, shell completions and the inline history picker |
+| [Rust](reporting/src/) | Saved reports, issue payloads, shell completions, the inline picker and saved transcript replay |
 | [Python](strix/) | Application lifecycle, authentication, run state and integration with native tools |
 | [Go](strix/interface/tui/) | Full-screen terminal interface |
 

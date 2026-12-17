@@ -11,7 +11,7 @@ use std::{
     sync::Mutex,
     time::SystemTime,
 };
-pub use strix_transcript::replay;
+pub use strix_transcript::{replay, terminal_history};
 use tiny_http::{Header, Method, Request, Response, Server};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
