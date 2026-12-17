@@ -12,13 +12,13 @@ import pytest
 from agents.tool import ToolOutputImage
 
 from strix.config.settings import DEFAULT_MAX_TURNS
+from strix.interface.tui.backend import projection
 from strix.interface.tui.backend.controller import TuiController
 from strix.interface.tui.backend.protocol import (
     MAX_COMMAND_BYTES,
     PROTOCOL_CAPABILITIES,
     PROTOCOL_VERSION,
     ProtocolHandshakeError,
-    envelope,
 )
 from strix.interface.tui.backend.server import TuiBackendServer
 from strix.interface.tui.live_view import TuiLiveView
@@ -212,34 +212,39 @@ def test_cached_state_is_isolated_and_refreshes_after_changes() -> None:
     assert controller.snapshot()["targets"] == ["original", "new"]
 
 
-def test_unicode_heavy_setup_state_stays_within_control_frame_limit() -> None:
+@pytest.mark.asyncio
+async def test_state_retries_and_skips_equivalent_changes(monkeypatch: pytest.MonkeyPatch) -> None:
     controller = TuiController(args())
-    controller.instruction = "🔒" * 10_000
-    controller.targets = [f"https://例え.{index}/" + "界" * 500 for index in range(20)]
-    controller.error = "失" * 10_000
-    controller.messages = [
-        {"id": str(index), "text": "警" * 10_000, "level": "warning"} for index in range(10)
-    ]
-    controller.report_state = cast(
-        "Any",
-        SimpleNamespace(
-            caido_url="https://例え.example/" + "道" * 10_000,
-            get_total_llm_usage=lambda: {
-                "total_tokens": 720_400,
-                "cost": 20.0,
-                **{f"model-{index}": "🔒" * 10_000 for index in range(20)},
-            },
-        ),
-    )
+    usage = {"total_tokens": 1, "cost": 2}
+    controller.report_state = cast("Any", SimpleNamespace(get_total_llm_usage=lambda: usage))
     server = TuiBackendServer(controller)
+    sent: list[bytes] = []
 
-    snapshot = controller.snapshot()
-    encoded = server._encode(envelope("state", {"revision": 1, "state": snapshot}))
+    async def capture(raw: bytes) -> None:
+        sent.append(raw)
+        if len(sent) == 1:
+            raise ConnectionError
 
-    assert len(encoded) <= MAX_COMMAND_BYTES
-    assert "🔒".encode() in encoded
-    assert snapshot["projection_truncated"] is True
-    assert snapshot["usage"] == {"total_tokens": 720_400, "cost": 20.0}
+    monkeypatch.setattr(server, "_send_raw", capture)
+    with pytest.raises(ConnectionError):
+        await server._send_state_if_changed()
+    await server._send_state_if_changed()
+    assert sent[0] == sent[1]
+    assert json.loads(sent[1])["payload"]["revision"] == 1
+    usage["total_tokens"] = usage.pop("total_tokens")
+    await server._send_state_if_changed()
+    await server._send_state_if_changed()
+    assert len(sent) == 2
+    usage["total_tokens"] += 1
+    await server._send_state_if_changed()
+    assert len(sent) == 3
+    assert json.loads(sent[2])["payload"]["revision"] == 2
+
+    # A separate connection must receive its own first revision.
+    other = TuiBackendServer(controller)
+    monkeypatch.setattr(other, "_send_raw", capture)
+    await other._send_state_if_changed()
+    assert json.loads(sent[3])["payload"]["revision"] == 1
 
 
 @pytest.mark.asyncio
@@ -437,6 +442,99 @@ async def test_agents_collection_has_no_state_cap_and_sends_delete_and_resync() 
     finally:
         child.close()
         await server.close()
+
+
+def test_changed_events_keep_latest_edit_order_and_skip_unchanged_rows() -> None:
+    view = TuiController(args()).live_view
+    for text in ("before", "first", "second"):
+        view.record_user_message("demo", text)
+    cursor, rows = view.event_snapshot()
+    view._bump_event(rows[1])
+    view._bump_event(rows[2])
+    view._bump_event(rows[1])
+    latest, changed = view.event_changes_since(cursor)
+    assert changed == [rows[2], rows[1]]
+    assert view.event_changes_since(latest) == (latest, [])
+    assert view.event_snapshot()[1] == rows
+
+
+@pytest.mark.asyncio
+async def test_failed_event_delivery_does_not_advance_native_index(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    controller = TuiController(args())
+    server = TuiBackendServer(controller)
+    frames: list[bytes] = []
+
+    async def capture(raw: bytes) -> None:
+        frames.append(raw)
+        if len(frames) == 2:
+            raise ConnectionError
+
+    monkeypatch.setattr(server, "_send_raw", capture)
+    controller.live_view.record_user_message("demo", "first private message")
+    await server._send_collection_if_changed("events")
+    controller.live_view.record_user_message("demo", "next private message")
+    with pytest.raises(ConnectionError):
+        await server._send_collection_if_changed("events")
+    # A replacement worker must be able to retry using only the committed index.
+    projection._pipe.close()
+    await server._send_collection_if_changed("events")
+    assert len(frames) == 3
+    assert frames[1] == frames[2]
+    assert json.loads(frames[2])["payload"]["base_revision"] == 1
+    index = server._collections["events"].index
+    assert index is not None and b"private message" not in index
+
+
+@pytest.mark.asyncio
+async def test_finding_identity_survives_batch_boundary_changes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    controller = TuiController(args())
+    rows = [{"title": "first", "description": "x" * (512 * 1024)}, {"title": "second"}]
+    controller.report_state = cast("Any", SimpleNamespace(vulnerability_reports=rows))
+    server = TuiBackendServer(controller)
+    frames: list[bytes] = []
+
+    async def capture(raw: bytes) -> None:
+        frames.append(raw)
+
+    monkeypatch.setattr(server, "_send_raw", capture)
+    await server._send_collection_if_changed("vulnerabilities")
+    items = json.loads(frames[0])["payload"]["items"]
+    assert [row["id"] for row in items] == ["vulnerability-0", "vulnerability-1"]
+    assert all("id" not in row for row in rows)
+
+    rows[0]["description"] = "short"
+    await server._send_collection_if_changed("vulnerabilities")
+    await server._send_collection_if_changed("vulnerabilities")
+    assert len(frames) == 2
+    operations = json.loads(frames[1])["payload"]["operations"]
+    assert operations == [{"op": "upsert", "item": {**rows[0], "id": "vulnerability-0"}}]
+
+
+@pytest.mark.asyncio
+async def test_finding_reorder_replaces_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
+    controller = TuiController(args())
+    rows = [{"id": "one"}, {"id": "two"}]
+    controller.report_state = cast("Any", SimpleNamespace(vulnerability_reports=rows))
+    server = TuiBackendServer(controller)
+    frames: list[bytes] = []
+
+    async def capture(raw: bytes) -> None:
+        frames.append(raw)
+
+    monkeypatch.setattr(server, "_send_raw", capture)
+    await server._send_collection_if_changed("vulnerabilities")
+    await server._send_collection_if_changed("vulnerabilities")
+    rows.reverse()
+    await server._send_collection_if_changed("vulnerabilities")
+    assert len(frames) == 2
+    replacement = json.loads(frames[-1])
+    assert replacement["type"] == "collection_bootstrap"
+    assert replacement["payload"]["revision"] == 2
+    assert [row["id"] for row in replacement["payload"]["items"]] == ["two", "one"]
 
 
 @pytest.mark.asyncio

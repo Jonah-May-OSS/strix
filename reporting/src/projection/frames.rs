@@ -1,9 +1,31 @@
-//! Encode a bounded transport batch as one or more terminal collection frames.
+//! Encode terminal control state and bounded collection frames.
 use super::{copy, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 const FRAME_LIMIT: usize = 4 * 1024 * 1024;
+
+/// Fingerprint only the displayed state. Revisions and object insertion order
+/// must not make an otherwise identical snapshot look new.
+pub(super) fn state_frame(input: &str) -> Result<Vec<u8>> {
+    use sha2::{Digest, Sha256};
+    let (version, revision, source): (u64, u64, Value) = serde_json::from_str(input)?;
+    let mut frame = serde_json::json!({
+        "version": version, "type": "state", "payload": {
+            "revision":revision,
+            "state":copy(&super::state(source)?, None, 0)
+        }
+    });
+    // Preserve the original display order on the wire, then canonicalize for hashing.
+    let mut out = serde_json::to_vec(&frame)?;
+    let state = &mut frame["payload"]["state"];
+    state.sort_all_objects();
+    let mut digest = Sha256::new();
+    serde_json::to_writer(&mut digest, &state)?;
+    out.push(b'\t');
+    out.extend(format!("{:x}", digest.finalize()).as_bytes());
+    Ok(out)
+}
 
 #[derive(Deserialize)]
 struct Batch {
@@ -85,7 +107,25 @@ impl Batch {
 }
 
 pub(super) fn render(input: &str) -> Result<Vec<u8>> {
-    let mut batch: Batch = serde_json::from_str(input)?;
+    render_batch(serde_json::from_str(input)?, input.len())
+}
+
+pub(super) fn event_delta(version: u64, revision: u64, rows: Vec<Value>) -> Result<Vec<u8>> {
+    render_batch(
+        Batch {
+            version,
+            collection: "events".into(),
+            revision: revision.checked_add(1).ok_or("revision overflow")?,
+            base_revision: Some(revision),
+            offset: 0,
+            total: rows.len(),
+            rows,
+        },
+        0,
+    )
+}
+
+fn render_batch(mut batch: Batch, size_hint: usize) -> Result<Vec<u8>> {
     if batch.offset > batch.total
         || batch.rows.len() > batch.total - batch.offset
         || (batch.rows.is_empty() && batch.total != 0)
@@ -102,7 +142,7 @@ pub(super) fn render(input: &str) -> Result<Vec<u8>> {
         }
         *row = copy(row, None, 0);
     }
-    let mut out = Vec::with_capacity(input.len() + 256);
+    let mut out = Vec::with_capacity(size_hint + 256);
     batch.encode(batch.offset, &batch.rows, &mut out)?;
     Ok(out)
 }
@@ -114,6 +154,52 @@ mod tests {
 
     fn batch(offset: usize, total: usize, rows: Value) -> Value {
         json!({"version":3,"collection":"events","revision":2,"offset":offset,"total":total,"rows":rows})
+    }
+
+    #[test]
+    fn state_digest_tracks_displayed_values_only() -> Result<()> {
+        let render = |revision, usage: Value| -> Result<(Value, String)> {
+            let input = json!([3,revision,{
+                "usage":usage,"targets":[],"messages":[{
+                    "id":"雪".repeat(70),"level":"i".repeat(40),"text":"\u{1b}[31mhello"
+                }]
+            }]);
+            let raw = state_frame(&input.to_string())?;
+            let (frame, hash) = std::str::from_utf8(&raw)?.split_once('\t').unwrap();
+            Ok((serde_json::from_str(frame)?, hash.to_owned()))
+        };
+        let (first, digest) = render(1, json!({"a":1,"b":2}))?;
+        let (second, reordered) = render(2, json!({"b":2,"a":1}))?;
+        assert_eq!(digest, reordered);
+        assert_ne!(digest, render(2, json!({"a":2,"b":2}))?.1);
+        assert_eq!(first["payload"]["revision"], 1);
+        assert_eq!(second["payload"]["revision"], 2);
+        assert_eq!(
+            first["payload"]["state"]["messages"][0],
+            json!({"id":"雪".repeat(64),"level":"i".repeat(32),"text":"hello"})
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn unicode_state_frame_keeps_usage_and_stays_within_control_limit() -> Result<()> {
+        let mut usage = json!({"total_tokens":720400,"cost":20.0});
+        for n in 0..20 {
+            usage[format!("model-{n}")] = json!("🔒".repeat(10_000));
+        }
+        let source = json!({
+            "usage":usage,"instruction":"🔒".repeat(10_000),"error":"失".repeat(10_000),
+            "caido_url":"道".repeat(10_000),"targets":vec!["界".repeat(500);16],
+            "messages":vec![json!({"text":"警".repeat(10_000)});10]
+        });
+        let raw = state_frame(&json!([3, 1, source]).to_string())?;
+        let (frame, _) = std::str::from_utf8(&raw)?.split_once('\t').unwrap();
+        assert!(frame.len() <= 64 * 1024 && frame.contains("🔒"));
+        let value: Value = serde_json::from_str(frame)?;
+        let state = &value["payload"]["state"];
+        assert_eq!(state["projection_truncated"], true);
+        assert_eq!(state["usage"], json!({"total_tokens":720400,"cost":20.0}));
+        Ok(())
     }
 
     #[test]

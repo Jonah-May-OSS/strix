@@ -244,3 +244,39 @@ Windows release worker. The benchmark alternated the server framing method from 
 | 1 | 0.251 / 0.263 | 0.229 / 0.246 |
 
 Reassembled rows matched by SHA-256 in all three cases. The two paths produced the same frame counts for these samples. Frame boundaries can change for other data because Rust checks the encoded UTF-8 length. Separate-process timings varied widely, including a 78.52 ms baseline for 5,000 rows. These results isolate the framing change and do not establish an end-to-end speedup or memory reduction.
+
+## Terminal collection change detection
+
+Windows, warm release worker. Alternated the server, controller and live view from `b760a093` with the updated versions twice in one Python process, using the same worker. Both rounds are shown. Each controller held 5,000 fixed-timestamp user messages with 1,000 ASCII characters plus a sequence number and the application's generated event IDs. The test captured encoded frames before socket I/O. SHA-256 matched across implementations for the bootstrap and for the full stream after 31 appends.
+
+| Measurement | Previous server | Rust change detection |
+| --- | ---: | ---: |
+| Initial event delivery, median of 7 after warm-up | 283.07 / 270.01 ms | 161.69 / 143.73 ms |
+| Append one event at capacity, median of 30 after warm-up | 0.629 / 0.623 ms | 0.460 / 0.487 ms |
+| Retained event collection state after bootstrap | 16,206,367 B | 59,292 / 59,276 B |
+
+The state measurement recursively sums Python `sys.getsizeof` for the server's event collection state, counting each object once. It excludes the live event source, transient buffers and worker memory. It cannot establish a process-wide RAM saving. Initial delivery avoids duplicate projection. The initial Rust implementation at `07e76e9e` took 1.576 ms per append. The revised version sends one request per single event, borrows IDs from the input and reads only the changed suffix of the live event index.
+
+### Agent and finding snapshots
+
+Compared separate projection and indexing requests at `2cee09af` with one combined request per batch. On Windows, a warm release worker ran 16 consecutive updates per case. The table reports medians after discarding the first call. The 40 agents used fixed timestamps. Each of the 1,000 findings had a 1,024-character description. Edits changed the last agent name or finding title. Timing ended before socket I/O. Captured frame hashes matched in each case.
+
+| Snapshot | Separate requests | Combined request |
+| --- | ---: | ---: |
+| Unchanged agents | 1.082 ms | 0.707 ms |
+| One agent edited | 1.445 ms | 0.927 ms |
+| Unchanged findings | 23.051 ms | 15.524 ms |
+| One finding edited | 24.261 ms | 16.617 ms |
+
+Rust assigns missing finding IDs from the absolute position in the retained snapshot. If an edit moves a row across a pipe batch boundary, its fallback ID stays the same.
+
+### Terminal control state
+
+Compared `a13261b9` with native state framing on Windows using a warm release worker. The server used ten 210-character messages, a Unicode instruction and token usage. Each median covers 100 calls after one warm-up. An edit incremented the token count by one. Timings include Python and worker communication up to frame capture, excluding socket I/O.
+
+| Operation | Separate projection and encoding | Native state frame |
+| --- | ---: | ---: |
+| Unchanged state | 51.8 µs | 23.2 µs |
+| Changed usage | 613.4 µs | 281.5 µs |
+
+Both implementations emitted one initial frame and 101 changed frames. SHA-256 matched for the initial frame and the concatenated stream.
