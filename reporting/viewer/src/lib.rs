@@ -30,6 +30,7 @@ struct Stamp {
     created: Option<SystemTime>,
     #[cfg(unix)]
     identity: (u64, u64, i64, i64),
+    small_digest: Option<u64>,
 }
 
 fn stamp(path: &Path) -> Result<Option<Stamp>> {
@@ -48,6 +49,19 @@ fn stamp(path: &Path) -> Result<Option<Stamp>> {
         created: meta.created().ok(),
         #[cfg(unix)]
         identity: (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()),
+        // Some filesystems coalesce equal-length writes into one timestamp.
+        // Distinguish small snapshots without rereading large findings arrays.
+        small_digest: if meta.len() <= 65536 && path.file_name().is_some_and(|n| n == FINDINGS) {
+            use std::hash::{DefaultHasher, Hasher};
+            use std::io::Read;
+            let mut hash = DefaultHasher::new();
+            let mut bytes = Vec::with_capacity(meta.len() as usize);
+            fs::File::open(path)?.take(65537).read_to_end(&mut bytes)?;
+            hash.write(&bytes);
+            Some(hash.finish())
+        } else {
+            None
+        },
     }))
 }
 
@@ -163,6 +177,35 @@ pub fn saved(root: &Path, kind: &str, mut out: impl Write) -> Result<()> {
     Ok(())
 }
 
+/// Both viewers keep at most one index. Match the path as well as the
+/// metadata because the authenticated viewer can switch between saved runs.
+#[derive(Default)]
+struct PageCache(Option<(PathBuf, Option<Stamp>, Index)>);
+
+impl PageCache {
+    fn read(
+        &mut self,
+        path: &Path,
+        version: &Option<Stamp>,
+        page: usize,
+        selected: Option<&str>,
+    ) -> Result<Value> {
+        if self
+            .0
+            .as_ref()
+            .is_none_or(|(file, known, _)| file != path || known != version)
+        {
+            let index = Index::open(path)?;
+            if stamp(path)? != *version {
+                return Err("findings changed".into());
+            }
+            self.0 = Some((path.to_owned(), version.clone(), index));
+        }
+        let index = &self.0.as_ref().ok_or("missing index")?.2;
+        index.page(path, page, selected)
+    }
+}
+
 /// One private pipe per viewer. Keep a single index and discard it on file replacement.
 pub fn pages(input: impl io::BufRead, mut out: impl Write) -> Result<()> {
     #[derive(serde::Deserialize)]
@@ -170,26 +213,33 @@ pub fn pages(input: impl io::BufRead, mut out: impl Write) -> Result<()> {
         root: PathBuf,
         page: usize,
         selected: Option<String>,
+        #[serde(default)]
+        conditional: bool,
+        previous: Option<String>,
     }
-    let mut cached: Option<(PathBuf, Option<Stamp>, Index)> = None;
+    let hashes = RandomState::new();
+    let mut cached = PageCache::default();
     for request in input.lines() {
         let q: Query = serde_json::from_str(&request?)?;
         let path = q.root.join(FINDINGS);
         let before = stamp(&path)?;
-        if cached
-            .as_ref()
-            .is_none_or(|(file, version, _)| *file != path || *version != before)
-        {
-            let index = Index::open(&path)?;
-            if stamp(&path)? != before {
-                return Err("findings changed".into());
-            }
-            cached = Some((path.clone(), before.clone(), index));
+        // Conditional frames have a quoted hex ETag, a tab and optional JSON.
+        // Unchanged pages never open the index or serialize finding details.
+        let tag = format!(
+            "\"{:016x}\"",
+            hashes.hash_one((&path, &before, q.page, &q.selected))
+        );
+        if q.conditional && q.previous.as_deref() == Some(&tag) {
+            writeln!(out, "{tag}\t")?;
+            out.flush()?;
+            continue;
         }
-        let index = &cached.as_ref().ok_or("missing index")?.2;
-        let result = index.page(&path, q.page, q.selected.as_deref())?;
+        let result = cached.read(&path, &before, q.page, q.selected.as_deref())?;
         if stamp(&path)? != before {
             return Err("findings changed".into());
+        }
+        if q.conditional {
+            write!(out, "{tag}\t")?;
         }
         serde_json::to_writer(&mut out, &result)?;
         out.write_all(b"\n")?;
@@ -257,7 +307,7 @@ struct Viewer {
     host: String,
     auth: String,
     hashes: RandomState,
-    index: Mutex<Option<(Option<Stamp>, Index)>>,
+    index: Mutex<PageCache>,
 }
 
 impl Viewer {
@@ -311,18 +361,9 @@ impl Viewer {
             "/api/findings" => {
                 let file = self.root.join(FINDINGS);
                 let mut cached = self.index.lock().map_err(|_| "index unavailable")?;
-                if cached
-                    .as_ref()
-                    .is_none_or(|(version, _)| version != &before[0])
-                {
-                    let index = Index::open(&file)?;
-                    if stamp(&file)? != before[0] {
-                        return Ok(empty(503));
-                    }
-                    *cached = Some((before[0].clone(), index));
-                }
-                let index = &cached.as_ref().ok_or("missing index")?.1;
-                serde_json::to_writer(&mut body, &index.page(&file, page, selected.as_deref())?)?;
+                let result = cached.read(&file, &before[0], page, selected.as_deref())?;
+                drop(cached);
+                serde_json::to_writer(&mut body, &result)?;
             }
             _ => unreachable!(),
         }
@@ -354,7 +395,7 @@ pub fn serve(path: &Path) -> Result<()> {
         host,
         auth: format!("Bearer {token}"),
         hashes: RandomState::new(),
-        index: Mutex::new(None),
+        index: Mutex::new(PageCache::default()),
     };
     // Keep page requests responsive during an expensive transcript replay.
     std::thread::scope(|scope| {
@@ -368,4 +409,73 @@ pub fn serve(path: &Path) -> Result<()> {
         }
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod page_tests {
+    use super::*;
+
+    fn read(cache: &mut PageCache, path: &Path, page: usize, id: Option<&str>) -> Result<Value> {
+        cache.read(path, &stamp(path)?, page, id)
+    }
+
+    #[test]
+    fn sorted_pages_keep_evidence_only_in_the_selected_detail() -> Result<()> {
+        let path = std::env::temp_dir().join(format!("page-sort-{}.json", std::process::id()));
+        let mut rows = vec![json!({"title":"naïve","severity":"info","evidence":"private"})];
+        rows.extend(
+            (0..50)
+                .map(|i| json!({"id":i.to_string(),"severity":" HIGH ","title":format!("例 {i}")})),
+        );
+        rows.push(json!({"id":"last","severity":"critical","description":"large".repeat(40000)}));
+        fs::write(&path, serde_json::to_vec_pretty(&rows)?)?;
+        let mut cache = PageCache::default();
+        let summary = read(&mut cache, &path, 0, None)?;
+        assert_eq!(summary["total"], 52);
+        assert_eq!(summary["items"], json!([]));
+        assert_eq!(
+            summary["counts"],
+            json!({"critical":1,"high":50,"medium":0,"low":1})
+        );
+        let first = read(&mut cache, &path, 1, Some("vuln-1"))?;
+        assert_eq!(first["items"][0]["id"], "last");
+        assert_eq!(first["items"][49]["title"], "例 48");
+        assert!(first["items"][0].get("description").is_none());
+        assert_eq!(first["detail"]["evidence"], "private");
+        let end = read(&mut cache, &path, 9999, Some("vuln-1"))?;
+        assert_eq!(end["page"], 2);
+        assert_eq!(end["items"][0]["id"], "49");
+        assert_eq!(end["items"][1]["id"], "vuln-1");
+        assert!(end["items"][1].get("evidence").is_none());
+        assert_eq!(end["detail"]["evidence"], "private");
+        fs::remove_file(path)?;
+        Ok(())
+    }
+
+    #[test]
+    fn recover_after_replacement_invalid_input_and_removal() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("page-replace-{}", std::process::id()));
+        fs::create_dir(&root)?;
+        let path = root.join(FINDINGS);
+        let mut cache = PageCache::default();
+        for bad in ["", "{}", "[{},]", "[1]", "[{}", "[{}{}]", "[] trailing"] {
+            fs::write(&path, bad)?;
+            assert!(read(&mut cache, &path, 1, None).is_err(), "{bad:?}");
+            fs::write(&path, "[]")?;
+            assert_eq!(read(&mut cache, &path, 1, None)?["total"], 0);
+        }
+        for padding in [0, 131068, 131072, 262144] {
+            let text=format!("\u{feff}{} [ {{\"title\":\"🌎 }} 例\",\"id\":\"a\"}},\r\n {{\"id\":\"b\",\"title\":\"two\"}} ] "," ".repeat(padding));
+            fs::write(&path, text)?;
+            let data = read(&mut cache, &path, 1, Some("b"))?;
+            assert_eq!(data["items"][0]["title"], "🌎 } 例");
+            assert_eq!(data["detail"]["title"], "two");
+        }
+        fs::remove_file(&path)?;
+        let empty = read(&mut cache, &path, 2, Some("a"))?;
+        assert_eq!(empty["page"], 1);
+        assert!(empty["detail"].is_null());
+        fs::remove_dir(root)?;
+        Ok(())
+    }
 }

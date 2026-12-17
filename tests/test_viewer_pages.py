@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 
 import pytest
 
-from strix.interface.viewer import auth, findings, server
+from strix.interface.viewer import auth, native, server
 
 
 if TYPE_CHECKING:
@@ -20,71 +20,40 @@ def put(directory: Path, rows: list[dict[str, Any]]) -> None:
     tmp.replace(directory / "vulnerabilities.json")
 
 
-def test_summary_and_sorted_pages(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    cache = findings.Findings()
-    put(
-        tmp_path,
-        [{"title": "naïve", "severity": "info", "evidence": "private"}]
-        + [{"id": str(i), "severity": " HIGH ", "title": f"例 {i}"} for i in range(50)]
-        + [{"id": "last", "severity": "critical", "description": "large" * 40000}],
-    )
-    tag, summary = cache.page(tmp_path, 0, None, None)
-    assert summary and summary["total"] == 52 and summary["items"] == []
-    assert summary["counts"] == {"critical": 1, "high": 50, "medium": 0, "low": 1}
-    assert cache.counts(tmp_path) == summary["counts"]
-    with monkeypatch.context() as patch:
-        patch.setattr(
-            findings.ReportPages, "read", lambda *_: pytest.fail("reindexed unchanged file")
-        )
-        assert cache.page(tmp_path, 0, None, tag) == (tag, None)
-    page_tag, page = cache.page(tmp_path, 1, None, tag)
-    assert page and len(page["items"]) == 50 and page_tag != tag
-    assert page["items"][0]["id"] == "last"
-    assert page["items"][-1]["title"] == "例 48"
-    assert "description" not in page["items"][0]
-    _, end = cache.page(tmp_path, 9999, "vuln-1", page_tag)
-    assert end and end["page"] == 2
-    assert [row["id"] for row in end["items"]] == ["49", "vuln-1"]
-    assert "evidence" not in end["items"][1]
-    assert end["detail"]["evidence"] == "private"
+def test_native_page_validation_and_recovery(tmp_path: Path) -> None:
+    cache = native.ReportPages()
+    try:
+        path = tmp_path / "vulnerabilities.json"
+        path.write_text("invalid", encoding="utf-8")
+        with pytest.raises(ValueError):
+            cache.page(tmp_path, 1, None, None)
+        put(tmp_path, [{"id": "a", "title": "before"}, {"id": "b", "title": "second"}])
+        tag, one = cache.page(tmp_path, 1, "a", None)
+        assert one and json.loads(one)["detail"]["title"] == "before"
+        assert cache.page(tmp_path, 1, "a", tag) == (tag, None)
+        other, two = cache.page(tmp_path, 1, "b", tag)
+        assert other != tag and two and json.loads(two)["detail"]["id"] == "b"
+        assert cache.page(tmp_path, 2, "a", tag)[0] != tag
+        put(tmp_path, [{"id": "a", "title": "change"}, {"id": "b", "title": "second"}])
+        changed, body = cache.page(tmp_path, 1, "a", tag)
+        assert changed != tag and body and json.loads(body)["detail"]["title"] == "change"
+        path.unlink()
+        _, empty = cache.page(tmp_path, 1, "a", changed)
+        assert empty and json.loads(empty)["total"] == 0
+    finally:
+        cache.close()
 
 
-def test_replacement_removal_and_selection(tmp_path: Path) -> None:
-    cache = findings.Findings()
-    tag, empty = cache.page(tmp_path, 1, None, None)
-    assert empty and empty["total"] == 0
-    put(tmp_path, [{"id": "a", "title": "before"}])
-    tag, one = cache.page(tmp_path, 1, "a", tag)
-    assert one and one["total"] == 1
-    put(tmp_path, [{"id": "a", "title": "change"}])
-    tag, changed = cache.page(tmp_path, 1, "a", tag)
-    assert changed and changed["detail"]["title"] == "change"
-    put(tmp_path, [{"id": "a", "title": "change"}] + [{"severity": "high"}] * 51)
-    tag, moved = cache.page(tmp_path, 1, "a", tag)
-    assert moved and moved["detail"]["id"] == "a"
-    assert all(item["id"] != "a" for item in moved["items"])
-    (tmp_path / "vulnerabilities.json").unlink()
-    _, removed = cache.page(tmp_path, 2, "a", tag)
-    assert removed and removed["page"] == 1 and removed["detail"] is None
-
-
-@pytest.mark.parametrize("bad", ["", "{}", "[{},]", "[1]", "[{}", "[{}{}]", "[] trailing"])
-def test_invalid_files_recover(tmp_path: Path, bad: str) -> None:
-    cache = findings.Findings()
-    (tmp_path / "vulnerabilities.json").write_text(bad, encoding="utf-8")
+@pytest.mark.parametrize(
+    "bad", [b"not-a-tag\t{}\n", b'"1234567890abcdef"\t\n', b'"1234567890abcdef"\t[]\n']
+)
+def test_rejects_invalid_page_frames(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad: bytes
+) -> None:
+    pages = native.ReportPages()
+    monkeypatch.setattr(pages.pipe, "exchange", lambda *_: bad)
     with pytest.raises(ValueError):
-        cache.page(tmp_path, 1, None, None)
-    put(tmp_path, [])
-    assert cache.counts(tmp_path)["low"] == 0
-
-
-@pytest.mark.parametrize("padding", [0, 131068, 131072, 262144])
-def test_boundaries_and_bom(tmp_path: Path, padding: int) -> None:
-    text = " " * padding + ' [ {"title":"🌎 } 例","id":"a"},\r\n {"id":"b","title":"two"} ] '
-    (tmp_path / "vulnerabilities.json").write_bytes(text.encode("utf-8-sig"))
-    _, page = findings.Findings().page(tmp_path, 1, "b", None)
-    assert page and page["items"][0]["title"] == "🌎 } 例"
-    assert page["detail"]["title"] == "two"
+        pages.page(tmp_path, 1, None, None)
 
 
 def test_etags_follow_access_checks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -19,6 +19,15 @@ struct Fields {
     severity: Value,
 }
 
+// Skip large evidence and descriptions when rendering list rows.
+#[derive(Deserialize)]
+struct Summary {
+    #[serde(default)]
+    title: Value,
+    #[serde(default)]
+    target: Value,
+}
+
 struct Entry {
     id: String,
     start: u64,
@@ -146,28 +155,40 @@ impl Index {
         if page != 0 && total != 0 {
             let mut file = File::open(path)?;
             let mut buffer = Vec::new();
-            let mut read = |entry: &Entry| -> Result<Value> {
+            let chosen =
+                selected.and_then(|key| self.entries.iter().position(|entry| entry.id == key));
+            let start = (page - 1) * PAGE;
+            let visible = &self.entries[start..(start + PAGE).min(total)];
+            let mut read = |entry: &Entry, buffer: &mut Vec<u8>| -> Result<()> {
                 file.seek(SeekFrom::Start(entry.start))?;
                 buffer.resize(entry.len, 0);
-                file.read_exact(&mut buffer)?;
-                let value: Value = serde_json::from_slice(&buffer)?;
-                if !value.is_object() {
+                file.read_exact(buffer)?;
+                Ok(())
+            };
+            if let Some(i) = chosen {
+                let entry = &self.entries[i];
+                read(entry, &mut buffer)?;
+                detail = serde_json::from_slice(&buffer)?;
+                if !detail.is_object() {
                     return Err("stale index".into());
                 }
-                Ok(value)
-            };
-            for entry in self.entries.iter().skip((page - 1) * PAGE).take(PAGE) {
-                let row = read(entry)?;
+                detail["id"] = json!(entry.id);
+            }
+            for (offset, entry) in visible.iter().enumerate() {
+                let row = if chosen == Some(start + offset) {
+                    Summary {
+                        title: detail["title"].clone(),
+                        target: detail["target"].clone(),
+                    }
+                } else {
+                    read(entry, &mut buffer)?;
+                    serde_json::from_slice(&buffer)?
+                };
                 items.push(json!({
                     "id":entry.id, "severity":SEVERITIES[entry.level],
-                    "title":row["title"].as_str().unwrap_or("Untitled finding"),
-                    "target":row["target"].as_str()
+                    "title":row.title.as_str().unwrap_or("Untitled finding"),
+                    "target":row.target.as_str()
                 }));
-            }
-            if let Some(entry) = selected.and_then(|key| self.entries.iter().find(|e| e.id == key))
-            {
-                detail = read(entry)?;
-                detail["id"] = json!(entry.id);
             }
         }
         let counts: serde_json::Map<_, _> = SEVERITIES

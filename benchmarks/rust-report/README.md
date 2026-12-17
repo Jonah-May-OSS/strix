@@ -64,7 +64,7 @@ Linux x86-64, Rust 1.100.0 GNU release, Python 3.12.16, isolated container with 
 | GitHub preview, 50,000 | 441.4 | 97.7 | 163.6 | 3.8 |
 | Jira preview, 50,000 | 451.8 | 103.1 | 163.7 | 3.9 |
 
-The [viewer data comparison](pages.csv) times the same authenticated viewer data reader on 50,000 records with and without its native process. It checks equality of the first and second pages and selected detail, including the Python pipe and JSON decoding costs. Median first-page latency fell from 372.4 ms to 52.1 ms. Selected detail fell from 4.47 ms to 1.19 ms. The next cached page rose from 0.55 ms to 1.00 ms. These timings exclude HTTP and browser rendering.
+The earlier [viewer data comparison](pages.csv) timed the same authenticated viewer data reader on 50,000 records with and without its native process. It checks equality of the first and second pages and selected detail, including the Python pipe and JSON decoding costs at that revision. The current benchmark decodes the native response only after timing to check parity. Median first-page latency fell from 372.4 ms to 52.1 ms. Selected detail fell from 4.47 ms to 1.19 ms. The next cached page rose from 0.55 ms to 1.00 ms. These timings exclude HTTP and browser rendering.
 
 All 15 pairs in [the streaming comparison](unified.csv) matched byte for byte. The [saved writer comparison](bundle.csv) checks parsed JSON and CSV and compares each Markdown file byte for byte against Python's write_vulnerabilities. Rust also emits HTML and findings-only SARIF in this trial. Python uses atomic per-file replacement. The Rust bundle writes into a newly created directory. This measures a fresh export only.
 
@@ -117,3 +117,21 @@ interpreter nine times after one warmup, alternating revision order. Time
 and the configuration loader unloaded. Configuration loads on the first relay
 request. These measurements exclude the Rust child, network activity and
 subsequent viewer use.
+
+## Authenticated findings pages on Windows x64
+
+A loopback HTTP test compared 5824e3bf with the shared Rust page cache. It used
+1,000 synthetic high-severity findings with 32 KiB descriptions, page 2, and
+selected ID 65. Each cell is the median of three 40-request medians after a
+warmup. Runs alternated launch order and opened a fresh HTTP connection for
+each request. The JSON content hashes matched after normalization.
+
+| Request | Previous | Rust page cache |
+| --- | ---: | ---: |
+| List | 2.704 ms | 2.214 ms |
+| Selected detail | 2.545 ms | 2.260 ms |
+| Unchanged (HTTP 304) | 1.228 ms | 1.502 ms |
+
+An unchanged request now crosses the local pipe to check its validator. The
+native process skips page rendering on a match. The additional round trip
+cost 0.274 ms in this test.

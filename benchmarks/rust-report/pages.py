@@ -1,5 +1,5 @@
 # ruff: noqa: INP001
-"""Measure authenticated viewer data reads, including the Rust pipe and Python decoding."""
+"""Measure authenticated viewer data reads, including the Rust pipe, before HTTP delivery."""
 
 import json
 import os
@@ -11,7 +11,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from strix.interface.viewer.findings import Findings
+from strix.interface.viewer.native import ReportPages
 
 
 ROOT = Path("benchmarks/rust-report/target")
@@ -21,7 +21,7 @@ NATIVE = (ROOT / "report-bench").resolve()
 
 def measure(root: Path, native: bool) -> tuple[list[float], str]:
     os.environ["STRIX_REPORT_BIN"] = str(NATIVE) if native else "disabled"
-    cache = Findings() if native else Baseline()
+    cache = ReportPages() if native else Baseline()
     times = []
     results = []
     try:
@@ -29,9 +29,9 @@ def measure(root: Path, native: bool) -> tuple[list[float], str]:
             start = time.perf_counter()
             _, data = cache.page(root, number, selected, None)
             times.append((time.perf_counter() - start) * 1000)
-            results.append(data)
+            results.append(json.loads(data) if isinstance(data, bytes) else data)
     finally:
-        if isinstance(cache, Findings):
+        if isinstance(cache, ReportPages):
             cache.close()
     return times, json.dumps(results, sort_keys=True)
 
