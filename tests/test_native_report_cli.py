@@ -101,6 +101,7 @@ def test_packaged_binary_precedes_sibling(tmp_path: Path, monkeypatch: pytest.Mo
 
 def test_run_record_worker_is_not_a_public_report_command() -> None:
     assert cli("report", "run-records", data=b"read\t{}\n").returncode == 2
+    assert cli("report", "private-history", data=b"{}\n").returncode == 2
 
 
 def test_reuse_native_index(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

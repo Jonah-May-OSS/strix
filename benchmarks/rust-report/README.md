@@ -338,3 +338,16 @@ Repeated the same fixtures on Windows with Python 3.14.6. Each time is the media
 | Combined RSS (MiB) | 24.57 | 31.53 | 31.85 |
 
 RSS is the median of process-tree working set snapshots from psutil after record operations and before executive publication. It includes benchmark imports, can count shared pages twice and does not measure peak memory or a full application session. Reusing the worker and its deadline thread improved all measured timings against the initial worker. Record calls still cost more than direct Python I/O, and the resident worker increased combined memory.
+
+### Private terminal history
+
+Compared the Python module at 696f9f48 with the isolated Rust process on Windows, using synthetic entries with 160-character summaries in a temporary private directory. Values are medians of three fresh Python processes, with 31 warm measurements per operation. Replay includes producing the JSON bytes used by the viewer. It excludes HTTP, version checks and the public transcript. The RSS snapshot after replay sums Python and child working sets via psutil and can double-count shared pages.
+
+| Operation | Python | Rust via private pipe |
+| --- | ---: | ---: |
+| Append | 1.055 ms | 1.401 ms |
+| Replay 100 rows | 1.074 ms | 1.277 ms |
+| Replay 1,000 rows | 5.972 ms | 3.343 ms |
+| Combined RSS | 23.63 MiB | 27.65 MiB |
+
+Large replays benefited from native filtering and direct JSON output. Short operations took longer, and keeping a separate process resident increased memory use.

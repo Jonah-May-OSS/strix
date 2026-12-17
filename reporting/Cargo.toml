@@ -36,3 +36,4 @@ panic = "abort"
 
 [target."cfg(unix)".dependencies]
 signal-hook = "0.3"
+libc = "0.2"
