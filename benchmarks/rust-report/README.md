@@ -351,3 +351,16 @@ Compared the Python module at 696f9f48 with the isolated Rust process on Windows
 | Combined RSS | 23.63 MiB | 27.65 MiB |
 
 Large replays benefited from native filtering and direct JSON output. Short operations took longer, and keeping a separate process resident increased memory use.
+
+### Local CLI device identity
+
+Measured the platform CLI adapter on Windows against 84069f31. Each process used a temporary installation directory, created the initial identity, then checked the same instance ID on every read and label change. The table reports medians across three fresh Python processes, each timing 21 calls per operation.
+
+| Operation | Python | One-shot Rust helper |
+| --- | ---: | ---: |
+| Read existing ID | 1.475 ms | 8.365 ms |
+| Change label | 3.958 ms | 9.734 ms |
+| Python RSS after calls | 54.59 MiB | 51.45 MiB |
+| Remaining children | 0 | 0 |
+
+These infrequent operations pay process startup on each call. The psutil working set snapshot excludes transient child memory and does not establish a peak RAM saving.

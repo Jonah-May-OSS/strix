@@ -13,6 +13,7 @@ mod completions;
 mod coverage;
 mod export;
 mod history;
+mod identity;
 mod pdf;
 mod picker;
 mod pricing;
@@ -212,6 +213,11 @@ fn run(mut args: Vec<String>) -> Result<()> {
         }
         Some("terminal-projection") if args.len() == 1 && !io::stdin().is_terminal() => {
             return projection::stream(io::stdin().lock(), BufWriter::new(io::stdout().lock()));
+        }
+        Some("cli-identity")
+            if args.len() == 1 && !io::stdin().is_terminal() && !io::stdout().is_terminal() =>
+        {
+            return identity::run(io::stdin().lock(), io::stdout().lock());
         }
         Some("private-history")
             if args.len() == 1 && !io::stdin().is_terminal() && !io::stdout().is_terminal() =>
