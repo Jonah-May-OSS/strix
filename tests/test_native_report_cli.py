@@ -126,3 +126,11 @@ def test_ticket_dispatch_is_scoped_and_requires_the_reporter(
     result = cli("ticket", "github", "sample", "item", "--repo", "org/demo")
     assert result.returncode == 1
     assert b"STRIX_REPORT_BIN" in result.stderr
+
+
+@pytest.mark.parametrize("alias", ["completion", "completions"])
+def test_shell_dispatch_skips_interactive_runtime(alias: str) -> None:
+    result = cli(alias, "--candidates", "cloud", "work")
+    assert result.returncode == 0
+    assert result.stdout.splitlines() == [b"workspace", b"workspaces"]
+    assert not result.stderr

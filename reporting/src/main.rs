@@ -8,6 +8,7 @@ use std::{
 use serde::Deserializer;
 
 mod bundle;
+mod completions;
 mod coverage;
 mod export;
 mod history;
@@ -363,6 +364,9 @@ fn render_command(options: Options) -> Result<()> {
 
 fn main() -> std::process::ExitCode {
     let mut args: Vec<_> = env::args().skip(1).collect();
+    if args == ["shell-completions"] && !io::stdin().is_terminal() {
+        return completions::run();
+    }
     let result = if args.first().is_some_and(|arg| arg == "ticket") {
         args.remove(0);
         match tracker::ticket_options(args) {

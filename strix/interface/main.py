@@ -465,7 +465,7 @@ def main() -> None:
 
     # Generate native shell completion scripts before scan argument parsing.
     if len(sys.argv) > 1 and sys.argv[1] in ("completion", "completions"):
-        from strix.interface.completions import run_completions
+        from strix.interface.entrypoint import run_completions
 
         sys.exit(run_completions(sys.argv[2:]))
 

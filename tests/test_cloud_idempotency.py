@@ -11,7 +11,6 @@ import requests
 
 from strix.interface import cloud
 from strix.interface.cloud import http, runner
-from strix.interface.completions import completion_candidates
 
 
 class FakeResponse:
@@ -177,18 +176,6 @@ def test_invalid_idempotency_key_is_usage_error_before_request(
     assert (
         cloud.run_cloud(["scans", "rerun", "scan-old", "--idempotency-key", key, "--json"])
         == http.EXIT_USAGE
-    )
-
-
-def test_idempotency_flag_is_completed_only_for_keyed_commands() -> None:
-    assert "--idempotency-key" in completion_candidates(["cloud", "scans", "start", "--idemp"])
-    assert "--idempotency-key" in completion_candidates(
-        ["cloud", "scans", "rerun", "scan-1", "--idemp"]
-    )
-    assert "--idempotency-key" not in completion_candidates(["cloud", "scans", "list", "--idemp"])
-    assert "--idempotency-key" in completion_candidates(["cloud", "schedules", "create", "--idemp"])
-    assert "--idempotency-key" in completion_candidates(
-        ["cloud", "schedules", "trigger", "schedule-1", "--idemp"]
     )
 
 

@@ -1,1 +1,2 @@
 reporting/package.sh text eol=lf
+reporting/src/completions/* text eol=lf
