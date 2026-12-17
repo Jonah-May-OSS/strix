@@ -303,7 +303,7 @@ fn run(mut args: Vec<String>) -> Result<()> {
         {
             return viewer_auth::stream(io::stdin().lock(), BufWriter::new(io::stdout().lock()));
         }
-        Some("viewer-launch")
+        Some("viewer-serve")
             if args.len() == 1 && !io::stdin().is_terminal() && !io::stdout().is_terminal() =>
         {
             return viewer_launch::run();

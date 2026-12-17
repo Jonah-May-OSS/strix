@@ -106,6 +106,21 @@ pub(super) fn delivery_token(path: &Path, base: &str) -> Option<String> {
     }
 }
 
+pub(super) fn status(path: PathBuf) -> Value {
+    handle(Request {
+        path,
+        op: Operation::Status,
+    })
+    .unwrap_or_else(|_| json!({"verified":false,"email":null}))
+}
+
+pub(super) fn forget(path: PathBuf) -> Result<Value> {
+    handle(Request {
+        path,
+        op: Operation::Forget,
+    })
+}
+
 fn handle(req: Request) -> Result<Value> {
     check(&req.path)?;
     match req.op {

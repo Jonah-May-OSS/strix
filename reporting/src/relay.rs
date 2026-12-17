@@ -140,7 +140,7 @@ struct ViewerRequest {
 
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-enum Action {
+pub(super) enum Action {
     Start {
         email: String,
     },
@@ -192,8 +192,21 @@ fn viewer_call(
 }
 
 pub fn viewer() -> Result<()> {
-    let input = read_request()?;
-    let reply = viewer_call(input, |url, strict, body| {
+    let reply = submit(read_request()?);
+    serde_json::to_writer(io::stdout().lock(), &reply)?;
+    Ok(())
+}
+
+pub(super) fn contact(app_url: String, strict: bool, action: Action) -> Value {
+    submit(ViewerRequest {
+        app_url,
+        strict,
+        action,
+    })
+}
+
+fn submit(input: ViewerRequest) -> Value {
+    viewer_call(input, |url, strict, body| {
         let mut response = request(url, strict, body, 15)?;
         let status = response.status().as_u16();
         let bytes = response
@@ -203,9 +216,20 @@ pub fn viewer() -> Result<()> {
             .read_to_vec()?;
         Ok((status, bytes))
     })
-    .unwrap_or_else(|_| json!({"error":"unavailable"}));
-    serde_json::to_writer(io::stdout().lock(), &reply)?;
-    Ok(())
+    .unwrap_or_else(|_| json!({"error":"unavailable"}))
+}
+
+pub(super) fn send_report(root: &Path, app_url: String, strict: bool, auth_path: PathBuf) -> Value {
+    deliver(
+        root,
+        Request {
+            app_url,
+            strict,
+            auth_path,
+        },
+        post,
+    )
+    .unwrap_or_else(|_| json!({"error":"pdf_generation_failed"}))
 }
 
 pub fn run(root: &Path) -> Result<()> {

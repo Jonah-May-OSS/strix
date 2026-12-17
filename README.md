@@ -84,7 +84,7 @@ The terminal and web viewer share a read-only Rust transcript reader. The termin
 
 | Component | Responsibility |
 | --- | --- |
-| [Rust](reporting/src/) | Saved reports, issue payloads, shell completions, the inline picker and saved transcript replay |
+| [Rust](reporting/src/) | Standalone viewer HTTP sessions, saved reports, issue payloads, shell completions, the inline picker and saved transcript replay |
 | [Python](strix/) | Application lifecycle, authentication, run state and integration with native tools |
 | [Go](strix/interface/tui/) | Full-screen terminal interface |
 

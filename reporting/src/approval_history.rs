@@ -144,6 +144,26 @@ fn version(run: &str, meta: Option<fs::Metadata>) -> Result<Vec<u8>> {
 
 mod transcript;
 
+pub(super) fn snapshot(
+    root: PathBuf,
+    path: &Path,
+    previous: Option<String>,
+    external: Option<String>,
+) -> Result<Vec<u8>> {
+    let resolved = path.canonicalize()?;
+    let run = resolved.to_str().ok_or("invalid path")?;
+    #[cfg(windows)]
+    let run = run
+        .strip_prefix(r"\\?\UNC\")
+        .map(|tail| format!(r"\\{tail}"))
+        .unwrap_or_else(|| run.trim_start_matches(r"\\?\").to_owned());
+    handle(Request {
+        root,
+        run: run.to_owned(),
+        action: Action::Snapshot { previous, external },
+    })
+}
+
 fn handle(req: Request) -> Result<Vec<u8>> {
     let path = location(&req.root, &req.run)?;
     let meta = inspect(&path)?;

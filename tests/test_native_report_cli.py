@@ -7,13 +7,14 @@ import json
 import os
 import subprocess
 import sys
+import webbrowser
 from pathlib import Path
-from unittest.mock import Mock
+from urllib.parse import urlsplit
 
 import pytest
 
 from strix.interface.entrypoint import run_view
-from strix.interface.viewer import native, server
+from strix.interface.viewer import native
 
 
 pytestmark = pytest.mark.skipif(not os.getenv("STRIX_REPORT_BIN"), reason="needs native reporter")
@@ -182,12 +183,15 @@ def test_native_view_handoff_and_shutdown(tmp_path: Path, monkeypatch: pytest.Mo
     root = tmp_path / "strix_runs" / "example"
     root.mkdir(parents=True)
     (root / "run.json").write_text('{"status":"completed","end_time":"now"}')
-    httpd = Mock()
-    start = Mock(return_value=(httpd, "http://127.0.0.1:8000", "local-test"))
-    monkeypatch.setattr(server, "bundle_is_built", lambda: True)
-    monkeypatch.setattr(server, "serve", start)
-    monkeypatch.setattr(server.time, "sleep", Mock(side_effect=KeyboardInterrupt))
-    assert run_view(["--port", "8000", "--no-open"]) == 0
-    start.assert_called_once_with(root, host="127.0.0.1", port=8000, open_browser=False)
-    httpd.shutdown.assert_called_once()
-    httpd.server_close.assert_called_once()
+    opened = []
+
+    def interrupt(url: str) -> bool:
+        opened.append(urlsplit(url))
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(webbrowser, "open", interrupt)
+    assert run_view(["example"]) == 0
+    assert len(opened) == 1
+    assert opened[0].hostname == "127.0.0.1"
+    assert opened[0].query.startswith("token=")
+    assert cli("report", "viewer-serve").returncode == 2

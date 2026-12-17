@@ -1,7 +1,9 @@
-//! Parse the authenticated viewer command. Only the host owns its browser session.
+//! Parse the authenticated viewer command. Serve the authenticated, read-only session.
 use crate::{history, terminal, Result};
 use serde_json::{json, Value};
-use std::{io, path::Path};
+use std::path::Path;
+mod session;
+pub use session::run;
 
 const USAGE: &str = "usage: strix view [-h] [--port PORT] [--host HOST] [--no-open] [run]";
 const HELP: &str = r#"Open a local web view of a Strix run (live or finished).
@@ -105,13 +107,6 @@ fn launch(base: &Path, args: &[String]) -> Result<Value> {
         }
     }
     Ok(json!({"exit":1,"message":message}))
-}
-
-pub fn run() -> Result<()> {
-    let args: Vec<String> = serde_json::from_reader(io::stdin().lock())?;
-    let result = launch(Path::new("strix_runs"), &args)?;
-    serde_json::to_writer(io::stdout().lock(), &result)?;
-    Ok(())
 }
 
 #[cfg(test)]

@@ -400,3 +400,16 @@ Compared 0c2c1376 and the private snapshot worker on Windows with their respecti
 | Combined RSS after also reading /api/run | 47.81 MiB | 49.12 MiB |
 
 Transcript-only requests now need one worker. Reading run metadata also starts the shared report reader, so the memory benefit depends on which endpoints are used. RSS sums the Python and child working sets via psutil at those points, can double-count shared pages and excludes peak memory.
+
+## Authenticated standalone viewer
+
+On Windows, the standalone HTTP server in Rust was compared to the Python server at `f4ed510a` with its matching release binary. The same Python interpreter launched `strix view --no-open` from a temporary directory with telemetry disabled, a fresh home and a single completed example run. Five alternating pairs were measured after one warm-up pair. The client exchanged the printed URL for the session cookie and checked the returned run name. The polling measurement used 60 authenticated GET requests to `/api/run` per launch after warm-up.
+
+| Median | Python HTTP host | Rust HTTP host |
+| --- | ---: | ---: |
+| Process start to private URL | 293.0 ms | 97.6 ms |
+| Combined working set at URL | 39.34 MiB | 20.60 MiB |
+| Combined working set after polling | 39.73 MiB | 20.60 MiB |
+| Loopback GET | 3.06 ms | 0.62 ms |
+
+Working set sums the launcher and its children, so shared pages can count twice. The client reused its HTTP connection when supported. These results cover a small saved run and exclude browser rendering, remote relay traffic, live scans and the embedded TUI.

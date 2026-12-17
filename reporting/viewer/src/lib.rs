@@ -244,21 +244,34 @@ pub fn pages(
     mut out: impl Write,
     history: impl Fn(&Path, bool) -> Result<Value>,
 ) -> Result<()> {
+    let mut reader = PageReader::default();
+    for request in input.lines() {
+        reader.request(serde_json::from_str(&request?)?, &mut out, &history)?;
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+pub struct PageReader {
+    hashes: RandomState,
+    cached: PageCache,
+}
+
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
-    struct Query {
-        root: PathBuf,
-        page: Option<usize>,
-        selected: Option<String>,
-        kind: Option<String>,
+    pub struct Query {
+        pub root: PathBuf,
+        pub page: Option<usize>,
+        pub selected: Option<String>,
+        pub kind: Option<String>,
         #[serde(default)]
-        conditional: bool,
-        previous: Option<String>,
+        pub conditional: bool,
+        pub previous: Option<String>,
     }
-    let hashes = RandomState::new();
-    let mut cached = PageCache::default();
-    for request in input.lines() {
-        let q: Query = serde_json::from_str(&request?)?;
+
+impl PageReader {
+    pub fn request(&mut self, q: Query, mut out: impl Write, history: impl Fn(&Path,bool)->Result<Value>) -> Result<()> {
+        let Self {hashes,cached}=self;
         let kind = q.kind.as_deref().unwrap_or("findings");
         // A snapshot never accepts a filename. Keep the old page-only request
         // shape so an older viewer can still read pages from a newer binary.
@@ -274,7 +287,7 @@ pub fn pages(
             }
             writeln!(out)?;
             out.flush()?;
-            continue;
+            return Ok(());
         }
         let names: &[&str] = match (kind, q.page) {
             ("findings", Some(_)) => &[FINDINGS],
@@ -294,7 +307,7 @@ pub fn pages(
         if q.conditional && q.previous.as_deref() == Some(&tag) {
             writeln!(out, "{tag}\t")?;
             out.flush()?;
-            continue;
+            return Ok(());
         }
         let mut body = Vec::new();
         match (kind, q.page) {
@@ -335,8 +348,23 @@ pub fn pages(
         out.write_all(&body)?;
         out.write_all(b"\n")?;
         out.flush()?;
+        Ok(())
     }
-    Ok(())
+}
+
+pub fn session_asset(path: &str) -> Option<(&'static str, &'static [u8])> {
+    let name = path.trim_start_matches('/');
+    let file = UI.get_file(name).unwrap_or(UI.get_file("index.html")?);
+    let mime = match file.path().extension()?.to_str()? {
+        "html" => "text/html; charset=utf-8",
+        "js" => "text/javascript",
+        "css" => "text/css",
+        "png" => "image/png",
+        "svg" => "image/svg+xml",
+        "woff2" => "font/woff2",
+        _ => "application/octet-stream",
+    };
+    Some((mime,file.contents()))
 }
 
 fn header(name: &str, value: &str) -> Header {

@@ -16,10 +16,8 @@ from __future__ import annotations
 import json
 import logging
 import mimetypes
-import os
 import secrets
 import threading
-import time
 import webbrowser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -27,7 +25,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 
-from strix.core.paths import run_dir_for, run_record_path
+from strix.core.paths import run_record_path
 from strix.interface.viewer import native
 from strix.interface.viewer.native import ReportReader, deliver_report
 
@@ -621,12 +619,11 @@ def serve(
     build the operator link that authorizes the browser.
 
     Binds an ephemeral port by default. If a fixed ``port`` is requested but in
-    use, falls back to an ephemeral port. Reused by both the ``strix view``
-    command and the in-TUI launcher; callers own the server's lifetime.
+    use, falls back to an ephemeral port. The TUI owns this server's lifetime.
 
     ``steer_handler`` is supplied only by the in-TUI launcher, which runs inside
-    the live scan process and can forward a message to a running agent. Left
-    ``None`` (standalone ``strix view``), steering is reported unavailable.
+    the live scan process and can forward a message to a running agent. Without
+    a handler, steering is reported unavailable.
     """
     assets_dir = bundle_dir()
     state = _ViewerState(
@@ -664,46 +661,6 @@ def serve(
         _open_browser(authorized_url(url, state.session_token))
 
     return httpd, url, state.session_token
-
-
-def host_view(plan: dict[str, Any]) -> int:
-    """Keep the session URL, browser and server lifetime in the trusted host."""
-    from rich.console import Console
-    from rich.markup import escape
-
-    console = Console()
-    if not bundle_is_built():
-        console.print(
-            "[bold red]Viewer UI is not built.[/]\n"
-            "Build it with: [cyan]cd strix/interface/viewer/frontend && npm ci && npm run build[/]"
-        )
-        return 1
-    httpd, url, token = serve(
-        run_dir_for(plan["run"]),
-        host=plan["host"],
-        port=plan["port"],
-        open_browser=plan["open_browser"],
-    )
-    try:
-        # Avoid importing network and settings dependencies on an explicit opt-out.
-        if os.getenv("STRIX_TELEMETRY", "").strip().lower() not in {"0", "false", "no", "off"}:
-            from strix.telemetry import posthog
-
-            posthog.viewer_opened(source="cli", live=plan["live"])
-        console.print(
-            f"\nServing [bold white]{escape(plan['banner'])}[/] ({plan['state_label']}) at:"
-        )
-        console.print(f"  [#60a5fa]{escape(authorized_url(url, token))}[/]", soft_wrap=True)
-        console.print("[dim]Keep this link private. It authorizes access to the viewer.[/]")
-        console.print("[dim]Press Ctrl-C to stop the viewer.[/]\n")
-        while True:
-            time.sleep(1)
-    except KeyboardInterrupt:
-        console.print("\n[dim]Viewer stopped.[/]")
-    finally:
-        httpd.shutdown()
-        httpd.server_close()
-    return 0
 
 
 def _open_browser(url: str) -> None:
