@@ -364,3 +364,15 @@ Measured the platform CLI adapter on Windows against 84069f31. Each process used
 | Remaining children | 0 | 0 |
 
 These infrequent operations pay process startup on each call. The psutil working set snapshot excludes transient child memory and does not establish a peak RAM saving.
+
+### Viewer verification state
+
+Compared the existing Python viewer at 4d80c710 with the release Rust worker on Windows, using a synthetic unexpired local record and no relay calls. Each entry is the median of three fresh Python processes. Each process made 101 warm calls per operation. The status path previously read the record twice to return both fields. The new path returns the verification flag and email from a single read.
+
+| Operation | Python | Rust via private pipe |
+| --- | ---: | ---: |
+| Status with email | 0.303 ms | 0.290 ms |
+| Verification check | 0.153 ms | 0.254 ms |
+| Combined RSS | 21.26 MiB | 27.19 MiB |
+
+Status latency was similar, while an individual check added around 0.1 ms. The dedicated worker increased resident memory. RSS sums Python and child working sets via psutil after the checks, so it can double-count shared pages and does not establish peak usage.

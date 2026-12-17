@@ -1,5 +1,5 @@
-//! Private viewer bridge. The browser session and stored identity stay in the viewer.
-use crate::{findings, pdf, tracker, Result};
+//! Private viewer bridge. Browser authorization stays in the host. Tokens stay in Rust.
+use crate::{findings, pdf, tracker, viewer_auth, Result};
 use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
     Engine,
@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use std::{
     fs,
     io::{self, IsTerminal, Read},
-    path::Path,
+    path::{Path, PathBuf},
     time::Duration,
 };
 
@@ -17,7 +17,7 @@ use std::{
 #[serde(deny_unknown_fields)]
 struct Request {
     app_url: String,
-    token: String,
+    auth_path: PathBuf,
     strict: bool,
 }
 
@@ -65,9 +65,6 @@ fn deliver(
     send: impl FnOnce(&str, bool, &[u8]) -> Result<u16>,
 ) -> Result<Value> {
     let base = relay_base(&request.app_url)?;
-    if request.token.trim().is_empty() {
-        return Err("missing viewer token".into());
-    }
     let path = root.join("run.json");
     if !path.symlink_metadata()?.is_file() {
         return Err("missing metadata".into());
@@ -76,6 +73,9 @@ fn deliver(
     if !strix_viewer::finished(&record) {
         return Ok(json!({"error":"run_not_finished"}));
     }
+    let Some(token) = viewer_auth::delivery_token(&request.auth_path, base) else {
+        return Ok(json!({"error":"reverify"}));
+    };
     let name = record["run_name"]
         .as_str()
         .filter(|s| !s.is_empty())
@@ -103,7 +103,7 @@ fn deliver(
     let mut bytes = Vec::new();
     report.finish(&mut bytes)?;
     let payload = serde_json::to_vec(&json!({
-        "token":request.token,"pdf_base64":STANDARD.encode(&bytes),
+        "token":token,"pdf_base64":STANDARD.encode(&bytes),
         "filename":file,"run_name":name,"target":target
     }))?;
     let url = format!("{base}/api/oss/report/send");
@@ -141,9 +141,18 @@ struct ViewerRequest {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Action {
-    Start { email: String },
-    Verify { email: String, code: String },
-    Feedback { email: String, message: String },
+    Start {
+        email: String,
+    },
+    Verify {
+        email: String,
+        code: String,
+        auth_path: PathBuf,
+    },
+    Feedback {
+        email: String,
+        message: String,
+    },
 }
 
 fn viewer_call(
@@ -154,7 +163,7 @@ fn viewer_call(
     let base = relay_base(&input.app_url)?;
     let (route, payload) = match &input.action {
         Start { email } => ("otp/start", json!({"email":email})),
-        Verify { email, code } => ("otp/verify", json!({"email":email, "code":code})),
+        Verify { email, code, .. } => ("otp/verify", json!({"email":email, "code":code})),
         Feedback { email, message } => ("feedback", json!({"email":email, "message":message})),
     };
     let url = format!("{base}/api/oss/{route}");
@@ -162,8 +171,14 @@ fn viewer_call(
     let data: Value = serde_json::from_slice(&bytes).unwrap_or_default();
     let error = match (input.action, status) {
         (Start { .. } | Feedback { .. }, 200) => return Ok(json!({"ok":true})),
-        (Verify { .. }, 200) if data["token"].as_str().is_some_and(|s| !s.is_empty()) => {
-            return Ok(json!({"ok":true, "record":data}))
+        (
+            Verify {
+                email, auth_path, ..
+            },
+            200,
+        ) => {
+            return Ok(viewer_auth::save(&auth_path, base, &email, &data)
+                .unwrap_or_else(|_| json!({"error":"unavailable"})));
         }
         (Verify { .. }, 403) => "invalid_code",
         (Start { .. } | Feedback { .. }, 429) => "rate_limited",
@@ -215,6 +230,8 @@ mod tests {
     #[test]
     fn relay_routes_are_fixed_and_forward_only_expected_fields() {
         let email = "sample@example.invalid";
+        let dir = std::env::temp_dir().join(format!("viewer-relay-{}", std::process::id()));
+        let path = dir.join("viewer-auth.json");
         for (action, route, payload) in [
             (
                 json!({"kind":"start","email":email}),
@@ -222,7 +239,7 @@ mod tests {
                 json!({"email":email}),
             ),
             (
-                json!({"kind":"verify","email":email,"code":"fixture"}),
+                json!({"kind":"verify","email":email,"code":"fixture","auth_path":path}),
                 "otp/verify",
                 json!({"email":email,"code":"fixture"}),
             ),
@@ -238,13 +255,21 @@ mod tests {
                 assert_eq!(serde_json::from_slice::<Value>(body)?, payload);
                 Ok((
                     200,
-                    br#"{"token":"sample","expires_at":"2030-01-01T00:00:00Z"}"#.to_vec(),
+                    br#"{"token":"sample","expires_at":"2099-01-01T00:00:00Z"}"#.to_vec(),
                 ))
             })
             .unwrap();
             assert_eq!(reply["ok"], true);
-            assert_eq!(reply.get("record").is_some(), route == "otp/verify");
+            assert!(reply.get("record").is_none());
+            if route == "otp/verify" {
+                assert_eq!(reply, json!({"ok":true,"email":email}));
+                assert_eq!(
+                    viewer_auth::delivery_token(&path, "https://example.invalid/base").as_deref(),
+                    Some("sample")
+                );
+            }
         }
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -264,6 +289,7 @@ mod tests {
             let mut action = json!({"kind":kind,"email":"local@example.invalid"});
             if kind == "verify" {
                 action["code"] = json!("fixture");
+                action["auth_path"] = json!("invalid");
             }
             if kind == "feedback" {
                 action["message"] = json!("fixture");
@@ -304,9 +330,17 @@ mod tests {
     fn only_ciphertext_reaches_relay() {
         let root = std::env::temp_dir().join(format!("private-report-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
+        let auth_path = root.join("viewer-auth.json");
+        viewer_auth::save(
+            &auth_path,
+            "https://example.invalid",
+            "sample@example.invalid",
+            &json!({"token":"fixture","expires_at":"2099-01-01T00:00:00Z"}),
+        )
+        .unwrap();
         let request = || Request {
             app_url: "https://example.invalid/".into(),
-            token: "fixture".into(),
+            auth_path: auth_path.clone(),
             strict: true,
         };
         let record = root.join("run.json");
@@ -320,6 +354,12 @@ mod tests {
             r#"{"status":"completed","run_name":"sample","end_time":"now"}"#,
         )
         .unwrap();
+        let mut changed = request();
+        changed.app_url = "https://other.invalid".into();
+        assert_eq!(
+            deliver(&root, changed, |_, _, _| panic!("relay mismatch")).unwrap()["error"],
+            "reverify"
+        );
         let source = root.join("vulnerabilities.json");
         fs::write(&source, "[{}] trailing").unwrap();
         assert!(deliver(&root, request(), |_, _, _| panic!()).is_err());

@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 import pytest
 from pypdf import PdfReader
 
-from strix.interface.viewer import auth, native, server
+from strix.interface.viewer import native, server
 
 
 if TYPE_CHECKING:
@@ -27,12 +27,10 @@ def deliver(directory: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[int, dict
         '{"run_name":"sample","status":"completed","end_time":"now"}'
     )
     (directory / "vulnerabilities.json").write_text('[{"id":"1","title":"Inventory item"}]')
-    monkeypatch.setattr(
-        auth, "read_auth", lambda: {"token": "fixture", "email": "local@example.invalid"}
-    )
-    monkeypatch.setattr(auth, "relay_url", lambda: "https://example.invalid")
+    monkeypatch.setattr(native, "is_verified", lambda: True)
+    monkeypatch.setattr(native, "relay_url", lambda: "https://example.invalid")
     relay = Mock()
-    monkeypatch.setattr(auth, "viewer_relay", relay)
+    monkeypatch.setattr(native, "viewer_relay", relay)
     httpd, url, token = server.serve(directory, open_browser=False)
     conn = HTTPConnection("127.0.0.1", urlsplit(url).port, timeout=15)
     try:
@@ -68,7 +66,7 @@ def test_native_pdf_delivery(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     args, data = bridge.call_args.args
     assert args[1:] == ["deliver", str(tmp_path), "--submit"]
     assert json.loads(data) == {
-        "token": "fixture",
+        "auth_path": str(native.AUTH_PATH),
         "app_url": "https://example.invalid",
         "strict": True,
     }
@@ -136,9 +134,21 @@ def test_invalid_report_stops_before_delivery(
 ) -> None:
     (tmp_path / "run.json").write_text('{"status":"completed","end_time":"now"}')
     (tmp_path / "vulnerabilities.json").write_text("[{}] trailing")
-    monkeypatch.setattr(auth, "relay_url", lambda: "https://example.invalid")
+    monkeypatch.setattr(native, "relay_url", lambda: "https://example.invalid")
+    path = tmp_path / "viewer-auth.json"
+    path.write_text(
+        json.dumps(
+            {
+                "email": "example@example.invalid",
+                "token": "fixture",
+                "verified_at": "2099-01-01T00:00:00Z",
+                "relay": "https://example.invalid",
+            }
+        )
+    )
+    monkeypatch.setattr(native, "AUTH_PATH", path)
     with pytest.raises(ValueError, match="Native rendering failed"):
-        native.deliver_report(tmp_path, "fixture")
+        native.deliver_report(tmp_path)
 
 
 def test_missing_native_renderer_stops_delivery(
@@ -146,7 +156,7 @@ def test_missing_native_renderer_stops_delivery(
 ) -> None:
     monkeypatch.setenv("STRIX_REPORT_BIN", "unavailable")
     with pytest.raises(FileNotFoundError):
-        native.deliver_report(tmp_path, "fixture")
+        native.deliver_report(tmp_path)
 
 
 @pytest.mark.skipif(not os.getenv("STRIX_REPORT_BIN"), reason="requires Rust reporter")

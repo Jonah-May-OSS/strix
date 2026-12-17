@@ -31,6 +31,7 @@ def run_report(argv: list[str]) -> int:
         "viewer-pages",
         "viewer-data",
         "viewer-relay",
+        "viewer-auth",
         "publish-artifact",
         "run-records",
         "private-history",

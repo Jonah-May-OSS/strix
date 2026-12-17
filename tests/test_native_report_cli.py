@@ -52,6 +52,7 @@ def test_installed_report(tmp_path: Path) -> None:
     assert pdf.stdout.startswith(b"%PDF") and b"/Encrypt" in pdf.stdout
     assert cli("report", "deliver", root, "--submit").returncode == 2
     assert cli("report", "viewer-relay").returncode == 2
+    assert cli("report", "viewer-auth").returncode == 2
     assert cli("report", "publish-artifact", "findings", root, "--replace").returncode == 2
 
 

@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 
 from strix.core.paths import run_record_path
-from strix.interface.viewer import auth
+from strix.interface.viewer import native
 from strix.interface.viewer.native import ReportReader, deliver_report
 from strix.interface.viewer.transcript import native_transcript, runtime_status
 
@@ -240,7 +240,7 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
             # Any run other than the one used to launch the viewer is part of the
             # email-gated history. The session check above applies to both paths;
             # verification adds a second gate for historical run data.
-            if run_dir.resolve() != state.run_dir.resolve() and not auth.is_verified():
+            if run_dir.resolve() != state.run_dir.resolve() and not native.is_verified():
                 self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "unverified"})
                 return
 
@@ -274,7 +274,7 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "unknown endpoint"})
 
         def _runs(self) -> None:
-            unlocked = self._has_session() and auth.is_verified()
+            unlocked = self._has_session() and native.is_verified()
             self._native_snapshot(state.base_dir, "history" if unlocked else "locked")
 
         def _findings_page(self, run_dir: Path, query: dict[str, list[str]]) -> None:
@@ -368,14 +368,7 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
             if not self._has_session():
                 self._send_json(HTTPStatus.OK, {"verified": False, "email": None})
                 return
-            record = auth.read_auth()
-            self._send_json(
-                HTTPStatus.OK,
-                {
-                    "verified": auth.is_verified(),
-                    "email": record.get("email") if record else None,
-                },
-            )
+            self._send_json(HTTPStatus.OK, native.auth_status())
 
         def _handle_otp_start(self) -> None:
             if not self._has_session():
@@ -386,8 +379,8 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid_email"})
                 return
             try:
-                auth.otp_start(email)
-            except auth.RelayError as exc:
+                native.otp_start(email)
+            except native.RelayError as exc:
                 self._send_relay_error(exc)
                 return
             self._send_json(HTTPStatus.OK, {"ok": True})
@@ -403,16 +396,10 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid_code"})
                 return
             try:
-                result = auth.otp_verify(email, code)
-            except auth.RelayError as exc:
+                verified_email = native.otp_verify(email, code)
+            except native.RelayError as exc:
                 self._send_relay_error(exc)
                 return
-            auth.write_auth(
-                email=result.get("email") or email,
-                token=result["token"],
-                verified_at=result.get("expires_at") or "",
-            )
-            verified_email = result.get("email") or email
             self._send_json(HTTPStatus.OK, {"verified": True, "email": verified_email})
 
         def _handle_forget(self) -> None:
@@ -422,15 +409,18 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
             if not self._has_session():
                 self._send_json(HTTPStatus.FORBIDDEN, {"error": "forbidden"})
                 return
-            auth.forget()
+            try:
+                native.forget()
+            except native.RelayError as exc:
+                self._send_relay_error(exc)
+                return
             self._send_json(HTTPStatus.OK, {"ok": True})
 
         def _handle_report_send(self) -> None:
             if not self._has_session():
                 self._send_json(HTTPStatus.FORBIDDEN, {"error": "forbidden"})
                 return
-            record = auth.read_auth()
-            if record is None:
+            if not native.is_verified():
                 self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "unverified"})
                 return
             run_param = str(self._read_body().get("run") or "") or None
@@ -441,7 +431,7 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
 
             try:
                 # Rust checks completion before rendering or contacting the relay.
-                password, filename = deliver_report(run_dir, record["token"])
+                password, filename = deliver_report(run_dir)
             except (OSError, ValueError) as exc:
                 code = (
                     "pdf_unavailable"
@@ -450,7 +440,7 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
                 )
                 self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": code})
                 return
-            except auth.RelayError as exc:
+            except native.RelayError as exc:
                 self._send_relay_error(exc)
                 return
             # The password is returned only to a session-authorized browser.
@@ -479,8 +469,8 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
                 return
             message = message[: self._FEEDBACK_MESSAGE_MAX]
             try:
-                auth.feedback_submit(email, message)
-            except auth.RelayError as exc:
+                native.feedback_submit(email, message)
+            except native.RelayError as exc:
                 self._send_relay_error(exc)
                 return
             # Server-authoritative: fire only after a successful relay (respects
@@ -548,7 +538,7 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
             else:
                 self._send_json(HTTPStatus.OK, {"ok": False, "error": "not_delivered"})
 
-        def _send_relay_error(self, exc: auth.RelayError) -> None:
+        def _send_relay_error(self, exc: native.RelayError) -> None:
             status_by_code = {
                 "run_not_finished": HTTPStatus.CONFLICT,
                 "rate_limited": HTTPStatus.TOO_MANY_REQUESTS,

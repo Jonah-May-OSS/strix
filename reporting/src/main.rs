@@ -27,6 +27,7 @@ mod sarif;
 mod terminal;
 mod tracker;
 mod usage;
+mod viewer_auth;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -295,6 +296,11 @@ fn run(mut args: Vec<String>) -> Result<()> {
                 BufWriter::new(io::stdout().lock()),
                 history::viewer_history,
             )
+        }
+        Some("viewer-auth")
+            if args.len() == 1 && !io::stdin().is_terminal() && !io::stdout().is_terminal() =>
+        {
+            return viewer_auth::stream(io::stdin().lock(), BufWriter::new(io::stdout().lock()));
         }
         Some("viewer-relay") if args.len() == 1 => return relay::viewer(),
         Some("deliver") if args.len() == 3 && args[2] == "--submit" => {
