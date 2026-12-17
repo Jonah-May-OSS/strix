@@ -324,31 +324,22 @@ def test_openrouter_tallies_provider() -> None:
     assert report_state.record_llm_provider.call_args_list == [tally, tally]
 
 
-def test_provider_tally_survives_run_record_round_trip() -> None:
+def test_restore_worker_failure_preserves_committed_provider_totals() -> None:
     ledger = LLMUsageLedger()
-    for input_tokens, cached_tokens, cost in [(1000, 900, 0.002), (500, 0, 0.001)]:
-        ledger.record_provider(
-            "Together",
-            agent_id=None,
-            input_tokens=input_tokens,
-            cached_tokens=cached_tokens,
-            cost=cost,
-            cache_block_tokens=128,
-        )
-
-    restored = LLMUsageLedger()
-    restored.hydrate(ledger.to_record())
-
-    assert restored.to_record()["providers"] == {
-        "Together": {
-            "requests": 2,
-            "input_tokens": 1500,
-            "cached_tokens": 900,
-            "cost": 0.003,
-            "cache_misses": 0,
-            "missed_tokens": 0,
-        }
-    }
+    ledger.record_provider(
+        "sample",
+        agent_id="a",
+        input_tokens=1000,
+        cached_tokens=200,
+        cost=0.1,
+        cache_block_tokens=128,
+    )
+    saved = ledger.to_record()
+    with patch("strix.report.usage.terminal_stats", side_effect=OSError), pytest.raises(OSError):
+        ledger.hydrate(saved)
+    assert ledger.to_record()["providers"] == saved["providers"]
+    ledger.hydrate(saved)
+    assert ledger.to_record()["providers"] == saved["providers"]
 
 
 def test_provider_batch_retries_once_and_tracks_agents_across_batches() -> None:

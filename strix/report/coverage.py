@@ -261,50 +261,6 @@ def skill_coverage_gaps(
     return gaps
 
 
-def _silent_agent_gaps(
-    entries: list[dict[str, Any]], agents: list[dict[str, Any]]
-) -> list[dict[str, Any]]:
-    """Agents that ran and recorded nothing at all.
-
-    The root agent is exempt while it has children: it delegates and
-    reconciles rather than testing, so flagging it on every clean scan would
-    put a permanent false line in the report and teach readers to skip the
-    section. A root that ran alone tested alone, and is held to the rule.
-    """
-    recorded_ids = {str(entry.get("agent_id")) for entry in entries if entry.get("agent_id")}
-    delegated = len(agents) > 1
-    gaps: list[dict[str, Any]] = []
-    for agent in agents:
-        if agent["agent_id"] in recorded_ids or (agent["is_root"] and delegated):
-            continue
-        gaps.append(
-            {
-                "kind": "agent_recorded_no_coverage",
-                "agent_name": agent["agent_name"],
-                "detail": (
-                    f"{agent['agent_name']} ran (status: {agent['status']}) without "
-                    "recording any coverage. Whatever it examined is absent from this "
-                    "record."
-                ),
-            }
-        )
-    return gaps
-
-
-def _unresolved_gaps(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Ledger rows the agents themselves left open."""
-    return [
-        {
-            "kind": "needs_follow_up",
-            "surface": entry.get("surface", ""),
-            "risk_area": entry.get("risk_area", ""),
-            "detail": str(entry.get("evidence") or "Left open without a stated reason."),
-        }
-        for entry in entries
-        if entry.get("outcome") == "needs_follow_up"
-    ]
-
-
 def build_coverage_document(
     *,
     run_record: dict[str, Any],
@@ -315,18 +271,12 @@ def build_coverage_document(
 ) -> dict[str, Any]:
     """Assemble the ``coverage.json`` document."""
     agents = agents_from_graph(agent_graph)
-    gaps = [
-        *_unresolved_gaps(entries),
-        *skill_coverage_gaps(entries, agents),
-        *_silent_agent_gaps(entries, agents),
-    ]
-
     payload = {
         "run": run_record,
         "agents": agents,
         "entries": entries,
         "findings": len(vulnerability_reports),
-        "gaps": gaps,
+        "skill_gaps": skill_coverage_gaps(entries, agents),
         "exit_reason": exit_reason,
     }
     return format_document("format-coverage", payload)

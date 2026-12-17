@@ -2,6 +2,7 @@
 //! committed provider totals, so a worker restart cannot reset a ledger.
 use crate::Result;
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
 #[derive(Deserialize)]
@@ -130,6 +131,7 @@ impl Snapshot {
 }
 
 #[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
 pub(super) struct Provider {
     requests: u64,
     input_tokens: u64,
@@ -144,20 +146,24 @@ struct Call {
     provider: String,
     input: u64,
     cached: u64,
-    previous: Option<u64>,
+    agent: Option<String>,
     block: u64,
     cost: Option<f64>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 pub(super) struct Providers {
+    #[serde(default)]
+    last: BTreeMap<String, u64>,
+
     totals: BTreeMap<String, Provider>,
+    #[serde(skip_serializing)]
     calls: Vec<Call>,
 }
 
 impl Providers {
-    pub(super) fn accumulate(mut self) -> Result<BTreeMap<String, Provider>> {
-        for call in self.calls {
+    pub(super) fn accumulate(mut self) -> Result<Self> {
+        for call in self.calls.drain(..) {
             let tally = self.totals.entry(call.provider).or_default();
             tally.requests = tally.requests.checked_add(1).ok_or("request overflow")?;
             tally.input_tokens = tally
@@ -168,7 +174,8 @@ impl Providers {
                 .cached_tokens
                 .checked_add(call.cached)
                 .ok_or("cache overflow")?;
-            if let Some(previous) = call.previous {
+            if let Some(agent) = call.agent.filter(|s| !s.is_empty()) {
+                let previous = self.last.insert(agent, call.input).unwrap_or_default();
                 // Shrinking prompts indicate compaction. Partial cache blocks
                 // can be billed again without indicating a cache miss.
                 let missed = previous.saturating_sub(call.cached);
@@ -188,8 +195,78 @@ impl Providers {
                 }
             }
         }
-        Ok(self.totals)
+        Ok(self)
     }
+}
+
+fn amount(v: &Value) -> f64 {
+    v.as_f64()
+        .or_else(|| v.as_str()?.trim().parse().ok())
+        .filter(|n| n.is_finite() && *n >= 0.0)
+        .unwrap_or_default()
+}
+
+// Older files can contain numeric strings or omit counters added later.
+fn saved_providers(mut raw: Value) -> Option<BTreeMap<String, Provider>> {
+    for row in raw.as_object_mut()?.values_mut() {
+        for key in [
+            "requests",
+            "input_tokens",
+            "cached_tokens",
+            "cache_misses",
+            "missed_tokens",
+            "cost",
+        ] {
+            let Some(v) = row.get_mut(key) else { continue };
+            if let Some(s) = v.as_str() {
+                *v = if key == "cost" {
+                    json!(s.trim().parse::<f64>().ok()?)
+                } else {
+                    json!(s.trim().parse::<u64>().ok()?)
+                };
+            } else if key != "cost" && v.is_f64() {
+                let n = v.as_f64()?;
+                if n.fract() != 0.0 || !(0.0..u64::MAX as f64).contains(&n) {
+                    return None;
+                }
+                *v = json!(n as u64);
+            }
+        }
+    }
+    serde_json::from_value(raw).ok()
+}
+
+// Keep SDK data in the host. Return indices into the original array so even
+// large request histories never make a round trip through the statistics pipe.
+pub(super) fn restore(mut input: Value) -> Value {
+    let providers = saved_providers(input["providers"].take());
+    let observed = &input["observed_cost"];
+    let mut agents = Vec::new();
+    for (index, row) in input["agents"].as_array().into_iter().flatten().enumerate() {
+        let id = match &row["agent_id"] {
+            Value::String(s) => s.trim().to_string(),
+            Value::Number(n) if n.as_f64() != Some(0.0) => n.to_string(),
+            _ => continue,
+        };
+        if id.is_empty() {
+            continue;
+        }
+        let mut metadata = json!({});
+        for key in ["agent_name", "model"] {
+            if let Some(s) = row[key].as_str().filter(|s| !s.is_empty()) {
+                metadata[key] = json!(s)
+            }
+        }
+        // A pre-estimate file may hold a share of an observed bill. Only keep
+        // that share as a baseline if the SDK has a price for this model.
+        let legacy = row.get("estimated_cost").is_none() && !observed.is_null();
+        agents.push(
+            json!({"index":index,"id":id,"metadata":metadata,"legacy":legacy,
+            "estimate":amount(row.get("estimated_cost").unwrap_or(&row["cost"]))}),
+        );
+    }
+    json!({"providers":providers,"agents":agents,"cost":amount(&input["cost"]),
+        "observed":(!observed.is_null()).then(||amount(observed))})
 }
 
 #[cfg(test)]

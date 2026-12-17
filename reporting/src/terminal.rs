@@ -309,7 +309,12 @@ pub fn stats_stream(reader: impl std::io::BufRead, mut writer: impl std::io::Wri
         if let Some(input) = line.strip_prefix("usage\t") {
             let snapshot: crate::usage::Snapshot = serde_json::from_str(input)?;
             serde_json::to_writer(&mut writer, &snapshot.allocate()?)?;
-        } else if let Some(input) = line.strip_prefix("providers\t") {
+        } else if let Some(input) = line.strip_prefix("restore-usage\t") {
+            serde_json::to_writer(
+                &mut writer,
+                &crate::usage::restore(serde_json::from_str(input)?),
+            )?;
+        } else if let Some(input) = line.strip_prefix("provider-batch\t") {
             let snapshot: crate::usage::Providers = serde_json::from_str(input)?;
             serde_json::to_writer(&mut writer, &snapshot.accumulate()?)?;
         } else if let Some(input) = line.strip_prefix("pricing\t") {
