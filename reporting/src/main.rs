@@ -245,6 +245,7 @@ fn run(mut args: Vec<String>) -> Result<()> {
         Some("viewer-pages") if args.len() == 1 && !io::stdin().is_terminal() => {
             return strix_viewer::pages(io::stdin().lock(), io::stdout().lock())
         }
+        Some("viewer-relay") if args.len() == 1 => return relay::viewer(),
         Some("deliver") if args.len() == 3 && args[2] == "--submit" => {
             return relay::run(Path::new(&args[1]));
         }

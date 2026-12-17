@@ -51,6 +51,7 @@ def test_installed_report(tmp_path: Path) -> None:
     assert pdf.returncode == 0
     assert pdf.stdout.startswith(b"%PDF") and b"/Encrypt" in pdf.stdout
     assert cli("report", "deliver", root, "--submit").returncode == 2
+    assert cli("report", "viewer-relay").returncode == 2
 
 
 @pytest.mark.parametrize(
@@ -73,6 +74,18 @@ def test_ticket_matches_rust_preview(tmp_path: Path, options: list[str]) -> None
     assert ticket.stderr.split()[-1] == direct.stderr.split()[-1] == digest
     changed = cli("ticket", *args, "--submit", "0" * 64)
     assert changed.returncode and b"mismatch" in changed.stderr
+
+
+def test_viewer_relay_rejects_invalid_input_without_exposing_private_fields() -> None:
+    binary = os.environ["STRIX_REPORT_BIN"]
+    action = {"kind": "feedback", "email": "example@example.invalid", "message": "private sample"}
+    payload = {"app_url": "http://example.invalid", "strict": True, "action": action}
+    command = [binary, "viewer-relay"]
+    result = native.run_native(command, json.dumps(payload).encode())
+    assert json.loads(result) == {"error": "unavailable"}
+    for invalid in (b"{}", b"x" * 65537, json.dumps({**payload, "extra": True}).encode()):
+        with pytest.raises(subprocess.CalledProcessError):
+            native.run_native(command, invalid)
 
 
 def test_packaged_binary_precedes_sibling(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

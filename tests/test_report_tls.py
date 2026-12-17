@@ -1,51 +1,73 @@
-"""Fail closed before a reporting request when strict TLS is unavailable."""
+"""The viewer uses private pipes and never retries relay calls with platform TLS."""
 
-from __future__ import annotations
-
-import ssl
-from typing import Any
+import json
+import subprocess
+import sys
 from unittest.mock import Mock
 
 import pytest
-import requests
 
-from strix.interface import report_tls
-from strix.interface.viewer import auth
+from strix.interface.viewer import auth, native
 
 
-@pytest.mark.parametrize("mode", ["1", "true", ""])
-def test_strict_reporting_never_retries_with_platform_tls(
-    monkeypatch: pytest.MonkeyPatch, mode: str
+@pytest.fixture
+def bridge(monkeypatch: pytest.MonkeyPatch) -> Mock:
+    monkeypatch.setenv("STRIX_REPORT_BIN", sys.executable)
+    monkeypatch.setenv("STRIX_REQUIRE_PQC", "1")
+    monkeypatch.setattr(auth, "relay_url", lambda: "https://example.invalid")
+    send = Mock(return_value=b'{"ok":true}')
+    monkeypatch.setattr(native, "run_native", send)
+    return send
+
+
+@pytest.mark.parametrize("mode", ["true", "", "2"])
+def test_invalid_policy_never_sends(
+    monkeypatch: pytest.MonkeyPatch, mode: str, bridge: Mock
 ) -> None:
     monkeypatch.setenv("STRIX_REQUIRE_PQC", mode)
-    monkeypatch.setenv("GITHUB_TOKEN", "fixture")
-    monkeypatch.setattr(auth, "_app_url", lambda: "https://example.invalid")
-    send = Mock(side_effect=AssertionError("unexpected HTTP request"))
-    monkeypatch.setattr(requests.Session, "send", send)
-    monkeypatch.setattr(ssl, "SSLContext", lambda _: Mock(spec=["minimum_version"]))
     with pytest.raises(auth.RelayError) as caught:
         auth.otp_start("fixture@example.invalid")
     assert caught.value.code == "strict_tls_unavailable"
-    send.assert_not_called()
+    bridge.assert_not_called()
 
 
-def test_strict_mode_configures_only_hybrid_tls(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("STRIX_REQUIRE_PQC", "1")
-    ctx = Mock()
-    monkeypatch.setattr(ssl, "SSLContext", lambda _: ctx)
-    with pytest.raises(report_tls.ReportTLSError):
-        report_tls.post_report("http://example.invalid")
+def test_relay_policy_and_private_input(monkeypatch: pytest.MonkeyPatch, bridge: Mock) -> None:
+    auth.feedback_submit("fixture@example.invalid", "sample")
+    bridge.assert_called_once()
+    args, data = bridge.call_args.args
+    assert args == [sys.executable, "viewer-relay"]
+    assert json.loads(data) == {
+        "strict": True,
+        "app_url": "https://example.invalid",
+        "action": {"kind": "feedback", "email": "fixture@example.invalid", "message": "sample"},
+    }
+    monkeypatch.setattr(auth, "relay_url", lambda: "http://example.invalid")
+    with pytest.raises(auth.RelayError) as caught:
+        auth.otp_start("fixture@example.invalid")
+    assert caught.value.code == "strict_tls_unavailable"
+    bridge.assert_called_once()
 
-    def post(session: requests.Session, url: str, **kwargs: Any) -> requests.Response:
-        assert kwargs["allow_redirects"] is False
-        adapter = session.get_adapter(url)
-        assert isinstance(adapter, report_tls._HybridAdapter)
-        request = requests.Request("POST", url).prepare()
-        _, options = adapter.build_connection_pool_key_attributes(request, verify=True)
-        assert options["ssl_context"] is ctx
-        return requests.Response()
 
-    monkeypatch.setattr(requests.Session, "post", post)
-    report_tls.post_report("https://example.invalid")
-    assert ctx.minimum_version == ssl.TLSVersion.TLSv1_3
-    ctx.set_groups.assert_called_once_with("X25519MLKEM768")
+def test_no_retry_or_downgrade(bridge: Mock) -> None:
+    bridge.side_effect = subprocess.TimeoutExpired("viewer-relay", 15)
+    with pytest.raises(auth.RelayError) as caught:
+        auth.otp_start("fixture@example.invalid")
+    assert caught.value.code == "unavailable"
+    bridge.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("body", "error"),
+    [
+        (b'{"error":"invalid_code"}', "invalid_code"),
+        (b"[]", "unavailable"),
+        (b"malformed", "unavailable"),
+        (b"{}", "unavailable"),
+    ],
+)
+def test_relay_errors(bridge: Mock, body: bytes, error: str) -> None:
+    bridge.return_value = body
+    with pytest.raises(auth.RelayError) as caught:
+        auth.otp_verify("fixture@example.invalid", "sample")
+    assert caught.value.code == error
+    bridge.assert_called_once()

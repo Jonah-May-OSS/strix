@@ -72,7 +72,7 @@ Check the complete preview and tracker visibility. For a deliberate submission, 
 
 The Rust ticket client prefers X25519MLKEM768 for TLS 1.3 key exchange and accepts conventional TLS with compatible peers by default. Set `STRIX_REQUIRE_PQC=1` to require that hybrid group for Rust ticket submission. A classical-only server or intercepting proxy will fail in that mode. Certificate validation remains enabled. This setting governs key exchange on the Rust client's connection. It does not change certificate signatures, PDF password encryption, loopback HTTP or the tracker's storage.
 
-The Python login and feedback clients also honor `STRIX_REQUIRE_PQC=1`. They require HTTPS, TLS 1.3, Python 3.15 or newer with `SSLContext.set_groups`, OpenSSL with X25519MLKEM768, and Requests with the TLS pool configuration hook. If unavailable, strict mode stops before sending. Rust ticket previews and local browsing remain available. In default mode Python uses its existing platform TLS settings. Other Strix traffic is outside this reporting policy.
+The viewer now uses the packaged Rust client for email verification and feedback. It shares the same hybrid key exchange policy as ticket submission and report delivery. All three require HTTPS and reject redirects. The viewer passes request data over a private pipe. The client does not inherit Python proxy or CA bundle settings, and failed requests have no Python fallback. Local identity storage, expiry checks and browser sessions remain in the app. Other Strix traffic is outside this policy.
 
 ## Output contracts
 

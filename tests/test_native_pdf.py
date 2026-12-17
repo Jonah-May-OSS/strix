@@ -32,7 +32,7 @@ def deliver(directory: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[int, dict
     )
     monkeypatch.setattr(auth, "relay_url", lambda: "https://example.invalid")
     relay = Mock()
-    monkeypatch.setattr(auth, "_post_json", relay)
+    monkeypatch.setattr(auth, "viewer_relay", relay)
     httpd, url, token = server.serve(directory, open_browser=False)
     conn = HTTPConnection("127.0.0.1", urlsplit(url).port, timeout=15)
     try:
