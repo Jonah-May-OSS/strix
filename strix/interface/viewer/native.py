@@ -5,6 +5,7 @@ from __future__ import annotations
 import atexit
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -164,24 +165,40 @@ class _ReportPipe:
 class ReportPages:
     """Serialize read-only queries over one private pipe and reuse the Rust index."""
 
-    def __init__(self, binary: Path) -> None:
-        self.binary = binary
+    def __init__(self) -> None:
+        self.binary = executable("strix-report", "STRIX_REPORT_BIN")
         self.pipe = _ReportPipe("viewer-pages")
 
     def close(self) -> None:
         self.pipe.close()
 
-    def read(self, root: Path, page: int, selected: str | None) -> dict[str, Any]:
-        request = json.dumps({"root": str(root.absolute()), "page": page, "selected": selected})
-        try:
-            result = json.loads(self.pipe.exchange(self.binary, request.encode()))
-        except ValueError:
+    def page(
+        self, root: Path, page: int, selected: str | None, previous: str | None
+    ) -> tuple[str, bytes | None]:
+        """Return the Rust validator and serialized body, without decoding evidence."""
+        if self.binary is None:
+            raise FileNotFoundError("Install strix-report or configure STRIX_REPORT_BIN")
+        request = json.dumps(
+            {
+                "root": str(root.absolute()),
+                "page": page,
+                "selected": selected,
+                "conditional": True,
+                "previous": previous,
+            }
+        )
+        frame = self.pipe.exchange(self.binary, request.encode())
+        tag, separator, body = frame.removesuffix(b"\n").partition(b"\t")
+        if not separator or not re.fullmatch(rb'"[0-9a-f]{16}"', tag):
             self.close()
-            raise
-        if not isinstance(result, dict) or not isinstance(result.get("counts"), dict):
+            raise ValueError("Invalid findings validator")
+        validator = tag.decode("ascii")
+        if not body and previous == validator:
+            return validator, None
+        if not body.startswith(b"{") or not body.endswith(b"}"):
             self.close()
-            raise ValueError("Invalid findings response")  # noqa: TRY004 - invalid wire format
-        return result
+            raise ValueError("Invalid findings response")
+        return validator, body
 
 
 _stats_pipe = _ReportPipe("terminal-stats")

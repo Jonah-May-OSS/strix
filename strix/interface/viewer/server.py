@@ -13,6 +13,7 @@ Design notes:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import mimetypes
@@ -27,8 +28,7 @@ from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 
 from strix.core.paths import run_record_path, runtime_state_dir
 from strix.interface.viewer import auth
-from strix.interface.viewer.findings import Findings, signature, validator
-from strix.interface.viewer.native import deliver_report, saved_data
+from strix.interface.viewer.native import ReportPages, deliver_report, saved_data
 from strix.interface.viewer.transcript import native_transcript, runtime_status
 
 
@@ -84,6 +84,21 @@ def resolve_run_dir(base_dir: Path, run_param: str | None, default_run_dir: Path
 SESSION_COOKIE_PREFIX = "strix_viewer_session"
 
 
+_Signature = tuple[int, int, int, int, int] | None
+
+
+def signature(path: Path) -> _Signature:
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        return None
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+def validator(*parts: object) -> str:
+    return '"' + hashlib.sha256(repr(parts).encode()).hexdigest() + '"'
+
+
 def _snapshot_files(path: str, run_dir: Path, viewer: bool) -> list[Path]:
     if path == "/api/report":
         return [run_dir / "penetration_test_report.md"]
@@ -109,7 +124,7 @@ class _ViewerState:
     ) -> None:
         self.run_dir = run_dir
         self.assets_dir = assets_dir
-        self.findings = Findings()
+        self.findings = ReportPages()
         # The strix_runs directory that holds the launched run; used to
         # enumerate and resolve other runs for the history list.
         self.base_dir = run_dir.parent
@@ -315,7 +330,8 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
             if payload is None:
                 self._unchanged(tag)
             else:
-                self._send_json(HTTPStatus.OK, payload, tag)
+                self._json_headers(HTTPStatus.OK, len(payload), tag)
+                self.wfile.write(payload)
 
         def _native_snapshot(self, run_dir: Path, kind: str, tag: str | None) -> None:
             try:

@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from strix.interface.viewer import findings, native
+from strix.interface.viewer import native
 
 
 pytestmark = pytest.mark.skipif(not os.getenv("STRIX_REPORT_BIN"), reason="needs native reporter")
@@ -102,14 +102,16 @@ def test_reuse_native_index(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr(Path, "read_text", lambda *_: pytest.fail("Python parsed findings"))
     path = tmp_path / "vulnerabilities.json"
     path.write_text('[{"id":"a","title":"Inventory","severity":"high"}]')
-    cache = findings.Findings()
+    cache = native.ReportPages()
     try:
-        assert cache.counts(tmp_path)["high"] == 1
+        tag, summary = cache.page(tmp_path, 0, None, None)
+        assert summary and json.loads(summary)["counts"]["high"] == 1
+        assert cache.page(tmp_path, 0, None, tag) == (tag, None)
         _, page = cache.page(tmp_path, 1, "a", None)
-        assert page and page["detail"]["title"] == "Inventory"
+        assert page and json.loads(page)["detail"]["title"] == "Inventory"
         path.write_text("[]")
         _, page = cache.page(tmp_path, 1, "a", None)
-        assert page and page["total"] == 0
+        assert page and json.loads(page)["total"] == 0
     finally:
         cache.close()
 
