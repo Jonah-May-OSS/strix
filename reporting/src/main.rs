@@ -13,6 +13,7 @@ mod coverage;
 mod export;
 mod history;
 mod pdf;
+mod picker;
 mod publish;
 mod relay;
 mod render;
@@ -200,6 +201,9 @@ fn run(mut args: Vec<String>) -> Result<()> {
                 return Err(HELP.into());
             }
             return bundle::write(Path::new(&args[2]), Path::new(&args[4]));
+        }
+        Some("history-picker") if args.len() == 1 && !io::stdin().is_terminal() => {
+            return picker::run()
         }
         Some("terminal-stats") if args.len() == 1 && !io::stdin().is_terminal() => {
             return terminal::stats_stream(io::stdin().lock(), BufWriter::new(io::stdout().lock()));

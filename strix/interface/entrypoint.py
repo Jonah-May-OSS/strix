@@ -24,6 +24,7 @@ def _run_native(argv: list[str], *, data: bytes | None = None) -> int:
 def run_report(argv: list[str]) -> int:
     if argv and argv[0] in {
         "shell-completions",
+        "history-picker",
         "deliver",
         "viewer-pages",
         "viewer-data",

@@ -1,446 +1,107 @@
-<p align="center">
-  <a href="https://strix.ai/">
-    <img src="https://github.com/usestrix/.github/raw/main/imgs/cover.png" alt="Strix Banner" width="100%">
-  </a>
-</p>
-
-<div align="center">
-
 # Strix
 
-### The open-source AI pentesting tool. Autonomous AI hackers that find and fix your app’s vulnerabilities.
+Strix is an open-source security assessment application. This [community fork](https://github.com/Jonah-May-OSS/strix) of [usestrix/strix](https://github.com/usestrix/strix) adds a standalone Rust tool for reviewing saved findings, exporting reports and preparing GitHub or Jira issues. It also moves frequently used terminal features into Rust.
 
-<br/>
+**Only use Strix on systems you own or have explicit permission to test.** Saved runs can contain credentials, private source code and sensitive findings. Keep them in a private directory.
 
+[Portable downloads](https://github.com/Jonah-May-OSS/strix/actions/workflows/portable-reports.yml) · [Report guide](reporting/README.md) · [Benchmarks](benchmarks/rust-report/README.md) · [Contributing](CONTRIBUTING.md)
 
-<a href="https://docs.strix.ai"><img src="https://img.shields.io/badge/Docs-docs.strix.ai-2b9246?style=for-the-badge&logo=gitbook&logoColor=white" alt="Docs"></a>
-<a href="https://strix.ai"><img src="https://img.shields.io/badge/Website-strix.ai-f0f0f0?style=for-the-badge&logoColor=000000" alt="Website"></a>
-[![](https://dcbadge.limes.pink/api/server/strix-ai)](https://discord.gg/strix-ai)
+## Choose an installation
 
-<a href="https://app.strix.ai?utm_source=github&utm_medium=readme&utm_content=badge_cloud"><img src="https://img.shields.io/badge/Strix%20Cloud-app.strix.ai-2b9246?style=for-the-badge&logoColor=white" alt="Strix Cloud"></a>
-<a href="https://strix.ai/demo?utm_source=github&utm_medium=readme&utm_content=badge_demo"><img src="https://img.shields.io/badge/Try%20Strix%20Enterprise-555555?style=for-the-badge&logoColor=white" alt="Try Strix Enterprise"></a>
+| What you need | What to install |
+| --- | --- |
+| Review saved runs, generate exports or preview issues | The [portable Rust package](reporting/README.md#portable-packages). No Python, Docker, model account or API key is needed for offline use. |
+| Use the full CLI, interactive terminal or authenticated viewer | [Build this fork from source](#build-this-fork). The CLI includes the reporter through `strix report`. |
+| Use the original hosted service or upstream release | See the [upstream documentation](https://docs.strix.ai/). The upstream installer and PyPI package may differ from this fork. |
 
-<a href="https://github.com/usestrix/strix"><img src="https://img.shields.io/github/stars/usestrix/strix?style=flat-square" alt="GitHub Stars"></a>
-<a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-3b82f6?style=flat-square" alt="License"></a>
-<a href="https://pypi.org/project/strix-agent/"><img src="https://img.shields.io/pypi/v/strix-agent?style=flat-square" alt="PyPI Version"></a>
+### Try the portable reporter
 
+Choose a trusted `main` build in [Portable reports](https://github.com/Jonah-May-OSS/strix/actions/workflows/portable-reports.yml). Download the artifact for your OS, extract the outer ZIP, then [verify and unpack the inner archive](reporting/README.md#portable-packages). Choose **Unicode** for multilingual PDFs. **Compact** omits the embedded font and prints unsupported characters as Unicode escapes.
 
-<a href="https://discord.gg/strix-ai"><img src="https://github.com/usestrix/.github/raw/main/imgs/Discord.png" height="40" alt="Join Discord"></a>
-<a href="https://x.com/strix_ai"><img src="https://github.com/usestrix/.github/raw/main/imgs/X.png" height="40" alt="Follow on X"></a>
-
-
-<a href="https://trendshift.io/repositories/15362?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-15362" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/15362/weekly" alt="usestrix%2Fstrix | Trendshift" width="250" height="55"/></a>
-<a href="https://trendshift.io/repositories/15362" target="_blank"><img src="https://trendshift.io/api/badge/repositories/15362" alt="usestrix/strix | Trendshift" width="250" height="55"/></a>
-
-</div>
-
-
-> [!TIP]
-> **New!** Strix integrates seamlessly with GitHub Actions and CI/CD pipelines. Automatically scan for vulnerabilities on every pull request and block insecure code before it reaches production - [Get started with no setup required](https://app.strix.ai?utm_source=github&utm_medium=readme&utm_content=tip_ci).
-
----
-
-
-## Strix Overview
-
-Strix are autonomous AI penetration testing agents that act just like real hackers - they run your code dynamically, find vulnerabilities, and validate them through actual proofs-of-concept. Built for developers and security teams who need fast, accurate security testing without the overhead of manual pentesting or the false positives of static analysis tools.
-
-**Key Capabilities:**
-
-- **Full pentesting toolkit** - reconnaissance, exploitation, and validation out of the box
-- **Multi-agent orchestration** - teams of AI pentesters that collaborate and scale
-- **Real exploit validation** - working PoCs, not false positives like legacy vulnerability scanners
-- **Developer‑first CLI** - actionable findings with remediation guidance
-- **Auto‑fix & reporting** - generate patches and compliance-ready pentest reports
-
-
-<br>
-
-
-<div align="center">
-  <a href="https://strix.ai">
-    <img src=".github/screenshot.png" alt="Strix Demo" width="1000" style="border-radius: 16px;">
-  </a>
-</div>
-
-
-## Use Cases
-
-- **Application Security Testing** - Detect and validate critical vulnerabilities in your applications
-- **Rapid Penetration Testing** - Get penetration tests done in hours, not weeks, with compliance reports
-- **Bug Bounty Automation** - Automate bug bounty research and generate PoCs for faster reporting
-- **CI/CD Integration** - Run tests in CI/CD to block vulnerabilities before reaching production
-
-## 🚀 Quick Start
-
-**Prerequisites:**
-- Docker (running)
-- An LLM API key from any [supported provider](https://docs.strix.ai/llm-providers/overview) (OpenAI, Anthropic, Google, etc.)
-
-### Installation & First Scan
-
-```bash
-# Install Strix
-curl -sSL https://strix.ai/install | bash
-
-# Configure your AI provider
-export STRIX_LLM="vercel_ai_gateway/zai/glm-5.3"   # Vercel AI Gateway
-# export STRIX_LLM="openrouter/z-ai/glm-5.3"       # OpenRouter
-export LLM_API_KEY="your-api-key"
-
-# Run your first security assessment
-strix --target ./app-directory
-```
-
-> [!NOTE]
-> First run automatically pulls the sandbox Docker image. Results are saved to `strix_runs/<run-name>`
-
-### Updating
-
-```bash
-# Self-update the standalone binary to the latest release
-strix --update
-
-# ...or re-run the installer
-curl -sSL https://strix.ai/install | bash
-```
-
-Installed with pipx, uv, or pip? `strix --update` prints the matching upgrade command instead (`pipx upgrade strix-agent`, `uv tool upgrade strix-agent`, `pip install --upgrade strix-agent`). Strix also shows a notice with the right command when a new version is available.
-
----
-
-## Ways to Run Strix
-
-- **Open Source** - free, runs locally with Docker and your own LLM key. [Quick Start](https://docs.strix.ai/quickstart)
-- **Strix Cloud** - no setup, validated findings, one-click autofix, and PR reviews. [Run a pentest →](https://app.strix.ai?intent=pentest&utm_source=github&utm_medium=readme&utm_content=table_cloud)
-- **Enterprise** - SSO, compliance-ready reports, VPC or self-hosted deployment. [Try Strix Enterprise →](https://strix.ai/demo?utm_source=github&utm_medium=readme&utm_content=table_demo)
-
----
-
-## ☁️ Strix Cloud
-
-Try the Strix full-stack penetration testing platform at **[app.strix.ai](https://app.strix.ai?utm_source=github&utm_medium=readme&utm_content=cloud_heading)** - sign up for free, connect your repos and domains, and launch a pentest in minutes.
-
-- **Validated findings with PoCs** - every vulnerability includes a working proof-of-concept exploit and reproduction steps
-- **One-click autofix** - AI-generated security patches as ready-to-merge pull requests
-- **Continuous pentesting** - always-on vulnerability scanning that keeps pace with your deployments
-- **DevSecOps integrations** - GitHub, GitLab, Bitbucket, Slack, Jira, Linear, and CI/CD pipelines
-- **Continuous learning** - AI that builds on past findings, adapts to your codebase, and reduces false positives over time
-
-[**Run a pentest →**](https://app.strix.ai?intent=pentest&utm_source=github&utm_medium=readme&utm_content=cloud_cta)
-
-## 🏢 Enterprise
-
-Get the same Strix experience with enterprise-grade controls: SSO (SAML/OIDC), custom compliance-ready penetration testing reports (SOC 2, ISO 27001, PCI DSS), dedicated support and SLA, custom deployment options (VPC or self-hosted), BYOK model support, and tailored AI pentesting agents optimized for your environment.
-
-[**Try Strix Enterprise →**](https://strix.ai/demo?utm_source=github&utm_medium=readme&utm_content=enterprise_cta)
-
----
-
-## 🤖 Use Strix from Your Coding Agent
-
-Strix is agent-ready. Give Claude Code, Cursor, Codex, or any [SKILL.md-compatible](https://agentskills.io) agent the ability to run pentests, fix findings, and set up CI scanning:
-
-```bash
-npx skills add usestrix/strix
-```
-
-This installs nine skills for running pentests, fixing findings, and CI scanning, against code, web apps, APIs, and the OWASP Top 10. Agents can use the local CLI or the managed cloud with the same engine.
-
-See [`AGENTS.md`](AGENTS.md) for the quick reference, [docs.strix.ai/llms.txt](https://docs.strix.ai/llms.txt) for the CLI, and [docs.app.strix.ai](https://docs.app.strix.ai) for the API.
-
----
-
-## ✨ Features
-
-### Agentic Pentesting Tools
-
-Strix agents come equipped with a comprehensive offensive security toolkit - the same tools used by professional penetration testers and ethical hackers:
-
-- **HTTP Interception Proxy** - Full request/response manipulation and analysis with Caido
-- **Browser Exploitation** - Automated browser for testing XSS, CSRF, clickjacking, and auth bypass flows
-- **Shell & Command Execution** - Interactive terminal for exploit development and post-exploitation
-- **Custom Exploit Runtime** - Python sandbox for writing and validating proof-of-concept exploits
-- **Reconnaissance & OSINT** - Automated attack surface mapping, subdomain enumeration, and fingerprinting
-- **Static & Dynamic Code Analysis** - SAST + DAST capabilities for comprehensive application security testing
-- **Vulnerability Knowledge Base** - Structured findings with CVSS scoring and OWASP classification
-
-### Comprehensive Vulnerability Scanner
-
-Strix identifies, validates, and exploits a wide range of security vulnerabilities across the OWASP Top 10 and beyond:
-
-- **Broken Access Control** - IDOR, privilege escalation, auth bypass
-- **Injection Attacks** - SQL injection, NoSQL injection, OS command injection, SSTI
-- **Server-Side Vulnerabilities** - SSRF, XXE, insecure deserialization, RCE
-- **Client-Side Attacks** - XSS (stored/reflected/DOM), prototype pollution, CSRF
-- **Business Logic Flaws** - Race conditions, payment manipulation, workflow bypass
-- **Authentication & Session** - JWT attacks, session fixation, credential stuffing vectors
-- **Infrastructure & Cloud** - Misconfigurations, exposed services, cloud security issues
-- **API Security** - Broken authentication, mass assignment, rate limiting bypass
-
-### Graph of Agents (Multi-Agent Pentesting)
-
-Advanced multi-agent orchestration for comprehensive automated penetration testing:
-
-- **Distributed Pentesting** - Specialized AI agents for recon, exploitation, and post-exploitation
-- **Scalable Security Testing** - Parallel execution across multiple targets for fast, comprehensive coverage
-- **Dynamic Coordination** - Agents share discoveries, chain vulnerabilities, and collaborate like a red team
-
----
-
-## 🖥️ Local Web Viewer
-
-Every scan writes its results to disk as it runs. Bring them up in a local dashboard with a single command:
-
-```bash
-# Open the most recent run
-strix view
-
-# ...or open a specific run by name
-strix view my-run-name
-
-# Expose the viewer on all IPv4 interfaces at a fixed port
-strix view --host 0.0.0.0 --port 8080 --no-open
-```
-
-The dashboard shows the findings, a live map of the agent team, and past runs. Nothing leaves your machine, and the UI ships prebuilt. `strix view` binds to `127.0.0.1` and prints a tokened link that grants access to the run, so share it carefully.
-
-See the [viewer documentation](https://docs.strix.ai/usage/viewer) for the options and for reaching the viewer from another machine.
-
----
-
-## Shell completions
-
-Run `strix completions bash`, `strix completions zsh` or `strix completions fish` to print the shell integration. Both `completion` and `completions` use the packaged Rust binary. Candidates are generated locally without loading the interactive app or contacting the cloud. For a source checkout, [build the native binary](reporting/README.md#authenticated-viewer-integration) and set `STRIX_REPORT_BIN`.
-
-After editing the cloud command table, run `uv run python -m tests.test_completions` to refresh the embedded command metadata. The Python drift test compares this file with the application schema. Rust tests cover the completion protocol and candidate selection.
-
-## Saved reports
-
-Platform wheels and standalone releases include [Strix Report](reporting/README.md).
-Use `strix report` to read saved runs without loading the interactive application.
-For a Python-free install, download the [portable `strix-report` package](reporting/README.md#portable-packages).
+From the extracted directory, try the included fictional inventory review. On Windows, replace `./strix-report` with `.\strix-report.exe`.
 
 ```sh
-strix report list
-strix report view strix_runs/example
-strix report summary strix_runs/example
-strix report export bundle strix_runs/example -o saved-report
+./strix-report summary example.json
+./strix-report search retention strix_runs
+./strix-report html example.json -o findings.html
+./strix-report view strix_runs/example
 ```
 
-The Rust reporter also exports encrypted PDF, HTML, Markdown, CSV, JSON and SARIF.
-The authenticated viewer uses it for finding pages, transcript replay and encrypted delivery.
-Local report generation, the viewer and ticket submission require the Rust executable.
-For an editable checkout, [build and configure the reporter](reporting/README.md#authenticated-viewer-integration).
-Building a wheel requires Cargo and a C compiler in addition to Go.
+The sample contains one medium and one low finding. The viewer prints a private loopback URL. Keep the full URL confidential and press Ctrl+C to stop the server.
 
-## Submit a local finding to GitHub or Jira
+## Work with saved runs
 
-Use a run directory or its `vulnerabilities.json` file and the exact finding ID.
-Both commands preview the destination and JSON payload offline without credentials.
-The packaged Rust executable accepts the same arguments directly as
-`strix-report ticket github` and `strix-report ticket jira`. Use `--help` for the required options.
+The application stores runs under `strix_runs/<run-name>/`. A run's `run.json` contains status and timing information. Check it before interpreting an empty findings list. An interrupted run can also have zero findings.
+
+| Task | Installed CLI |
+| --- | --- |
+| List local runs | `strix report list` |
+| Search saved findings | `strix report search retention strix_runs` |
+| Open one run offline | `strix report view strix_runs/example` |
+| Open the app viewer with history and authentication | `strix view` |
+| Rebuild a bundle in a new directory | `strix report export bundle strix_runs/example -o saved-report` |
+
+For the portable executable, replace `strix report` with `./strix-report`. Exports include HTML, Markdown, CSV, JSON, SARIF and [encrypted PDF](reporting/README.md#encrypted-export). The [bundle guide](reporting/README.md#rebuild-a-saved-report) explains which files are copied and which are regenerated.
+
+### Preview GitHub and Jira issues
+
+Use an exact finding ID. These examples run from the portable package and produce local previews without credentials.
 
 ```sh
-strix ticket github strix_runs/example vuln-0001 --repo acme/private-security
-strix ticket jira strix_runs/example vuln-0001 --site acme.atlassian.net --project SEC --issue-type Bug
+./strix-report ticket github example.json demo-001 --repo acme/private-security
+./strix-report ticket jira example.json demo-002 --site acme.atlassian.net --project SEC --issue-type Task
 ```
 
-Review the title, finding ID, severity, CVSS, description, impact and remediation.
-Separate evidence and proof-of-concept fields are omitted. Free text can still contain
-secrets or sensitive details. Check who can see the issue, especially in public repositories.
+Review the destination, visibility and full text. Free-text fields can contain secrets. Submission requires credentials and an explicit `--submit` with the preview digest. If a request times out, check the tracker before retrying to avoid duplicates. See [authentication and submission](reporting/README.md#review-and-submit-a-ticket).
 
-- For GitHub.com, set `GITHUB_TOKEN` to a token with
-  [Issues write access](https://docs.github.com/en/rest/issues/issues#create-an-issue) on the destination repository.
-- For Jira Cloud, set `JIRA_EMAIL` and `JIRA_API_TOKEN` for
-  [email and API token authentication](https://developer.atlassian.com/cloud/jira/platform/basic-auth-for-rest-apis/).
-  Choose an issue type available in your project. The default is `Task`.
-  Projects that require additional custom fields may reject the request.
+## Build this fork
 
-To create one issue, repeat the same command with `--submit` followed by the
-SHA-256 value printed during preview. A changed payload or destination requires a
-new preview. The command prints the issue URL on success. Each submission is a new
-request. If a request times out, check the tracker before retrying to avoid duplicates.
+Use Python 3.12 or newer, uv, stable Rust with Cargo, a C toolchain for SQLite and AWS-LC, and Go 1.24 or newer for the terminal UI. Run these commands from the repository root. The sample uses only local data.
 
-## Usage Examples
-
-### Basic Usage
-
-```bash
-# Scan a local codebase
-strix --target ./app-directory
-
-# Security review of a GitHub repository
-strix --target https://github.com/org/repo
-
-# Black-box web application assessment
-strix --target https://your-app.com
+```sh
+uv sync
+cargo build --release --locked --manifest-path reporting/Cargo.toml --target-dir reporting/target
+export STRIX_REPORT_BIN="$PWD/reporting/target/release/strix-report"
+uv run strix report summary reporting/example.json
 ```
 
-### API Testing (OpenAPI / Swagger / Postman)
+On Windows, run the same build commands in a developer shell and replace the `export` line with the following PowerShell command.
 
-Point Strix at an API contract and it tests every declared endpoint instead of
-having to discover them by crawling. Pair the spec with the live base URL so the
-agent knows where to send traffic:
-
-```bash
-# OpenAPI / Swagger file, Postman export, or a live collection by id
-strix --target ./openapi.yaml --target https://api.your-app.com
-strix --target postman://<collection-uuid> --target https://api.your-app.com
+```powershell
+$env:STRIX_REPORT_BIN = (Resolve-Path reporting/target/release/strix-report.exe).Path
 ```
 
+Use an absolute path to a trusted build. Editable installs use this setting to locate the binary. The [wheel build](scripts/tui_sidecar_hook.py) bundles both native executables.
 
-### Advanced Testing Scenarios
+### Terminal features
 
-```bash
-# Grey-box authenticated testing
-strix --target https://your-app.com --instruction "Perform authenticated testing using credentials: user:pass"
+- **Shell completion** — Run `strix completions bash`, `strix completions zsh` or `strix completions fish` to print the shell integration. Candidate selection is local.
+- **Saved-run picker** — In an interactive terminal, `strix --resume` opens the picker. Type to filter by name, title, target or status. Use arrows, Page Up, Page Down, Home or End to move. Escape clears a search, then cancels. Enter resumes the highlighted run if saved state is available.
 
-# Multi-target testing (source code + deployed app)
-strix -t https://github.com/org/app -t https://your-app.com
+## Development and tests
 
-# Targets from a file, one target per non-empty, non-comment line
-strix --target-list ./targets.txt
+| Component | Responsibility |
+| --- | --- |
+| [Rust](reporting/src/) | Saved reports, issue payloads, shell completions and the inline history picker |
+| [Python](strix/) | Application lifecycle, authentication, run state and integration with native tools |
+| [Go](strix/interface/tui/) | Full-screen terminal interface |
+
+After building the native binary and setting `STRIX_REPORT_BIN`, run the checks below.
+
+```sh
+cargo test --locked --manifest-path reporting/Cargo.toml
+cargo test --locked --manifest-path reporting/Cargo.toml --no-default-features
+cargo test --locked --manifest-path reporting/viewer/Cargo.toml
+cargo test --locked --manifest-path reporting/transcript/Cargo.toml
+uv run pytest
 ```
 
-See the [CLI reference](https://docs.strix.ai/usage/cli) for every option, including scan modes, diff scope, instruction files, and budgets.
+After changing the cloud command schema, run `uv run python -m tests.test_completions` to refresh the embedded table. CI checks it against the Python schema.
 
-### Headless Mode
+See the [offline benchmarks](benchmarks/rust-report/README.md) for reproducible test data, CPU timings and peak memory measurements. Those measurements cover individual reporting commands. The full application has different resource requirements.
 
-Run Strix programmatically without interactive UI using the `-n/--non-interactive` flag - perfect for servers and automated jobs. The CLI prints real-time vulnerability findings and the final report before exiting. Exits with non-zero code when vulnerabilities are found.
+## Project and license
 
-```bash
-strix -n --target https://your-app.com
-```
+Use the [fork issue tracker](https://github.com/Jonah-May-OSS/strix/issues) for fork-specific bugs. Remove sensitive details before posting. For upstream features, see the [CLI reference](docs/usage/cli.mdx), [viewer guide](docs/usage/viewer.mdx) and [upstream project](https://github.com/usestrix/strix).
 
-### CI/CD (GitHub Actions)
-
-Strix can be added to your pipeline to run a security test on pull requests with a lightweight GitHub Actions workflow:
-
-```yaml
-name: strix-penetration-test
-
-on:
-  pull_request:
-
-jobs:
-  security-scan:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
-
-      - name: Install Strix
-        run: curl -sSL https://strix.ai/install | bash
-
-      - name: Run Strix
-        env:
-          STRIX_LLM: ${{ secrets.STRIX_LLM }}
-          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
-
-        run: strix -n -t ./ --scan-mode quick
-```
-
-> [!TIP]
-> In CI pull request runs, Strix automatically scopes quick reviews to changed files, which is why the
-> checkout above fetches full history. See the
-> [CI/CD documentation](https://docs.strix.ai/integrations/github-actions) for the details.
-
-### Configuration
-
-```bash
-export STRIX_LLM="vercel_ai_gateway/zai/glm-5.3"   # Vercel AI Gateway
-# export STRIX_LLM="openrouter/z-ai/glm-5.3"       # OpenRouter
-export LLM_API_KEY="your-api-key"
-
-# Optional
-export LLM_API_BASE="your-api-base-url"  # if using a local model, e.g. Ollama, LMStudio
-```
-
-> [!NOTE]
-> Strix automatically saves your configuration to `~/.strix/cli-config.json`, so you don't have to re-enter it on every run.
-> See the [configuration reference](https://docs.strix.ai/advanced/configuration) for every environment variable.
-
-#### Sign in with a ChatGPT subscription
-
-Instead of a metered API key, you can run Strix on your ChatGPT Plus/Pro subscription:
-
-```bash
-strix auth login chatgpt             # sign in with your ChatGPT account
-export STRIX_LLM="chatgpt/gpt-5.4"   # chatgpt/<model> runs on the subscription
-strix auth status                    # show the active sign-in, or logout to forget it
-```
-
-#### Use the managed platform: `strix cloud`
-
-Run scans on [app.strix.ai](https://app.strix.ai) from the terminal, without Docker or an LLM key:
-
-```bash
-strix cloud login                                  # browser sign-in, one credential per install
-strix cloud scans start --source . --yes --wait    # scan local code, approving the upload
-strix cloud scans start --engagement-type live_test --domain-ids <uuid> --wait
-strix cloud vulns list --severity critical
-```
-
-Every [REST API](https://docs.app.strix.ai) operation has a matching `strix cloud <resource> <verb>` command. Run `strix cloud` to list the resources, and add `help` to a resource to list its verbs. Output is JSON when stdout is not a terminal or when you pass `--json`. Binary downloads are the exception: redirect the raw bytes, or combine `--output FILE --json` for download metadata.
-
-See the [cloud CLI documentation](https://docs.strix.ai/cloud/cli) for scopes, workspaces, billing, and source-upload options.
-
-#### Connect your own MCP servers
-
-Strix can connect to Model Context Protocol (MCP) servers you list and expose their tools to the agent during a run. Create `~/.strix/mcp-servers.json` with a JSON list of local `stdio` servers or remote `http` servers:
-
-```json
-[
-  {
-    "name": "github",
-    "transport": "http",
-    "url": "https://api.githubcopilot.com/mcp/",
-    "auth": { "kind": "bearer", "token": "your-token" },
-    "allowed_tools": ["list_issues"]
-  }
-]
-```
-
-Each server's tools are namespaced by `name`, for example `github_list_issues`. See the [MCP documentation](https://docs.strix.ai/integrations/mcp) for the full schema, tool filtering, and `stdio` servers.
-
-**Recommended models for best results:**
-
-- [Z.ai GLM-5.3 on Vercel AI Gateway](https://vercel.com/ai-gateway/models/glm-5.3) - `vercel_ai_gateway/zai/glm-5.3` (recommended)
-- [Z.ai GLM-5.3 on OpenRouter](https://openrouter.ai/z-ai/glm-5.3) - `openrouter/z-ai/glm-5.3` (recommended)
-- [DeepSeek V4.1 Flash on OpenRouter](https://openrouter.ai/deepseek/deepseek-v4.1-flash-1017) - `openrouter/deepseek/deepseek-v4.1-flash-1017`
-- [OpenAI GPT-6.1 Sol](https://openai.com/api/) - `openai/gpt-6.1-sol` (needs [Daybreak](https://openai.com/daybreak/) access)
-- [Anthropic Claude Opus 5.5](https://claude.com/platform/api) - `anthropic/claude-opus-5-5` (needs [CVP](https://support.claude.com/en/articles/14604842-cyber-verification-program) access)
-- [Google Gemini 4 Argon](https://cloud.google.com/vertex-ai) - `vertex_ai/gemini-4-argon` (needs [Fairwind](https://deepmind.google/fairwind-program/) access)
-- [DeepSeek V4 Pro](https://platform.deepseek.com) - `deepseek/deepseek-v4-pro`
-- [Moonshot Kimi K3.1 Pro](https://platform.kimi.ai) - `moonshot/kimi-k3.1-pro`
-
-See the [LLM Providers documentation](https://docs.strix.ai/llm-providers/overview) for all supported providers including Vertex AI, Bedrock, Azure, and local models.
-
-## Documentation
-
-Full documentation is available at **[docs.strix.ai](https://docs.strix.ai)** - including detailed guides for usage, CI/CD integrations, skills, and advanced configuration.
-
-## Contributing
-
-We welcome contributions of code, docs, and new skills - check out our [Contributing Guide](https://docs.strix.ai/contributing) to get started or open a [pull request](https://github.com/usestrix/strix/pulls)/[issue](https://github.com/usestrix/strix/issues).
-
-## Join Our Community
-
-Have questions? Found a bug? Want to contribute? **[Join our Discord!](https://discord.gg/strix-ai)**
-
-## Support the Project
-
-**Love Strix?** Give us a ⭐ on GitHub!
-
-## Acknowledgements
-
-Strix builds on the incredible work of open-source projects like [LiteLLM](https://github.com/BerriAI/litellm), [Caido](https://github.com/caido/caido), [Nuclei](https://github.com/projectdiscovery/nuclei), [Playwright](https://github.com/microsoft/playwright), and [Bubble Tea](https://github.com/charmbracelet/bubbletea). Huge thanks to their maintainers!
-
-
-> [!WARNING]
-> **Authorized use only.** Strix actively tests the targets you point it at, so only run it against systems you own or have **explicit, written permission** to test, and stay within the agreed scope. Unauthorized testing is illegal in most jurisdictions.
-> You alone are responsible for obtaining authorization and complying with the law. Strix is provided "as is" with no warranty or liability for misuse.
-
-</div>
+Strix is licensed under [Apache 2.0](LICENSE). The Unicode build includes [DejaVu Sans](reporting/DEJAVU-LICENSE.txt).
