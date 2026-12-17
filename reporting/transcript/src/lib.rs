@@ -2,9 +2,10 @@
 #[cfg(test)]
 mod tests;
 use rusqlite::{Connection, OpenFlags};
+use serde::Serialize;
 use serde_json::{json, Value};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     fs,
     io::{self, Write},
     path::Path,
@@ -114,10 +115,58 @@ fn attribution(data: &mut Value, name: &str, args: &Value) {
     }
 }
 
+// Chat rows are immutable. Keep their fixed fields inline instead of allocating
+// nested JSON maps for every visible message. Tool results remain editable.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Entry {
+    Chat {
+        id: String,
+        agent_id: String,
+        timestamp: String,
+        #[serde(rename = "type")]
+        kind: &'static str,
+        version: u8,
+        data: Message,
+    },
+    Tool(Value),
+}
+
+#[derive(Serialize)]
+struct Message {
+    role: String,
+    content: String,
+    metadata: Metadata,
+}
+
+#[derive(Serialize)]
+struct Metadata {
+    source: &'static str,
+}
+
+impl Entry {
+    fn tool_mut(&mut self) -> Result<&mut Value> {
+        match self {
+            Self::Tool(value) => Ok(value),
+            Self::Chat { .. } => Err("invalid transcript call index".into()),
+        }
+    }
+}
+
+// The terminal only retains its recent window. Absolute sequence numbers
+// keep IDs stable across evictions and let late results update retained calls.
+struct Window {
+    limit: usize,
+    events: VecDeque<Entry>,
+    skipped: usize,
+    instruction: bool,
+}
+
 // Chat events are final immediately. Only tool events can be revised by later rows.
 // Keep compact encoded bytes and splice tools into their original positions at EOF.
 #[derive(Default)]
 struct Replay {
+    window: Option<Window>,
     chat: Vec<u8>,
     tools: Vec<(usize, Value)>,
     calls: HashMap<(String, String), usize>,
@@ -126,12 +175,33 @@ struct Replay {
 }
 
 impl Replay {
-    fn event(&mut self, agent: &str, kind: &str, at: &str, data: Value) -> Value {
-        if self.count > 0 {
+    fn terminal(limit: usize) -> Self {
+        Self {
+            window: Some(Window {
+                events: VecDeque::new(),
+                limit: if limit == 0 { usize::MAX } else { limit },
+                skipped: 0,
+                instruction: false,
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn advance(&mut self) {
+        if let Some(window) = &mut self.window {
+            if window.events.len() == window.limit {
+                if let Some(Entry::Tool(oldest)) = window.events.pop_front() {
+                    self.calls.remove(&(
+                        oldest["agent_id"].as_str().unwrap().into(),
+                        oldest["data"]["call_id"].as_str().unwrap().into(),
+                    ));
+                }
+                window.skipped += 1;
+            }
+        } else if self.count > 0 {
             self.chat.push(b',');
         }
         self.count += 1;
-        json!({"id":format!("{kind}_{}",self.count),"agent_id":agent,"timestamp":at,"type":kind,"version":0,"data":data})
     }
 
     fn message(
@@ -140,15 +210,27 @@ impl Replay {
         at: &str,
         role: &str,
         text: &str,
-        source: &str,
+        source: &'static str,
     ) -> Result<()> {
-        let e = self.event(
-            agent,
-            "chat",
-            at,
-            json!({"role":role,"content":text,"metadata":{"source":source}}),
-        );
-        serde_json::to_writer(&mut self.chat, &e)?;
+        self.advance();
+        let e = Entry::Chat {
+            id: format!("chat_{}", self.count),
+            agent_id: agent.into(),
+            timestamp: at.into(),
+            kind: "chat",
+            version: 0,
+            data: Message {
+                role: role.into(),
+                content: text.into(),
+                metadata: Metadata { source },
+            },
+        };
+        if let Some(window) = &mut self.window {
+            window.instruction |= source == "user_instruction";
+            window.events.push_back(e);
+        } else {
+            serde_json::to_writer(&mut self.chat, &e)?;
+        }
         Ok(())
     }
 
@@ -176,24 +258,31 @@ impl Replay {
             .unwrap_or("")
             .to_owned();
         let key = (agent.to_owned(), id.clone());
-        let index = if let Some(&i) = self.calls.get(&key) {
-            let e = &mut self.tools[i].1;
+        let event = if let Some(&i) = self.calls.get(&key) {
+            let e = match &mut self.window {
+                Some(window) => window.events[i - window.skipped].tool_mut()?,
+                None => &mut self.tools[i].1,
+            };
             e["version"] = json!(e["version"].as_u64().unwrap_or_default() + 1);
             e["timestamp"] = json!(at);
-            i
+            e
         } else {
-            let e = self.event(
-                agent,
-                "tool",
-                at,
-                json!({"agent_id":agent,"call_id":id,"args":{},"tool_name":"tool"}),
-            );
-            let i = self.tools.len();
-            self.tools.push((self.chat.len(), e));
-            self.calls.insert(key, i);
-            i
+            self.advance();
+            let e = json!({
+                "id":format!("tool_{}",self.count),"agent_id":agent,"timestamp":at,
+                "type":"tool","version":0,
+                "data":{"agent_id":agent,"call_id":id,"args":{},"tool_name":"tool"}
+            });
+            if let Some(window) = &mut self.window {
+                self.calls.insert(key, self.count - 1);
+                window.events.push_back(Entry::Tool(e));
+                window.events.back_mut().unwrap().tool_mut()?
+            } else {
+                self.calls.insert(key, self.tools.len());
+                self.tools.push((self.chat.len(), e));
+                &mut self.tools.last_mut().unwrap().1
+            }
         };
-        let event = &mut self.tools[index].1;
         let data = &mut event["data"];
         if output {
             let result = decode(row["output"].take());
@@ -222,6 +311,14 @@ impl Replay {
     }
 
     fn write(self, mut out: impl Write, agents: Vec<Value>) -> Result<()> {
+        if let Some(window) = self.window {
+            serde_json::to_writer(
+                &mut out,
+                &(agents, window.events, window.skipped, window.instruction),
+            )?;
+            out.flush()?;
+            return Ok(());
+        }
         out.write_all(b"{\"agents\":")?;
         serde_json::to_writer(&mut out, &agents)?;
         out.write_all(b",\"events\":[")?;
@@ -247,13 +344,21 @@ fn read(path: &Path) -> Result<Value> {
 }
 
 pub fn replay(dir: &Path, out: impl Write) -> Result<()> {
+    project(dir, out, Replay::default())
+}
+
+/// Private terminal snapshot. Zero requests all events for an uncapped client.
+pub fn terminal_history(dir: &Path, limit: usize, out: impl Write) -> Result<()> {
+    project(dir, out, Replay::terminal(limit))
+}
+
+fn project(dir: &Path, out: impl Write, mut replay: Replay) -> Result<()> {
     if !dir.is_dir() {
         return Err("expected a run directory".into());
     }
     let state = dir.join(".state");
     let graph = read(&state.join("agents.json"))?;
     let mut agents = Vec::new();
-    let mut replay = Replay::default();
     let Some(statuses) = graph["statuses"].as_object() else {
         return replay.write(out, agents);
     };
@@ -266,50 +371,67 @@ pub fn replay(dir: &Path, out: impl Write) -> Result<()> {
         }
         agents.push(agent);
     }
-    let run = read(&dir.join("run.json"))?;
-    if let Some(root) = agents.iter().find(|a| a["parent_id"].is_null()) {
-        if let Some(text) = run["user_instruction"]
-            .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            replay.message(
-                root["id"].as_str().unwrap(),
-                run["start_time"]
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(&now),
-                "user",
-                text,
-                "user_instruction",
-            )?;
-        }
+    let run = match read(&dir.join("run.json")) {
+        Err(_) if replay.window.is_some() => Value::Null,
+        result => result?,
+    };
+    let opening = agents
+        .iter()
+        .find(|a| a["parent_id"].is_null())
+        .and_then(|root| {
+            let text = run["user_instruction"].as_str()?.trim();
+            let at = run["start_time"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&now);
+            (!text.is_empty()).then_some((root["id"].as_str()?, text, at))
+        });
+    if let Some((agent, text, at)) = opening {
+        replay.message(agent, at, "user", text, "user_instruction")?;
     }
     let db = state.join("agents.db");
     if !statuses.is_empty() && db.try_exists()? {
-        let conn = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        conn.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;")?;
-        let mut stmt = conn
-            .prepare("SELECT session_id,message_data,created_at FROM agent_messages ORDER BY id")?;
-        let mut rows = stmt.query([])?;
-        while let Some(row) = rows.next()? {
-            let Ok(agent) = row.get_ref(0)?.as_str() else {
-                continue;
+        if let Err(error) = load_messages(&db, statuses, &mut replay) {
+            let Some(window) = replay.window else {
+                return Err(error);
             };
-            if !statuses.contains_key(agent) {
-                continue;
-            }
-            let Ok(data) = row.get_ref(1)?.as_bytes() else {
-                continue;
-            };
-            if let Ok(item @ Value::Object(_)) = serde_json::from_slice(data) {
-                replay.ingest(
-                    agent,
-                    item,
-                    &timestamp(row.get_ref(2)?.as_str().unwrap_or("")),
-                )?;
+            // Keep agent metadata and the opening, never a partial transcript.
+            replay = Replay::terminal(window.limit);
+            if let Some((agent, text, at)) = opening {
+                replay.message(agent, at, "user", text, "user_instruction")?;
             }
         }
     }
     replay.write(out, agents)
+}
+
+fn load_messages(
+    db: &Path,
+    statuses: &serde_json::Map<String, Value>,
+    replay: &mut Replay,
+) -> Result<()> {
+    let conn = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    conn.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;")?;
+    let mut stmt =
+        conn.prepare("SELECT session_id,message_data,created_at FROM agent_messages ORDER BY id")?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let Ok(agent) = row.get_ref(0)?.as_str() else {
+            continue;
+        };
+        if !statuses.contains_key(agent) {
+            continue;
+        }
+        let Ok(data) = row.get_ref(1)?.as_bytes() else {
+            continue;
+        };
+        if let Ok(item @ Value::Object(_)) = serde_json::from_slice(data) {
+            replay.ingest(
+                agent,
+                item,
+                &timestamp(row.get_ref(2)?.as_str().unwrap_or("")),
+            )?;
+        }
+    }
+    Ok(())
 }

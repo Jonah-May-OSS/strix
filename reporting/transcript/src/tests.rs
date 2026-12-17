@@ -95,10 +95,149 @@ fn replay_reads_committed_wal_only() -> Result<()> {
  INSERT INTO agent_messages VALUES(4,'z','{"role":"assistant","content":"pending"}','now');"#)?;
     let mut out = vec![];
     replay(&dir, &mut out)?;
+    let mut terminal = vec![];
+    terminal_history(&dir, 0, &mut terminal)?;
+    let snapshot: Value = serde_json::from_slice(&terminal)?;
     drop(db);
     fs::remove_dir_all(&dir)?;
     let data: Value = serde_json::from_slice(&out)?;
     assert_eq!(data["events"].as_array().unwrap().len(), 1);
+    assert_eq!(snapshot[1], data["events"]);
     assert!(data["events"][0].to_string().contains("committed"));
+    Ok(())
+}
+
+#[test]
+fn internal_turn_classifier_matches_every_injected_form() {
+    for text in [
+        "[Message from recon (a1) | type=information | priority=normal]\nfound it",
+        "[Message from recon (a1) | type=stalled | priority=high]\n[Agent stalled] recon (a1)",
+        "[Message from system (system) | type=budget_extended | priority=normal]\n[Budget] extended",
+        "[NOTICE] Turn budget: 350/500 used (70%).",
+        "[URGENT] Scan cost budget: $9.50/$10.00 spent (95%).",
+        "[CRITICAL] Turn budget: 480/500 used (96%).",
+        "== Inherited context from parent (background only) ==",
+        "Your previous message ended a turn without a tool call.",
+        "Your previous response ended the autonomous run without a lifecycle tool call.",
+    ] {
+        assert!(internal(text), "{text}");
+    }
+}
+
+#[test]
+fn internal_turn_classifier_keeps_bracketed_user_text() {
+    for text in [
+        "[{\"id\": 1, \"role\": \"admin\"}, {\"id\": 2}]",
+        "[link](https://example.com) check this endpoint",
+        "[URGENT] stop testing the admin panel",
+        "[2026-01-01 12:00:03] ERROR auth failed - look into this",
+        "[note] creds are admin:hunter2",
+        "[Agent] can you check this?",
+        "[]",
+        "check the coupon endpoint next",
+        "Use creds admin:hunter2 for the login form",
+        "stop",
+    ] {
+        assert!(!internal(text), "{text}");
+    }
+}
+
+#[test]
+fn terminal_retains_only_recent_calls_and_updates_by_agent() -> Result<()> {
+    let mut replay = Replay::terminal(2);
+    replay.message("root", "start", "user", "opening", "user_instruction")?;
+    for agent in ["root", "child"] {
+        replay.ingest(agent, json!({"role":"user","content":"task"}), "0")?;
+        replay.ingest(
+            agent,
+            json!({"type":"function_call","call_id":"same","name":"demo"}),
+            "1",
+        )?;
+    }
+    replay.ingest(
+        "root",
+        json!({"type":"function_call_output","call_id":"same","output":"saved"}),
+        "2",
+    )?;
+    replay.ingest("child", json!({"role":"user","content":"typed"}), "3")?;
+    assert_eq!(replay.calls.len(), 1);
+    replay.ingest(
+        "child",
+        json!({"type":"function_call_output","call_id":"same","output":"child"}),
+        "4",
+    )?;
+    let window = replay.window.as_mut().unwrap();
+    assert_eq!(window.events[0].tool_mut()?["data"]["result"], "child");
+    assert_eq!(window.events[0].tool_mut()?["version"], 1);
+    // The evicted root call can no longer be updated. Its result starts a new event.
+    replay.ingest(
+        "root",
+        json!({"type":"function_call_output","call_id":"same","output":"late"}),
+        "5",
+    )?;
+    assert_eq!(replay.calls.len(), 1);
+    let mut out = vec![];
+    replay.write(&mut out, vec![])?;
+    let body: Value = serde_json::from_slice(&out)?;
+    assert_eq!(body[1][0]["id"], "chat_4");
+    assert_eq!(body[1][0]["data"]["content"], "typed");
+    assert_eq!(body[1][1]["id"], "tool_5");
+    assert_eq!(body[1][1]["data"]["tool_name"], "tool");
+    assert_eq!(body[2], 3);
+    assert_eq!(body[3], true);
+    Ok(())
+}
+
+#[test]
+fn terminal_keeps_agent_errors_and_opening_when_database_is_damaged() -> Result<()> {
+    let dir = std::env::temp_dir().join(format!("terminal-damaged-{}", std::process::id()));
+    fs::create_dir(&dir)?;
+    let state = dir.join(".state");
+    fs::create_dir(&state)?;
+    fs::write(
+        state.join("agents.json"),
+        r#"{"statuses":{"root":"failed"},"errors":{"root":"example failure"}}"#,
+    )?;
+    fs::write(
+        dir.join("run.json"),
+        r#"{"instruction":"hidden","user_instruction":" Start ","start_time":"first"}"#,
+    )?;
+    fs::write(state.join("agents.db"), b"not a database")?;
+    let mut out = vec![];
+    terminal_history(&dir, 2, &mut out)?;
+    let full = replay(&dir, vec![]);
+    fs::remove_dir_all(dir)?;
+    assert!(full.is_err());
+    let body: Value = serde_json::from_slice(&out)?;
+    assert_eq!(body[0][0]["error_message"], "example failure");
+    assert_eq!(body[1][0]["data"]["content"], "Start");
+    assert_eq!(body[1][0]["timestamp"], "first");
+    assert_eq!(body[1].as_array().unwrap().len(), 1);
+    Ok(())
+}
+
+#[test]
+fn terminal_distinguishes_typed_text_from_tasks_for_each_agent() -> Result<()> {
+    let mut replay = Replay::terminal(0);
+    for (agent, role, content) in [
+        ("root", "user", "root task"),
+        ("root", "assistant", "starting"),
+        ("child", "user", "child task"),
+        ("root", "user", "[NOTICE] Turn budget: 2"),
+        ("child", "user", "typed follow-up"),
+        ("root", "user", "[URGENT] stop"),
+    ] {
+        replay.ingest(agent, json!({"role":role,"content":content}), "now")?;
+    }
+    let mut out = vec![];
+    replay.write(&mut out, vec![])?;
+    let body: Value = serde_json::from_slice(&out)?;
+    let events = body[1].as_array().unwrap();
+    assert_eq!(events.len(), 3);
+    assert_eq!(events[0]["data"]["content"], "starting");
+    assert_eq!(events[1]["agent_id"], "child");
+    assert_eq!(events[1]["data"]["content"], "typed follow-up");
+    assert_eq!(events[2]["data"]["content"], "[URGENT] stop");
+    assert_eq!(body[3], false);
     Ok(())
 }

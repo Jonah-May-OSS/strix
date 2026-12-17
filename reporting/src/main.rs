@@ -275,6 +275,13 @@ fn run(mut args: Vec<String>) -> Result<()> {
         Some("deliver") if args.len() == 3 && args[2] == "--submit" => {
             return relay::run(Path::new(&args[1]));
         }
+        Some("tui-history") if args.len() == 3 && !io::stdout().is_terminal() => {
+            return strix_viewer::terminal_history(
+                Path::new(&args[1]),
+                args[2].parse()?,
+                BufWriter::new(io::stdout().lock()),
+            )
+        }
         Some("transcript") if args.len() == 2 => {
             return strix_viewer::replay(Path::new(&args[1]), BufWriter::new(io::stdout().lock()))
         }

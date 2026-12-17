@@ -117,7 +117,6 @@ hiddenimports = [
     'strix.interface.cli',
     'strix.interface.tui',
     'strix.interface.tui.runtime',
-    'strix.interface.tui.history',
     'strix.interface.tui.live_view',
     'strix.interface.tui.backend',
     'strix.interface.tui.backend.controller',

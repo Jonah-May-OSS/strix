@@ -134,3 +134,24 @@ def test_shell_dispatch_skips_interactive_runtime(alias: str) -> None:
     assert result.returncode == 0
     assert result.stdout.splitlines() == [b"workspace", b"workspaces"]
     assert not result.stderr
+
+
+def test_history_loads_without_live_sdk_or_server(tmp_path: Path) -> None:
+    state = tmp_path / ".state"
+    state.mkdir()
+    (state / "agents.json").write_text('{"statuses":{"root":"completed"}}', encoding="utf-8")
+    (tmp_path / "run.json").write_text('{"user_instruction":"Review"}', encoding="utf-8")
+    script = """
+import sys
+from pathlib import Path
+for blocked in ["agents", "strix.tools.mcp", "strix.interface.tui.backend.server",
+                "strix.interface.tui.backend.controller", "litellm"]:
+    sys.modules[blocked] = None
+from strix.interface.tui.backend.live_view import TuiLiveView
+view = TuiLiveView()
+view.hydrate_from_run_dir(Path(sys.argv[1]))
+assert view.events[0]["data"]["content"] == "Review"
+"""
+    subprocess.run(  # noqa: S603 - local fixture in a fresh interpreter
+        [sys.executable, "-c", script, str(tmp_path)], check=True, timeout=20
+    )

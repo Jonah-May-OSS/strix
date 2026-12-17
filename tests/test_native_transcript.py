@@ -1,4 +1,4 @@
-"""Viewer integration tests. Set STRIX_TRANSCRIPT_BIN for cross-language parity."""
+"""Compare viewer and terminal snapshots against the same saved data."""
 
 from __future__ import annotations
 
@@ -70,7 +70,7 @@ def test_native_response(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
     not (os.getenv("STRIX_TRANSCRIPT_BIN") or os.getenv("STRIX_REPORT_BIN")),
     reason="set STRIX_REPORT_BIN or STRIX_TRANSCRIPT_BIN",
 )
-def test_native_matches_python_with_open_wal(tmp_path: Path) -> None:
+def test_native_transcript_with_open_wal(tmp_path: Path) -> None:
     state = tmp_path / ".state"
     state.mkdir()
     (tmp_path / "run.json").write_text(
@@ -129,6 +129,25 @@ def test_native_matches_python_with_open_wal(tmp_path: Path) -> None:
         native = transcript.native_transcript(tmp_path)
         assert native
         actual = json.loads(native)
+        assert [a["id"] for a in actual["agents"]] == ["z", "a"]
+        events = actual["events"]
+        assert [e["id"] for e in events] == [
+            "chat_1",
+            "chat_2",
+            "tool_3",
+            "tool_4",
+            "chat_5",
+            "tool_6",
+        ]
+        assert events[0]["data"]["content"] == "Start"
+        assert events[1]["data"]["content"] == "hello world"
+        assert events[1]["timestamp"] == "2026-12-03T10:06:07.120000+00:00"
+        assert events[2]["data"]["mcp_connection"] == "demo"
+        assert events[2]["data"]["status"] == "failed"
+        assert events[3]["data"]["result"]["type"] == "image"
+        assert events[5]["data"]["result"] == "text"
+        if not os.getenv("STRIX_REPORT_BIN"):
+            return
         view = TuiLiveView()
         view.hydrate_from_run_dir(tmp_path)
         expected = {"agents": list(view.agents.values()), "events": view.events}

@@ -14,6 +14,8 @@ _MAX_LIVE_EVENTS = 10_000
 class TuiLiveView(BaseLiveView):
     """Add protocol cursors and bounds on top of the shared projection state."""
 
+    _history_limit = _MAX_LIVE_EVENTS
+
     def __init__(self) -> None:
         super().__init__()
         self._event_cursor = 0

@@ -44,6 +44,22 @@ def run_native(command: list[str], data: bytes | None = None) -> bytes:
     ).stdout
 
 
+def terminal_history(
+    root: Path, limit: int
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int, bool]:
+    """Read saved terminal events through the same trusted binary as the viewer."""
+    binary = executable("strix-report", "STRIX_REPORT_BIN")
+    if binary is None:
+        raise FileNotFoundError("Install strix-report or configure STRIX_REPORT_BIN")
+    try:
+        raw = run_native([str(binary), "tui-history", str(root.absolute()), str(limit)])
+        agents, events, skipped, instruction = json.loads(raw)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        # Unavailable history should not prevent the terminal from opening.
+        return [], [], 0, False
+    return agents, events, skipped, instruction
+
+
 def saved_data(root: Path, kind: str) -> bytes:
     """Return an authorized snapshot as JSON without loading it into Python objects."""
     binary = executable("strix-report", "STRIX_REPORT_BIN")
