@@ -11,7 +11,9 @@ from pydantic import ValidationError
 
 from strix.config import loader
 from strix.config.settings import LlmSettings
-from strix.report.pricing import resolve_litellm_model
+from strix.interface.viewer import native
+from strix.report import pricing
+from strix.report.pricing import pricing_models
 from strix.report.usage import LLMUsageLedger
 
 
@@ -45,26 +47,12 @@ def _usage(input_tokens: int, output_tokens: int = 0, cached_tokens: int = 0) ->
     return usage
 
 
-def test_resolves_common_bare_model_names() -> None:
-    resolve_litellm_model.cache_clear()
-    assert resolve_litellm_model("deepseek-v4-flash") == "deepseek/deepseek-v4-flash"
-    assert resolve_litellm_model("openai/deepseek-v4-flash") == "deepseek/deepseek-v4-flash"
-    # LiteLLM prices grok-4.20-reasoning identically under several providers,
-    # so the resolver may return any of them; the contract is a
-    # provider-qualified name LiteLLM can price.
-    grok = resolve_litellm_model("grok-4.20-reasoning")
-    assert grok is not None
-    assert grok.endswith("/grok-4.20-reasoning")
-    assert grok in litellm.model_cost
-    # MiniMax-M3 is sold by several LiteLLM providers at different prices, so
-    # the resolver must not guess from its bare name. A provider-qualified
-    # model remains deterministic.
-    assert resolve_litellm_model("minimax/MiniMax-M3") == "minimax/MiniMax-M3"
-
-
-def test_resolver_returns_none_for_unresolvable_model() -> None:
-    resolve_litellm_model.cache_clear()
-    assert resolve_litellm_model("provider/not-a-real-model") is None
+def test_real_catalog_prices_survive_worker_restart() -> None:
+    assert pricing_models("deepseek-v4-flash") == ("deepseek/deepseek-v4-flash",)
+    native._stats_pipe.close()
+    grok = pricing_models("grok-4.20-reasoning")
+    assert grok and grok[0] in litellm.model_cost
+    assert pricing_models("minimax/MiniMax-M3")[0] == "minimax/MiniMax-M3"
 
 
 def test_ledger_uses_estimate_when_routed_provider_reports_no_cost() -> None:
@@ -234,38 +222,25 @@ def test_zero_cost_disables_both_observed_and_estimated_costs() -> None:
     assert ledger.total_cost == 0.0
 
 
-def test_resolver_uses_provider_when_bare_entry_has_one() -> None:
-    original = litellm.model_cost
-    litellm.model_cost = {
-        "example": {
-            "litellm_provider": "example-provider",
-            "input_cost_per_token": 1.0,
-            "output_cost_per_token": 2.0,
-        }
-    }
-    try:
-        resolve_litellm_model.cache_clear()
-        assert resolve_litellm_model("example") == "example-provider/example"
-    finally:
-        litellm.model_cost = original
-        resolve_litellm_model.cache_clear()
+def test_catalog_replacement_invalidates_cached_candidates(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(litellm, "model_cost", {"example": {"litellm_provider": "first"}})
+    assert pricing_models("example") == ("first/example",)
+    monkeypatch.setattr(litellm, "model_cost", {"example": {"litellm_provider": "second"}})
+    assert pricing_models("example") == ("second/example",)
 
 
-def test_resolver_does_not_guess_between_differently_priced_providers() -> None:
-    original = litellm.model_cost
-    litellm.model_cost = {
-        "provider-a/example": {
-            "input_cost_per_token": 1.0,
-            "output_cost_per_token": 2.0,
-        },
-        "provider-b/example": {
-            "input_cost_per_token": 3.0,
-            "output_cost_per_token": 4.0,
-        },
-    }
-    try:
-        resolve_litellm_model.cache_clear()
-        assert resolve_litellm_model("example") is None
-    finally:
-        litellm.model_cost = original
-        resolve_litellm_model.cache_clear()
+def test_worker_failure_is_not_cached(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(litellm, "model_cost", {"demo": {"litellm_provider": "local"}})
+    with patch.object(pricing, "terminal_stats", side_effect=OSError):
+        assert pricing_models("demo") == ()
+    assert pricing_models("demo") == ("local/demo",)
+
+
+def test_price_snapshot_excludes_unrelated_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
+    row = {"litellm_provider": "local", "extra": "private-marker"}
+    monkeypatch.setattr(litellm, "model_cost", {"demo": row})
+    with patch.object(pricing, "terminal_stats", wraps=native.terminal_stats) as exchange:
+        assert pricing_models("demo") == ("local/demo",)
+        assert all(b"private-marker" not in call.args[1] for call in exchange.call_args_list)
+        assert pricing_models("demo") == ("local/demo",)
+        assert exchange.call_count == 2

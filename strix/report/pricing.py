@@ -1,54 +1,67 @@
-"""LiteLLM model-name resolution for local cost estimates."""
+"""Bridge the SDK's local rate catalog to the private Rust model resolver."""
 
 from __future__ import annotations
 
+import json
+import logging
 from functools import lru_cache
-from typing import Any, cast
+from typing import Any, ClassVar
+from uuid import uuid4
+
+from strix.interface.viewer.native import executable, terminal_stats
+
+
+class _Catalog:
+    current: ClassVar[_Catalog | None] = None
+
+    def __init__(self, entries: dict[str, Any]) -> None:
+        self.entries = entries
+        self.size = len(entries)
+        self.key = uuid4().hex
 
 
 @lru_cache(maxsize=512)
-def resolve_litellm_model(model: str) -> str | None:
-    """Return a provider-qualified model name that LiteLLM can price."""
+def _lookup(catalog: _Catalog, model: str, provider: str | None, ledger: bool) -> tuple[str, ...]:
+    binary = executable("strix-report", "STRIX_REPORT_BIN")
+    if binary is None:
+        raise FileNotFoundError("Install strix-report or set STRIX_REPORT_BIN")
+    query: dict[str, Any] = {
+        "key": catalog.key,
+        "model": model,
+        "provider": provider,
+        "ledger": ledger,
+    }
+    reply = terminal_stats(str(binary), b"pricing\t" + json.dumps(query).encode())
+    if reply == b"null\n":
+        query["entries"] = [
+            (
+                name,
+                row.get("litellm_provider"),
+                row.get("input_cost_per_token"),
+                row.get("output_cost_per_token"),
+            )
+            for name, row in catalog.entries.items()
+            if isinstance(row, dict)
+        ]
+        reply = terminal_stats(
+            str(binary), b"pricing\t" + json.dumps(query, allow_nan=False).encode()
+        )
+    return tuple(json.loads(reply))
+
+
+def pricing_models(
+    model: str, provider: str | None = None, *, ledger: bool = False
+) -> tuple[str, ...]:
+    """Return best-effort LiteLLM candidates. Never cache a failed worker exchange."""
     try:
         import litellm
 
-        normalized = model.strip()
-        for prefix in ("litellm/", "any-llm/", "openai/"):
-            if normalized.startswith(prefix):
-                normalized = normalized.removeprefix(prefix)
-                break
-        if not normalized:
-            return None
-
-        model_cost = cast(
-            "dict[str, dict[str, Any]]",
-            getattr(litellm, "model_cost"),  # noqa: B009
-        )
-        bare_entry = model_cost.get(normalized)
-        if "/" not in normalized and isinstance(bare_entry, dict):
-            provider = bare_entry.get("litellm_provider")
-            if isinstance(provider, str) and provider:
-                return f"{provider}/{normalized}"
-        if "/" in normalized and isinstance(bare_entry, dict):
-            return normalized
-
-        names = [normalized]
-        if "/" in normalized:
-            names.append(normalized.rsplit("/", 1)[-1])
-        for name in names:
-            matches = sorted(key for key in model_cost if key.endswith(f"/{name}"))
-            if not matches:
-                continue
-            prices = {
-                (
-                    model_cost[key].get("input_cost_per_token"),
-                    model_cost[key].get("output_cost_per_token"),
-                )
-                for key in matches
-                if isinstance(model_cost.get(key), dict)
-            }
-            if len(matches) == 1 or len(prices) == 1:
-                return matches[0]
-        return None  # noqa: TRY300
-    except Exception:  # noqa: BLE001
-        return None
+        entries = litellm.model_cost
+        catalog = _Catalog.current
+        if catalog is None or catalog.entries is not entries or catalog.size != len(entries):
+            _lookup.cache_clear()
+            _Catalog.current = catalog = _Catalog(entries)
+        return _lookup(catalog, model, provider, ledger)
+    except (ImportError, OSError, ValueError, TypeError, RuntimeError):
+        logging.getLogger(__name__).warning("Local model pricing unavailable", exc_info=True)
+        return ()

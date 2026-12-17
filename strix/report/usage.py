@@ -9,7 +9,7 @@ from agents.usage import Usage, deserialize_usage, serialize_usage
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from strix.config.loader import load_settings
-from strix.report.pricing import resolve_litellm_model
+from strix.report.pricing import pricing_models
 
 
 logger = logging.getLogger(__name__)
@@ -304,18 +304,17 @@ def _usage_has_activity(usage: Usage) -> bool:
 
 
 def _estimate_litellm_cost(usage: Usage, model: str | None) -> float | None:
-    litellm_model = _litellm_model_name(model)
-    if not litellm_model:
+    if not model:
         return None
 
     entries = list(usage.request_usage_entries)
     if not entries:
-        return _estimate_litellm_entry_cost(usage, litellm_model)
+        return _estimate_litellm_entry_cost(usage, model)
 
     total = 0.0
     estimated_any = False
     for entry in entries:
-        cost = _estimate_litellm_entry_cost(entry, litellm_model)
+        cost = _estimate_litellm_entry_cost(entry, model)
         if cost is None:
             continue
         total += cost
@@ -347,14 +346,7 @@ def _estimate_litellm_entry_cost(entry: Any, model: str) -> float | None:
 
     from litellm import completion_cost
 
-    candidates = [model]
-    if "/" in model:
-        candidates.append(model.rsplit("/", 1)[-1])
-
-    for candidate in candidates:
-        resolved = resolve_litellm_model(candidate)
-        if not resolved:
-            continue
+    for resolved in pricing_models(model, ledger=True):
         try:
             cost = completion_cost(
                 completion_response={"model": resolved, "usage": usage_payload},
@@ -366,17 +358,6 @@ def _estimate_litellm_entry_cost(entry: Any, model: str) -> float | None:
             return float(cost)
     logger.debug("LiteLLM cost estimate unavailable for model %s", model)
     return None
-
-
-def _litellm_model_name(model: str | None) -> str | None:
-    if not model:
-        return None
-    normalized = model.strip()
-    for prefix in ("litellm/", "any-llm/", "openai/"):
-        if normalized.startswith(prefix):
-            normalized = normalized.removeprefix(prefix)
-            break
-    return normalized or None
 
 
 def _details_to_dict(details: Any) -> dict[str, Any]:

@@ -280,3 +280,18 @@ Compared `a13261b9` with native state framing on Windows using a warm release wo
 | Changed usage | 613.4 µs | 281.5 µs |
 
 Both implementations emitted one initial frame and 101 changed frames. SHA-256 matched for the initial frame and the concatenated stream.
+
+## Local model pricing catalog
+
+Windows release worker, compared with `f9562004` in the same Python interpreter with LiteLLM's local 7,148-entry catalog. No provider calls were made. The resolver comparison used the first 100 qualified names from sorted keys, the first 100 unique sorted last path components, and 100 absent names of the form `unlisted/test-N`. Each row shows the median of seven batches. The worker index stayed warm and the per-query cache was cleared before each resolver batch. The estimate benchmark used the actual usage ledger helper and LiteLLM cost function with a warm name cache, 1,000 input tokens and 200 output tokens for `gpt-4o-mini`.
+
+| Operation | Python | Rust via statistics worker |
+| --- | ---: | ---: |
+| 100 distinct qualified lookups | 0.055 ms | 24.330 ms |
+| 100 bare lookups | 36.757 ms | 24.134 ms |
+| 100 absent names | 77.800 ms | 23.898 ms |
+| 500 repeated usage estimates | 124.846 ms | 115.023 ms |
+
+The direct lookup path pays for pipe communication on each cache miss. The first standalone resolver request including worker startup and catalog indexing took about 24 ms in a separate run. The first complete estimate took about 26 ms for each implementation. These measurements do not establish a RAM saving. The catalog index shares the process used for terminal statistics.
+
+Candidate order matched Python in both reporting paths for 10,638 inputs each. The sample included all catalog keys and their unique last components, a subset of wrapped and unknown-provider names, and empty and invalid names.

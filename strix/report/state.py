@@ -16,7 +16,7 @@ from strix.config import codex
 from strix.config.loader import load_settings
 from strix.core.paths import run_dir_for, runtime_state_dir
 from strix.report.coverage import write_coverage
-from strix.report.pricing import resolve_litellm_model
+from strix.report.pricing import pricing_models
 from strix.report.sarif import write_sarif
 from strix.report.writer import (
     format_record,
@@ -1240,17 +1240,7 @@ def _estimate_response_cost(kwargs: Any, completion_response: Any) -> float | No
     if usage_payload is None:
         return None
 
-    candidates: list[str] = []
-    if isinstance(provider, str) and provider and not model.startswith(f"{provider}/"):
-        candidates.append(f"{provider}/{model}")
-    candidates.append(model)
-    if "/" in model:
-        candidates.append(model.rsplit("/", 1)[-1])
-
-    for candidate in candidates:
-        resolved = resolve_litellm_model(candidate)
-        if not resolved:
-            continue
+    for resolved in pricing_models(model, provider if isinstance(provider, str) else None):
         try:
             value = completion_cost(
                 completion_response={"model": resolved, "usage": usage_payload},

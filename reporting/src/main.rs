@@ -14,6 +14,7 @@ mod export;
 mod history;
 mod pdf;
 mod picker;
+mod pricing;
 mod projection;
 mod publish;
 mod relay;
