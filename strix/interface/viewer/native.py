@@ -9,6 +9,7 @@ import re
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -122,6 +123,37 @@ def deliver_report(run_dir: Path, token: str) -> tuple[str, str]:
     return password, filename
 
 
+class _Deadline:
+    """Watch one serialized pipe without starting a new thread on each call."""
+
+    def __init__(self, child: subprocess.Popen[bytes]) -> None:
+        self.condition = threading.Condition()
+        self.deadline: float | None = None
+        self.closed = False
+        threading.Thread(target=self._watch, args=(child,), daemon=True).start()
+
+    def _watch(self, child: subprocess.Popen[bytes]) -> None:
+        with self.condition:
+            while not self.closed:
+                if self.deadline is None:
+                    self.condition.wait()
+                elif (remaining := self.deadline - time.monotonic()) > 0:
+                    self.condition.wait(remaining)
+                else:
+                    child.kill()
+                    return
+
+    def arm(self, seconds: float | None) -> None:
+        with self.condition:
+            self.deadline = None if seconds is None else time.monotonic() + seconds
+            self.condition.notify()
+
+    def close(self) -> None:
+        with self.condition:
+            self.closed = True
+            self.condition.notify()
+
+
 class _ReportPipe:
     """Serialize requests to a single private reporter command."""
 
@@ -130,8 +162,12 @@ class _ReportPipe:
         self.binary: Path | None = None
         self.process: subprocess.Popen[bytes] | None = None
         self.lock = threading.Lock()
+        self.timer: _Deadline | None = None
 
     def _stop(self) -> None:
+        if self.timer is not None:
+            self.timer.close()
+            self.timer = None
         child, self.process = self.process, None
         if child is not None:
             with child:
@@ -141,7 +177,7 @@ class _ReportPipe:
         with self.lock:
             self._stop()
 
-    def exchange(self, binary: Path, request: bytes) -> bytes:
+    def exchange(self, binary: Path, request: bytes, *, timeout: float = 30) -> bytes:
         with self.lock:
             if self.process is not None and (
                 self.binary != binary or self.process.poll() is not None
@@ -156,22 +192,23 @@ class _ReportPipe:
                     stderr=subprocess.DEVNULL,
                     env=_environment(),
                 )
+                self.timer = _Deadline(self.process)
             child = self.process
-            if child.stdin is None or child.stdout is None:
+            if child.stdin is None or child.stdout is None or self.timer is None:
                 self._stop()
                 raise ValueError("Missing report pipes")
-            timer = threading.Timer(30, child.kill)
-            timer.daemon = True
-            timer.start()
+            timer = self.timer
+            timer.arm(timeout)
             try:
-                child.stdin.write(request + b"\n")
+                child.stdin.write(request)
+                child.stdin.write(b"\n")
                 child.stdin.flush()
                 line = child.stdout.readline()
             except OSError:
                 self._stop()
                 raise
             finally:
-                timer.cancel()
+                timer.arm(None)
             if not line.endswith(b"\n"):
                 self._stop()
                 raise ValueError("Incomplete reporter response")

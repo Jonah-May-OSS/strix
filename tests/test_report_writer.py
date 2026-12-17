@@ -5,10 +5,13 @@ from __future__ import annotations
 import csv
 import json
 import subprocess
+import threading
 from typing import TYPE_CHECKING, Any
+from unittest.mock import Mock
 
 import pytest
 
+from strix.interface.viewer.native import _Deadline
 from strix.report import writer
 from strix.report.writer import (
     read_run_record,
@@ -134,3 +137,29 @@ def test_native_writer_required(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     with pytest.raises(FileNotFoundError, match="STRIX_REPORT_BIN"):
         write_vulnerabilities(tmp_path, [_sample_report()], set())
     assert not list(tmp_path.iterdir())
+
+
+def test_pipe_deadline_disarms_and_rearms() -> None:
+    child = Mock(spec=subprocess.Popen)
+    expired = threading.Event()
+    child.kill.side_effect = expired.set
+    timer = _Deadline(child)
+    try:
+        timer.arm(30)
+        timer.arm(None)
+        assert not expired.is_set()
+        timer.arm(0)
+        assert expired.wait(timeout=5)
+        child.kill.assert_called_once_with()
+    finally:
+        timer.close()
+
+
+def test_batch_publications_share_one_worker(tmp_path: Path) -> None:
+    write_run_record(tmp_path, {"note": "雪"})
+    child = writer._records.process
+    assert child is not None
+    write_executive_report(tmp_path, "Line 1\nLine 2\ttext")
+    write_vulnerabilities(tmp_path, [_sample_report()], set())
+    assert read_run_record(tmp_path) == {"note": "雪"}
+    assert writer._records.process is child

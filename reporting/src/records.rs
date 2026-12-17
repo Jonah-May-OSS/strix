@@ -1,9 +1,9 @@
 //! Private application storage for run.json and spreadsheet-safe report rows.
-use crate::{bundle, export, Result};
+use crate::{bundle, coverage, export, publish, render, sarif, Result};
 use serde::de::IgnoredAny;
 use std::{
     fs,
-    io::{self, BufRead, Write},
+    io::{self, BufRead, Read, Write},
     path::{Path, PathBuf},
 };
 
@@ -129,6 +129,47 @@ fn read(path: &Path) -> io::Result<String> {
     String::from_utf8(text).map_err(|_| io::ErrorKind::InvalidData.into())
 }
 
+// JSON fields never contain literal tabs or newlines. Borrow the payload for
+// publication and reconstruct the two-line batch without copying the findings.
+fn artifact(op: &str, input: &str) -> Result<String> {
+    match op {
+        "format-sections" => {
+            return Ok(serde_json::to_string(&render::sections(
+                &serde_json::from_str(input)?,
+            ))?)
+        }
+        "format-coverage" => {
+            return Ok(serde_json::to_string(&coverage::document(
+                &serde_json::from_str(input)?,
+            )?)?)
+        }
+        "format-sarif" => {
+            return Ok(serde_json::to_string(&sarif::build(
+                &serde_json::from_str(input)?,
+            )?)?)
+        }
+        _ => {}
+    }
+    let (name, body) = input.split_once('\t').ok_or("missing artifact")?;
+    let dest: PathBuf = serde_json::from_str(name)?;
+    let mut out = Vec::new();
+    match op {
+        "findings" => {
+            let (saved, reports) = body.split_once('\t').ok_or("missing findings")?;
+            let input = saved.as_bytes().chain(&b"\n"[..]).chain(reports.as_bytes());
+            publish::run(op, &dest, input, &mut out)?;
+            return Ok(String::from_utf8(out)?);
+        }
+        "executive" => {
+            let text: String = serde_json::from_str(body)?;
+            publish::run(op, &dest, text.as_bytes(), &mut out)?;
+        }
+        "sarif" | "coverage" => publish::run(op, &dest, body.as_bytes(), &mut out)?,
+        _ => return Err("unknown publication".into()),
+    }
+    Ok("null".into())
+}
+
 fn handle(request: &str) -> io::Result<String> {
     let invalid = io::ErrorKind::InvalidInput;
     let (op, input) = request.split_once('\t').ok_or(invalid)?;
@@ -144,6 +185,8 @@ fn handle(request: &str) -> io::Result<String> {
             let line = fields.map(|s| export::minimal_csv(&s)).join(",") + "\r\n";
             Ok(serde_json::to_string(&line)?)
         }
+        "format-coverage" | "format-sections" | "format-sarif" | "executive" | "findings"
+        | "sarif" | "coverage" => artifact(op, input).map_err(|e| io::Error::other(e.to_string())),
         _ => Err(invalid.into()),
     }
 }

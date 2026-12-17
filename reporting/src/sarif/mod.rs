@@ -368,7 +368,7 @@ fn provenance(run: &mut Value, ctx: &Value) {
     }
 }
 
-fn build(input: &Value) -> Result<Value> {
+pub(super) fn build(input: &Value) -> Result<Value> {
     let mut doc = Document::default();
     let mut synthetic = 0;
     let mut dropped = vec![];
@@ -490,3 +490,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod contracts;

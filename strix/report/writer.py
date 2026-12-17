@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import atexit
 import json
+import subprocess
 from pathlib import Path
 from typing import Any
 
 from strix.core.paths import run_record_path
-from strix.interface.viewer.native import _ReportPipe, executable, run_native
+from strix.interface.viewer.native import _ReportPipe, executable
 
 
 _records = _ReportPipe("run-records")
@@ -20,13 +21,16 @@ def _exchange(operation: str, *values: object) -> Any:
         json.dumps(v, ensure_ascii=False, allow_nan=False, default=str, separators=(",", ":"))
         for v in values
     )
-    request = "\t".join((operation, *fields)).encode()
+    request = b"\t".join((operation.encode(), *(field.encode() for field in fields)))
     try:
-        response = _records.exchange(Path(reporter_path()), request)
+        timeout = 30 if operation in {"read", "write", "csv"} else 120
+        response = _records.exchange(Path(reporter_path()), request, timeout=timeout)
         status, payload = response.split(b"\t", 1)
         value = json.loads(payload)
     except ValueError as exc:
         raise OSError("Invalid run record worker response") from exc
+    if status != b"ok" and operation not in {"read", "write", "csv"}:
+        raise subprocess.CalledProcessError(1, ["strix-report", operation], stderr=value)
     if status != b"ok":
         raise OSError(value)
     return value
@@ -60,21 +64,19 @@ def reporter_path() -> str:
 
 
 def format_record(operation: str, data: dict[str, Any]) -> str:
-    payload = json.dumps(data, ensure_ascii=False, allow_nan=False, default=str).encode("utf-8")
-    return run_native([reporter_path(), operation], payload).decode("utf-8")
+    return str(_exchange(operation, data))
 
 
-def publish_artifact(kind: str, destination: Path, data: bytes) -> bytes:
-    """Hand a supplied report to the native renderer and atomic publisher."""
-    return run_native(
-        [reporter_path(), "publish-artifact", kind, str(destination.absolute()), "--replace"], data
-    )
+def format_document(operation: str, data: dict[str, Any]) -> dict[str, Any]:
+    return dict(_exchange(operation, data))
+
+
+def publish_artifact(kind: str, destination: Path, data: object) -> None:
+    _exchange(kind, destination.absolute(), data)
 
 
 def write_executive_report(run_dir: Path, final_scan_result: str) -> None:
-    publish_artifact(
-        "executive", run_dir / "penetration_test_report.md", final_scan_result.encode("utf-8")
-    )
+    publish_artifact("executive", run_dir / "penetration_test_report.md", final_scan_result)
 
 
 def write_vulnerabilities(
@@ -82,11 +84,8 @@ def write_vulnerabilities(
     vulnerability_reports: list[dict[str, Any]],
     saved_vuln_ids: set[str],
 ) -> int:
-    payload = (
-        json.dumps(sorted(saved_vuln_ids))
-        + "\n"
-        + json.dumps(vulnerability_reports, ensure_ascii=False, default=str, allow_nan=False)
+    published = _exchange(
+        "findings", run_dir.absolute(), sorted(saved_vuln_ids), vulnerability_reports
     )
-    published = json.loads(publish_artifact("findings", run_dir, payload.encode("utf-8")))
     saved_vuln_ids.update(published)
     return len(published)

@@ -322,3 +322,19 @@ Windows, release worker, Python baseline from `1bb1d97b`. We alternated the old 
 | 1,000 | 439,296 | 3.28 / 3.71 | 4.81 / 4.65 | 2.32 / 2.36 | 3.27 / 3.12 |
 
 Both operations regressed in this comparison. Timings include Python JSON conversion, transport and native validation. They exclude worker startup. Memory use was not measured.
+
+### Shared writer and SARIF worker
+
+Repeated the same fixtures on Windows with Python 3.14.6. Each time is the median of three fresh process medians, each over 31 warm calls after one warmup. Every run checked exact Python JSON bytes and decoded values. Executive publication used 100 lines of sample Markdown.
+
+| Operation (ms) | Python records (1bb1d97b) | Initial worker (3df2cc44) | Shared writer |
+| --- | ---: | ---: | ---: |
+| 4 agents write / read | 1.054 / 0.190 | 1.296 / 0.537 | 1.138 / 0.370 |
+| 100 agents write / read | 1.465 / 0.525 | 1.913 / 0.925 | 1.663 / 0.741 |
+| 1,000 agents write / read | 4.850 / 3.587 | 6.221 / 4.774 | 5.637 / 4.594 |
+| Executive publication | 13.174 | 13.102 | 2.248 |
+| Python RSS (MiB) | 24.57 | 25.42 | 25.16 |
+| Rust child RSS (MiB) | 0 | 6.09 | 6.69 |
+| Combined RSS (MiB) | 24.57 | 31.53 | 31.85 |
+
+RSS is the median of process-tree working set snapshots from psutil after record operations and before executive publication. It includes benchmark imports, can count shared pages twice and does not measure peak memory or a full application session. Reusing the worker and its deadline thread improved all measured timings against the initial worker. Record calls still cost more than direct Python I/O, and the resident worker increased combined memory.

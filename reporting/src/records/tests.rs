@@ -137,3 +137,37 @@ fn large_unicode_record_survives_chunk_boundaries() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn writer_publishes_multiline_text_and_recovers_from_failed_batch() -> Result<()> {
+    let root = Fixture::new();
+    let dir = serde_json::to_string(&root.0)?;
+    let summary = root.0.join("summary.md");
+    let name = serde_json::to_string(&summary)?;
+    handle(&format!("executive\t{name}\t\"first\\nsecond\\tline\""))?;
+    assert!(fs::read_to_string(summary)?.contains("first\nsecond"));
+    let report = json!([{"id":"one","title":"Sample","severity":"high"}]);
+    let publish = |saved: &str, rows: &str| handle(&format!("findings\t{dir}\t{saved}\t{rows}"));
+    assert_eq!(publish("[]", &report.to_string())?, r#"["one"]"#);
+    let index = root.0.join("vulnerabilities.json");
+    let original = fs::read(&index)?;
+    assert!(publish("[]", r#"[{"id":"../bad"}]"#).is_err());
+    assert_eq!(fs::read(index)?, original);
+    assert_eq!(publish(r#"["one"]"#, &report.to_string())?, "[]");
+    Ok(())
+}
+
+#[test]
+fn writer_formats_and_publishes_the_same_sarif() -> Result<()> {
+    let root = Fixture::new();
+    let path = root.0.join("findings.sarif");
+    let name = serde_json::to_string(&path)?;
+    let input = r#"{"reports":[],"tool_version":"1.0"}"#;
+    let formatted = handle(&format!("format-sarif\t{input}"))?;
+    handle(&format!("sarif\t{name}\t{input}"))?;
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&formatted)?,
+        serde_json::from_slice::<serde_json::Value>(&fs::read(path)?)?
+    );
+    Ok(())
+}
