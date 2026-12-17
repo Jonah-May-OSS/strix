@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import atexit
 import json
-import re
+import os
+import subprocess
 from pathlib import Path
 
-from strix.interface.viewer.native import _ReportPipe, executable
+from strix.interface.viewer.native import _ReportPipe, executable, run_native
 
 
 HISTORY_DIR = Path.home() / ".strix" / "approval-history"
@@ -36,11 +37,18 @@ def record_approval_history(
         raise OSError("Private history write failed")
 
 
-def history_version(run_dir: Path) -> str:
-    version = _request(run_dir, "version")
-    if not re.fullmatch(rb"none|[0-9a-f]{64}", version):
-        raise OSError("Invalid history version")
-    return version.decode("ascii")
+def transcript_frame(run_dir: Path, previous: str | None) -> bytes:
+    """Request one authorized snapshot. Overrides receive only the public run path."""
+    external = None
+    if os.getenv("STRIX_TRANSCRIPT_BIN"):
+        reader = executable("strix-transcript", "STRIX_TRANSCRIPT_BIN")
+        if reader is None:
+            raise FileNotFoundError("Missing transcript reader")
+        try:
+            external = run_native([str(reader), str(run_dir.absolute())]).decode("utf-8")
+        except subprocess.SubprocessError as exc:
+            raise OSError("Transcript override failed") from exc
+    return _request(run_dir, "snapshot", previous=previous, external=external)
 
 
 def history_json(run_dir: Path) -> bytes:

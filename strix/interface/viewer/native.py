@@ -257,14 +257,27 @@ class ReportReader:
     def snapshot(self, root: Path, kind: str, previous: str | None) -> tuple[str, bytes | None]:
         return self._read(root, previous, kind=kind)
 
+    def running(self, root: Path) -> bool:
+        """Keep controls read-only if the saved state cannot be verified."""
+        try:
+            _, data = self.snapshot(root, "runtime", None)
+        except (OSError, ValueError):
+            return False
+        return data == b'{"running":true}'
+
     def _read(self, root: Path, previous: str | None, **query: object) -> tuple[str, bytes | None]:
         """Return the Rust validator and serialized body without decoding the report."""
         if self.binary is None:
             raise FileNotFoundError("Install strix-report or configure STRIX_REPORT_BIN")
-        request = json.dumps(
-            {"root": str(root.absolute()), "conditional": True, "previous": previous, **query}
-        )
-        frame = self.pipe.exchange(self.binary, request.encode())
+        if query.get("kind") == "transcript":
+            from strix.interface.tui.approval_history import transcript_frame  # noqa: PLC0415
+
+            frame = transcript_frame(root, previous)
+        else:
+            request = json.dumps(
+                {"root": str(root.absolute()), "conditional": True, "previous": previous, **query}
+            )
+            frame = self.pipe.exchange(self.binary, request.encode())
         tag, separator, body = frame.removesuffix(b"\n").partition(b"\t")
         if not separator or not re.fullmatch(rb'"[0-9a-f]{16}"', tag):
             self.close()

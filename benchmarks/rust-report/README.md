@@ -387,3 +387,16 @@ Measured the installed entry point with `view --no-open` on Windows using a synt
 | Combined RSS when URL appeared | 65.65 MiB | 39.42 MiB |
 
 The timing includes the startup path and its imports. It excludes browser rendering and subsequent API requests. RSS sums the Python and child working sets reported by psutil and can double-count shared pages. It is a snapshot, not peak memory. The new path skips loading the main CLI and, with telemetry explicitly disabled, avoids telemetry dependencies. These numbers do not isolate language performance or describe startup with telemetry enabled.
+
+### Authenticated transcript replay
+
+Compared 0c2c1376 and the private snapshot worker on Windows with their respective release binaries. A local HTTP client opened a browser session on loopback and requested a synthetic SQLite transcript of 1,000 messages plus 20 private history entries. We verified the returned counts and HTTP status for full and conditional requests. Results are medians of three alternating fresh runs per version, with 21 warm calls per operation after one warmup.
+
+| Measurement | Previous viewer | Private snapshot |
+| --- | ---: | ---: |
+| Full response | 8.686 ms | 8.203 ms |
+| Unchanged response | 3.286 ms | 2.763 ms |
+| Combined RSS after transcript requests | 47.78 MiB | 42.09 MiB |
+| Combined RSS after also reading /api/run | 47.81 MiB | 49.12 MiB |
+
+Transcript-only requests now need one worker. Reading run metadata also starts the shared report reader, so the memory benefit depends on which endpoints are used. RSS sums the Python and child working sets via psutil at those points, can double-count shared pages and excludes peak memory.

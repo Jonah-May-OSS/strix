@@ -21,6 +21,9 @@ impl Log {
             action,
         })
     }
+    fn version(&self) -> Result<Vec<u8>> {
+        version(&self.run(), inspect(&self.file())?)
+    }
     fn append(&self, summary: Option<&str>) -> Result<Vec<u8>> {
         self.call(Action::Append {
             agent_id: "root".into(),
@@ -38,15 +41,15 @@ impl Drop for Log {
 #[test]
 fn private_append_replay_and_version() -> Result<()> {
     let log = Log::new();
-    assert_eq!(log.call(Action::Version)?, b"none");
+    assert_eq!(log.version()?, b"none");
     assert_eq!(log.call(Action::Read)?, b"[]");
     assert!(!log.0.exists());
     log.append(Some(""))?;
-    let version = log.call(Action::Version)?;
+    let version = log.version()?;
     assert_eq!(version.len(), 64);
-    assert_eq!(version, log.call(Action::Version)?);
+    assert_eq!(version, log.version()?);
     log.append(None)?;
-    assert_ne!(version, log.call(Action::Version)?);
+    assert_ne!(version, log.version()?);
     let entries: Vec<Value> = serde_json::from_slice(&log.call(Action::Read)?)?;
     assert_eq!(entries.len(), 2);
     assert_eq!(entries[0]["agent_id"], "root");
@@ -126,5 +129,87 @@ fn refuse_links_and_world_readable_files() -> Result<()> {
     assert!(log.append(None).is_err());
     assert!(log.call(Action::Read).is_err());
     assert_eq!(fs::read_to_string(log.file())?, "existing");
+    Ok(())
+}
+
+#[test]
+fn authenticated_transcript_invalidates_on_public_and_private_changes() -> Result<()> {
+    let log = Log::new();
+    let dir = PathBuf::from(log.run());
+    let state = dir.join(".state");
+    fs::create_dir_all(&state)?;
+    let graph = state.join("agents.json");
+    fs::write(
+        &graph,
+        r#"{"statuses":{"root":"completed","child":"running"},"names":{"child":"recon"},"parent_of":{"child":"root"}}"#,
+    )?;
+    let read = |tag: Option<&str>| -> Result<(String, Vec<u8>)> {
+        let frame = log.call(Action::Snapshot {
+            previous: tag.map(str::to_owned),
+            external: None,
+        })?;
+        let (tag, json) = std::str::from_utf8(&frame)?.split_once('\t').unwrap();
+        Ok((tag.into(), json.as_bytes().to_vec()))
+    };
+    let (tag, data) = read(None)?;
+    let row: Value = serde_json::from_slice(&data)?;
+    assert_eq!(row["events"], json!([]));
+    assert_eq!(row["approval_history"], json!([]));
+    let agents = row["agents"].as_array().unwrap();
+    assert_eq!(agents.len(), 2);
+    assert!(agents.iter().any(|a| a["id"] == "root"));
+    let child = agents.iter().find(|a| a["id"] == "child").unwrap();
+    assert_eq!(child["name"], "recon");
+    assert_eq!(child["parent_id"], "root");
+    assert!(read(Some(&tag))?.1.is_empty());
+    log.append(Some("private fixture"))?;
+    let (updated, data) = read(Some(&tag))?;
+    assert_ne!(updated, tag);
+    let row: Value = serde_json::from_slice(&data)?;
+    assert_eq!(row["approval_history"][0]["summary"], "private fixture");
+    assert!(read(Some(&updated))?.1.is_empty());
+    let mut public = Vec::new();
+    strix_viewer::replay(&dir, &mut public)?;
+    let public: Value = serde_json::from_slice(&public)?;
+    assert!(public.get("approval_history").is_none());
+    fs::write(&graph, r#"{"statuses":{"root":"running"}}"#)?;
+    let (changed, body) = read(Some(&updated))?;
+    assert_ne!(updated, changed);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body)?["agents"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    fs::write(state.join("agents.db-wal"), "")?;
+    assert_ne!(read(Some(&changed))?.0, changed);
+    Ok(())
+}
+
+#[test]
+fn override_requires_exactly_two_arrays_and_cannot_supply_private_history() -> Result<()> {
+    let log = Log::new();
+    let read = |raw: &str| {
+        log.call(Action::Snapshot {
+            previous: None,
+            external: Some(raw.to_owned()),
+        })
+    };
+    for bad in [
+        "{}",
+        "[]",
+        r#"{"agents":[],"events":[],"approval_history":[]}"#,
+        r#"{"agents":[],"events":null}"#,
+        r#"{"agents":[],"events":[],"events":[]}"#,
+        "{\"agents\":[],\n\"events\":[]}",
+        r#"{"agents":[],"events":[]} trailing"#,
+    ] {
+        assert!(read(bad).is_err(), "{bad}");
+    }
+    let body = String::from_utf8(read(r#"{"agents":[],"events":[{"id":"demo"}]}"#)?)?;
+    let row: Value = serde_json::from_str(body.split_once('\t').unwrap().1)?;
+    assert_eq!(row["events"][0]["id"], "demo");
+    assert_eq!(row["approval_history"], json!([]));
     Ok(())
 }

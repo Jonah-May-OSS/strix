@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import sqlite3
 import urllib.error
 import urllib.request
 from typing import TYPE_CHECKING
@@ -11,7 +10,6 @@ from urllib.parse import urlsplit
 
 from strix.interface.viewer.native import saved_data
 from strix.interface.viewer.server import serve
-from strix.interface.viewer.transcript import native_transcript
 
 
 if TYPE_CHECKING:
@@ -52,91 +50,6 @@ def test_read_missing_artifacts_return_defaults(tmp_path: Path) -> None:
     run_dir = _make_run(tmp_path, "empty", status="running", end_time=None)
     assert json.loads(saved_data(run_dir, "vulnerabilities")) == []
     assert json.loads(saved_data(run_dir, "report"))["markdown"] == ""
-
-
-def test_build_run_state_from_agents_json(tmp_path: Path) -> None:
-    run_dir = _make_run(tmp_path, "graph", status="running", end_time=None)
-    body = native_transcript(run_dir)
-    assert body
-    state = json.loads(body)
-    ids = {a["id"] for a in state["agents"]}
-    assert ids == {"root", "child"}
-    child = next(a for a in state["agents"] if a["id"] == "child")
-    assert child["parent_id"] == "root"
-    assert child["name"] == "recon"
-    # No agents.db, so no message/tool events.
-    assert state["events"] == []
-
-
-def test_build_run_state_keeps_same_call_id_separate_per_agent(tmp_path: Path) -> None:
-    run_dir = _make_run(tmp_path, "tools", status="completed", end_time=None)
-    agents_db = run_dir / ".state" / "agents.db"
-    rows = [
-        (
-            "root",
-            {
-                "type": "function_call",
-                "call_id": "exec_command_0",
-                "name": "exec_command",
-                "arguments": json.dumps({"cmd": "echo root"}),
-            },
-        ),
-        (
-            "root",
-            {
-                "type": "function_call_output",
-                "call_id": "exec_command_0",
-                "output": json.dumps({"success": True, "output": "root"}),
-            },
-        ),
-        (
-            "child",
-            {
-                "type": "function_call",
-                "call_id": "exec_command_0",
-                "name": "exec_command",
-                "arguments": json.dumps({"cmd": "echo child"}),
-            },
-        ),
-        (
-            "child",
-            {
-                "type": "function_call_output",
-                "call_id": "exec_command_0",
-                "output": json.dumps({"success": True, "output": "child"}),
-            },
-        ),
-    ]
-    with sqlite3.connect(agents_db) as conn:
-        conn.execute(
-            """
-            create table agent_messages (
-                id integer primary key,
-                session_id text not null,
-                message_data text not null,
-                created_at text not null
-            )
-            """
-        )
-        conn.executemany(
-            """
-            insert into agent_messages (session_id, message_data, created_at)
-            values (?, ?, '2026-01-01T00:00:00+00:00')
-            """,
-            [(agent_id, json.dumps(message)) for agent_id, message in rows],
-        )
-
-    body = native_transcript(run_dir)
-    assert body
-    state = json.loads(body)
-    tools = [event for event in state["events"] if event["type"] == "tool"]
-
-    assert len(tools) == 2
-    by_agent = {event["agent_id"]: event for event in tools}
-    assert by_agent["root"]["data"]["args"] == {"cmd": "echo root"}
-    assert by_agent["root"]["data"]["result"]["output"] == "root"
-    assert by_agent["child"]["data"]["args"] == {"cmd": "echo child"}
-    assert by_agent["child"]["data"]["result"]["output"] == "child"
 
 
 def _get(url: str, *, cookie: str | None = None) -> tuple[int, str, bytes]:

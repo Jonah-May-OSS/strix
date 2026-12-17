@@ -88,6 +88,12 @@ fn snapshot(root: &Path, names: &[&str]) -> Result<Vec<Option<Stamp>>> {
     names.iter().map(|name| stamp(&root.join(name))).collect()
 }
 
+/// Check the same file set for the private viewer and the public replay reader.
+pub fn transcript_version(root:&Path, hashes:&RandomState)->Result<u64> {
+    let root=root.canonicalize()?;
+    Ok(hashes.hash_one((&root,snapshot(&root,TRANSCRIPT)?)))
+}
+
 fn read(root: &Path, name: &str) -> Result<String> {
     match fs::read_to_string(root.join(name)) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
@@ -135,6 +141,10 @@ fn summary_with_graph(root: &Path, include_graph: bool) -> Result<Value> {
 fn document(root: &Path, kind: &str, missing: bool) -> Result<Value> {
     let data = match kind {
         "report" => json!({"markdown":read(root,REPORT)?}),
+        "runtime" => {
+            let record:Value=serde_json::from_str(&read(root,RUN)?)?;
+            json!({"running":record["status"]=="running"})
+        }
         _ if missing => json!({"finished":false}),
         _ => summary_with_graph(root, kind == "viewer")?,
     };
@@ -268,7 +278,7 @@ pub fn pages(
         }
         let names: &[&str] = match (kind, q.page) {
             ("findings", Some(_)) => &[FINDINGS],
-            ("run", None) => &[RUN],
+            ("run" | "runtime", None) => &[RUN],
             ("viewer", None) => &[RUN, GRAPH],
             ("report", None) => &[REPORT],
             ("transcript", None) => TRANSCRIPT,

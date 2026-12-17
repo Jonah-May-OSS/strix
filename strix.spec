@@ -144,7 +144,6 @@ hiddenimports = [
     'strix.interface.viewer',
     'strix.interface.viewer.native',
     'strix.interface.viewer.server',
-    'strix.interface.viewer.transcript',
 
     'cryptography',
     'strix.runtime',

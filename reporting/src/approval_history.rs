@@ -1,4 +1,4 @@
-//! Session-private replay log. This process handles no report or transcript commands.
+//! Session-private replay log. Only the session host may request the combined transcript.
 use crate::Result;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -28,7 +28,10 @@ enum Action {
         content: String,
         summary: Option<String>,
     },
-    Version,
+    Snapshot {
+        previous: Option<String>,
+        external: Option<String>,
+    },
     Read,
 }
 
@@ -83,8 +86,9 @@ fn open(path: &Path, append: bool) -> Result<File> {
     Ok(file)
 }
 
-fn replay(file: File) -> Result<Vec<u8>> {
-    let mut out = vec![b'['];
+fn replay(file: File, out: &mut Vec<u8>) -> Result<()> {
+    out.push(b'[');
+    let start = out.len();
     for line in BufReader::new(file).split(b'\n') {
         let Ok(Value::Object(mut row)) = serde_json::from_slice(&line?) else {
             continue;
@@ -101,48 +105,58 @@ fn replay(file: File) -> Result<Vec<u8>> {
                 "agent_id" | "content" | "timestamp" | "summary"
             ) && val.is_string()
         });
-        if out.len() > 1 {
+        if out.len() > start {
             out.push(b',');
         }
-        serde_json::to_writer(&mut out, &row)?;
+        serde_json::to_writer(&mut *out, &row)?;
     }
     out.push(b']');
-    Ok(out)
+    Ok(())
 }
+
+fn version(run: &str, meta: Option<fs::Metadata>) -> Result<Vec<u8>> {
+    let Some(meta) = meta else {
+        return Ok(b"none".to_vec());
+    };
+    let mut hash = Sha256::new();
+    hash.update(run.as_bytes());
+    hash.update(meta.len().to_le_bytes());
+    hash.update(format!("{:?}", meta.modified()?));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        for v in [
+            meta.dev(),
+            meta.ino(),
+            meta.ctime() as u64,
+            meta.ctime_nsec() as u64,
+        ] {
+            hash.update(v.to_le_bytes());
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        hash.update(meta.creation_time().to_le_bytes());
+    }
+    Ok(format!("{:x}", hash.finalize()).into_bytes())
+}
+
+mod transcript;
 
 fn handle(req: Request) -> Result<Vec<u8>> {
     let path = location(&req.root, &req.run)?;
     let meta = inspect(&path)?;
     match req.action {
-        Action::Version => {
-            let Some(meta) = meta else {
-                return Ok(b"none".to_vec());
-            };
-            let mut hash = Sha256::new();
-            hash.update(req.run.as_bytes());
-            hash.update(meta.len().to_le_bytes());
-            hash.update(format!("{:?}", meta.modified()?));
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::MetadataExt;
-                for v in [
-                    meta.dev(),
-                    meta.ino(),
-                    meta.ctime() as u64,
-                    meta.ctime_nsec() as u64,
-                ] {
-                    hash.update(v.to_le_bytes());
-                }
-            }
-            #[cfg(windows)]
-            {
-                use std::os::windows::fs::MetadataExt;
-                hash.update(meta.creation_time().to_le_bytes());
-            }
-            Ok(format!("{:x}", hash.finalize()).into_bytes())
+        Action::Snapshot { previous, external } => {
+            transcript::render(&req.run, &path, meta, previous.as_deref(), external)
         }
         Action::Read if meta.is_none() => Ok(b"[]".to_vec()),
-        Action::Read => replay(open(&path, false)?),
+        Action::Read => {
+            let mut out = Vec::new();
+            replay(open(&path, false)?, &mut out)?;
+            Ok(out)
+        }
         Action::Append {
             agent_id,
             content,

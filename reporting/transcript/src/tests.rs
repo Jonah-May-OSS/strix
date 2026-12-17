@@ -241,3 +241,38 @@ fn terminal_distinguishes_typed_text_from_tasks_for_each_agent() -> Result<()> {
     assert_eq!(body[3], false);
     Ok(())
 }
+
+#[test]
+fn repeated_call_ids_keep_arguments_and_results_scoped_to_their_agent() -> Result<()> {
+    let dir = std::env::temp_dir().join(format!("viewer-scope-{}", std::process::id()));
+    let state = dir.join(".state");
+    fs::create_dir_all(&state)?;
+    fs::write(
+        state.join("agents.json"),
+        r#"{"statuses":{"root":"completed","child":"running"}}"#,
+    )?;
+    let db = Connection::open(state.join("agents.db"))?;
+    db.execute_batch("CREATE TABLE agent_messages(id INTEGER PRIMARY KEY,session_id TEXT,message_data TEXT,created_at TEXT);")?;
+    for agent in ["root", "child"] {
+        for msg in [
+            json!({"type":"function_call","call_id":"shared","name":"example","arguments":json!({"text":agent}).to_string()}),
+            json!({"type":"function_call_output","call_id":"shared","output":json!({"success":true,"output":agent}).to_string()}),
+        ] {
+            db.execute("INSERT INTO agent_messages(session_id,message_data,created_at) VALUES(?,?,'2026-01-01T00:00:00Z')",[agent,&msg.to_string()])?;
+        }
+    }
+    drop(db);
+    let mut bytes = Vec::new();
+    replay(&dir, &mut bytes)?;
+    fs::remove_dir_all(dir)?;
+    let result: Value = serde_json::from_slice(&bytes)?;
+    let events = result["events"].as_array().unwrap();
+    assert_eq!(events.len(), 2);
+    for agent in ["root", "child"] {
+        let event = events.iter().find(|e| e["agent_id"] == agent).unwrap();
+        assert_eq!(event["type"], "tool");
+        assert_eq!(event["data"]["args"]["text"], agent);
+        assert_eq!(event["data"]["result"]["output"], agent);
+    }
+    Ok(())
+}
