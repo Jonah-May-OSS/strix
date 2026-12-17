@@ -2,6 +2,36 @@
 
 Use one Rust executable to open saved runs, search findings, export reports and prepare tickets. Viewing, search, exports and previews work offline without Python or credentials. Only an explicit ticket submission connects to a tracker. The included example uses fictional inventory records.
 
+## Portable packages
+
+For just the reporter, open **Actions → Portable reports** in your trusted GitHub fork and select a successful main-branch run for the commit you want. Download the artifact for your OS and extract the outer ZIP. Pick the Unicode archive for multilingual PDFs or compact for a smaller executable with no bundled font. Both contain the same offline examples. The Linux CI build targets Ubuntu 24.04 x86-64. Check the architecture in the archive name before using it.
+
+Verify the archive against its adjacent checksum before extracting it into a new folder. The checksum detects corruption. Verify the source of the build separately.
+
+```powershell
+# Windows PowerShell
+$file = 'strix-report-x86_64-pc-windows-msvc-unicode.zip'
+if ((Get-FileHash $file -Algorithm SHA256).Hash -ne (Get-Content "$file.sha256").Split(' ')[0]) { throw 'Checksum mismatch' }
+Expand-Archive $file -DestinationPath report
+cd report
+.\strix-report.exe summary example.json
+```
+
+```sh
+# Linux or macOS, from the extracted artifact
+set -e
+set -- *-unicode.tar.gz
+shasum -a 256 -c "$1.sha256"
+mkdir report
+tar -xzf "$1" -C report
+cd report
+./strix-report summary example.json
+```
+
+The executable can run by itself. Keep the accompanying licenses when redistributing it. No Python environment, app install or credentials are needed for offline use.
+
+To build both archives locally, run `bash reporting/package.sh` from the repository root with the build prerequisites below. Use Git Bash and the MSVC Rust toolchain on Windows. The script extracts each package, checks sample listing, search, summary, ticket preview and encrypted PDF export, then writes archives and SHA-256 files to `reporting/target/dist/`.
+
 ## Installed CLI
 
 The wheel and frozen app ship this executable in `strix/bin`. Replace `strix-report` with `strix report` in the examples. The installed `strix ticket` command uses the same Rust preview and submission code. Regenerate previews made with the old Python client before submitting, since the exact JSON bytes and digest can change.
@@ -26,7 +56,7 @@ From the extracted folder on Windows, run the following in PowerShell.
 .\strix-report.exe jira example.json demo-002 --project OPS --issue-type Task -o jira.json
 ```
 
-On Linux use `./strix-report`. Replace `example.json` with a run directory containing `vulnerabilities.json`, a path to a JSON array, or `-` for standard input. Paths with spaces need quotes. A missing file fails. An empty array represents zero recorded findings and says nothing about coverage.
+On Linux and macOS use `./strix-report`. Replace `example.json` with a run directory containing `vulnerabilities.json`, a path to a JSON array, or `-` for standard input. Paths with spaces need quotes. A missing file fails. An empty array represents zero recorded findings and says nothing about coverage.
 
 ## Browse and search
 
@@ -101,7 +131,7 @@ cargo build --release --locked --manifest-path reporting/Cargo.toml
 
 For an executable with no bundled font, add `--no-default-features` to the build and test commands. This removes DejaVu Sans and its parser. Characters outside WinAnsi, including Greek and Cyrillic, become visible Unicode escapes in these compact PDFs. Prefer the default build for multilingual reports.
 
-The native binary is in `reporting/target/release`. The distributed Linux x86-64 build targets glibc on Debian 12. The [benchmark harness](../benchmarks/rust-report/README.md) compares five operations with Python and includes generated workloads through 50,000 records.
+The native binary is in `reporting/target/release`. The [benchmark harness](../benchmarks/rust-report/README.md) compares five operations with Python and includes generated workloads through 50,000 records.
 
 ## Ticket commands
 
