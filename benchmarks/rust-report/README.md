@@ -154,3 +154,30 @@ artifacts. Unchanged requests returned HTTP 304 with no body.
 The shared reader avoids launching an executable for a full response. Checking
 an unchanged report now adds a local pipe round trip and a digest for small
 files, costing 0.533 ms here.
+
+
+## Consolidated saved-report benchmark on Windows x64
+
+The comparison uses db80c519 as the baseline. Both versions used the same
+Python interpreter and their own release binary. Each row is the median of
+three alternating runs after warmup. The viewer used fresh loopback connections
+and 20 requests per run. The artifact writer used five calls per run. Fixtures
+contained 100 synthetic findings with 256-byte descriptions. The history test
+used one verified fixture run and the transcript fixture had no chat events.
+Normalized viewer response hashes matched. The findings JSON and SARIF files
+also had matching byte hashes.
+
+| Operation | Previous (ms) | Consolidated (ms) |
+| --- | ---: | ---: |
+| Verified history | 7.417 | 1.661 |
+| Full findings array | 7.693 | 2.362 |
+| Empty transcript | 8.167 | 3.116 |
+| First publication, 100 findings | 72.242 | 42.163 |
+| Forced rewrite of all 100 Markdown files | 74.004 | 101.561 |
+| Incremental publication, no Markdown changes | 11.764 | 11.065 |
+| SARIF publication | 10.193 | 10.143 |
+
+Initial publication installs the Markdown directory in one rename. A forced
+rewrite still replaces files individually so unrelated files are preserved.
+That operation regressed by 27.6 ms in this Windows test. The measurements
+exclude scanning, network delivery and browser rendering.

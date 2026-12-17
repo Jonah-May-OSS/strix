@@ -35,6 +35,7 @@ def test_failed_reader_returns_no_payload(tmp_path: Path, monkeypatch: pytest.Mo
 
 
 def test_native_response(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("STRIX_TRANSCRIPT_BIN", "override")
     monkeypatch.setattr(approval_history, "HISTORY_DIR", tmp_path / "private")
     approval_history.record_approval_history(tmp_path, "demo", "Reviewed")
     monkeypatch.setattr(
@@ -52,6 +53,13 @@ def test_native_response(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
         body = json.loads(res.read())
         assert body["events"] == [{"id": "demo"}]
         assert body["approval_history"][0]["content"] == "Reviewed"
+        tag = res.getheader("ETag")
+        assert tag
+        approval_history.record_approval_history(tmp_path, "demo", "Updated")
+        conn.request("GET", "/api/transcript", headers={"Cookie": cookie, "If-None-Match": tag})
+        changed = conn.getresponse()
+        assert changed.status == 200
+        assert json.loads(changed.read())["approval_history"][-1]["content"] == "Updated"
     finally:
         conn.close()
         httpd.shutdown()

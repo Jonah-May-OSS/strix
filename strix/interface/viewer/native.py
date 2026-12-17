@@ -195,7 +195,8 @@ class ReportReader:
         validator = tag.decode("ascii")
         if not body and previous == validator:
             return validator, None
-        if not body.startswith(b"{") or not body.endswith(b"}"):
+        ends = (b"[", b"]") if query.get("kind") == "vulnerabilities" else (b"{", b"}")
+        if not body.startswith(ends[0]) or not body.endswith(ends[1]):
             self.close()
             raise ValueError("Invalid report response")
         return validator, body

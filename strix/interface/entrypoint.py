@@ -11,7 +11,13 @@ def run_report(argv: list[str]) -> int:
     if binary is None:
         sys.stderr.write("Install strix-report or set STRIX_REPORT_BIN to its absolute path.\n")
         return 1
-    if argv and argv[0] in {"deliver", "viewer-pages", "viewer-data", "viewer-relay"}:
+    if argv and argv[0] in {
+        "deliver",
+        "viewer-pages",
+        "viewer-data",
+        "viewer-relay",
+        "publish-artifact",
+    }:
         sys.stderr.write("This operation requires the authenticated viewer.\n")
         return 2
     try:

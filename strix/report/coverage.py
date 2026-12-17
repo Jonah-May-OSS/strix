@@ -29,9 +29,10 @@ from __future__ import annotations
 
 import json
 import logging
+import subprocess
 from typing import TYPE_CHECKING, Any
 
-from strix.report.writer import atomic_write_text, format_record
+from strix.report.writer import format_record, publish_artifact
 from strix.skills import get_available_skills
 
 
@@ -334,7 +335,11 @@ def build_coverage_document(
 def write_coverage(run_dir: Path, document: dict[str, Any]) -> Path:
     """Write ``coverage.json`` into the run directory and return its path."""
     path = run_dir / COVERAGE_FILENAME
-    atomic_write_text(path, json.dumps(document, ensure_ascii=False, indent=2, default=str))
+    try:
+        payload = json.dumps(document, ensure_ascii=False, allow_nan=False, default=str)
+        publish_artifact("coverage", path, payload.encode("utf-8"))
+    except (subprocess.SubprocessError, ValueError) as exc:
+        raise OSError("Could not publish coverage.json") from exc
     logger.info(
         "Saved coverage record to: %s (%d surface(s), %d gap(s))",
         path,

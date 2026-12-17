@@ -87,6 +87,13 @@ def test_etags_follow_access_checks(tmp_path: Path, monkeypatch: pytest.MonkeyPa
             assert status == 200 and tag and body
             assert get(path, cookie, tag) == (304, tag, b"")
             assert get(path, "", tag)[0] == 403
+        for endpoint in ("/api/runs", "/api/vulnerabilities"):
+            status, tag, body = get(endpoint, cookie)
+            assert status == 200 and tag and body
+            assert get(endpoint, cookie, tag) == (304, tag, b"")
+        status, locked_tag, locked_body = get("/api/runs", "", get("/api/runs", cookie)[1])
+        assert status == 200 and json.loads(locked_body) == {"locked": True, "count": 2, "runs": []}
+        assert get("/api/runs", cookie, locked_tag)[0] == 200
         old_report = get("/api/report?run=old", cookie)[1]
         assert get("/api/report", cookie, old_report)[0] == 200
         history = "/api/findings?run=old&page=1"
