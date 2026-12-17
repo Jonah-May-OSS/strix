@@ -1,0 +1,163 @@
+//! Private application storage for run.json and spreadsheet-safe report rows.
+use crate::{bundle, export, Result};
+use serde::de::IgnoredAny;
+use std::{
+    fs,
+    io::{self, BufRead, Write},
+    path::{Path, PathBuf},
+};
+
+fn path(input: &str) -> io::Result<PathBuf> {
+    let path: PathBuf = serde_json::from_str(input)?;
+    if !path.is_absolute() || path.file_name() != Some("run.json".as_ref()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected absolute run.json path",
+        ));
+    }
+    Ok(path)
+}
+
+// Validate without materializing a second record or rounding large JSON integers.
+fn is_object(text: &str) -> io::Result<bool> {
+    serde_json::from_str::<IgnoredAny>(text)?;
+    Ok(text.trim_start().starts_with('{'))
+}
+
+// Re-indent compact JSON supplied by the app. Copy strings and numeric lexemes
+// verbatim, including escape sequences, exponents and integers larger than u64.
+fn pretty(input: &str, mut file: impl Write) -> io::Result<()> {
+    const CHUNK: usize = 512 * 1024;
+    let mut out = Vec::with_capacity(input.len().saturating_mul(2).min(CHUNK));
+    let mut depth = 0usize;
+    let mut quoted = false;
+    let mut escape = false;
+    let mut last = 0;
+    for &b in input.as_bytes() {
+        if out.len() >= CHUNK {
+            file.write_all(&out)?;
+            out.clear();
+        }
+        if quoted {
+            out.push(b);
+            if escape {
+                escape = false;
+            } else if b == b'\\' {
+                escape = true;
+            } else if b == b'"' {
+                quoted = false;
+            }
+            continue;
+        }
+        if b.is_ascii_whitespace() {
+            continue;
+        }
+        let closing = matches!(b, b']' | b'}');
+        if closing {
+            depth -= 1;
+        }
+        let opening = matches!(last, b'[' | b'{');
+        if last == b',' || opening != closing {
+            out.push(b'\n');
+            out.resize(out.len() + depth * 2, b' ');
+        }
+        if b == b':' {
+            out.extend_from_slice(b": ");
+        } else {
+            out.push(b);
+        }
+        if matches!(b, b'[' | b'{') {
+            depth += 1;
+        }
+        quoted = b == b'"';
+        last = b;
+    }
+    file.write_all(&out)
+}
+
+fn replace(path: &Path, record: &str) -> io::Result<()> {
+    if !is_object(record)? {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "expected run record object",
+        ));
+    }
+    let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    fs::create_dir_all(parent)?;
+    let mut random = [0; 16];
+    getrandom::fill(&mut random).map_err(|_| io::Error::other("missing temporary file entropy"))?;
+    let temp = parent.join(format!(
+        ".run.json.{:032x}.tmp",
+        u128::from_le_bytes(random)
+    ));
+    let mut file = bundle::output(&temp)?;
+    let result = pretty(record, &mut file).and_then(|()| file.flush());
+    drop(file);
+    if let Err(error) = result.and_then(|()| fs::rename(&temp, path)) {
+        let _ = fs::remove_file(temp);
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn read(path: &Path) -> io::Result<String> {
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok("{}".to_owned()),
+        Err(e) => return Err(e),
+        Ok(meta) if !meta.is_file() => return Err(io::ErrorKind::InvalidInput.into()),
+        _ => {}
+    }
+    let text = fs::read_to_string(path)?;
+    if !is_object(&text)? {
+        return Ok("null".to_owned());
+    }
+    // Unescaped newlines are forbidden in strings, so indentation following
+    // a newline is always outside a string in a validated JSON document.
+    let mut text = text.into_bytes();
+    let mut indent = true;
+    text.retain(|c| {
+        if matches!(c, b'\n' | b'\r') {
+            indent = true;
+            return false;
+        }
+        if indent && matches!(c, b' ' | b'\t') {
+            return false;
+        }
+        indent = false;
+        true
+    });
+    String::from_utf8(text).map_err(|_| io::ErrorKind::InvalidData.into())
+}
+
+fn handle(request: &str) -> io::Result<String> {
+    let invalid = io::ErrorKind::InvalidInput;
+    let (op, input) = request.split_once('\t').ok_or(invalid)?;
+    match op {
+        "read" => read(&path(input)?),
+        "write" => {
+            let (target, record) = input.split_once('\t').ok_or(invalid)?;
+            replace(&path(target)?, record)?;
+            Ok("null".to_owned())
+        }
+        "csv" => {
+            let fields: [String; 6] = serde_json::from_str(input)?;
+            let line = fields.map(|s| export::minimal_csv(&s)).join(",") + "\r\n";
+            Ok(serde_json::to_string(&line)?)
+        }
+        _ => Err(invalid.into()),
+    }
+}
+
+pub fn stream(reader: impl BufRead, mut writer: impl Write) -> Result<()> {
+    for line in reader.lines() {
+        match handle(&line?) {
+            Ok(value) => writeln!(writer, "ok\t{value}")?,
+            Err(e) => writeln!(writer, "error\t{}", serde_json::to_string(&e.to_string())?)?,
+        }
+        writer.flush()?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

@@ -310,3 +310,15 @@ Compared `LLMUsageLedger.to_record()` at `604bf92d` with the release statistics 
 | Automatic, 500 | 6.082 ms | 5.252 ms | 6.191 ms | 7.920 ms |
 
 Rust computes the token denominator once for all unpriced agents. The previous manual-rate path recomputed it for each one. Changed automatic-rate reports and small ledgers pay more for worker communication. These samples exclude provider batching and worker startup. Totals, per-agent costs and estimates matched on 240 seeded comparisons covering both rate modes, missing token totals and cached counts above input counts.
+
+### Run record storage across the Python boundary
+
+Windows, release worker, Python baseline from `1bb1d97b`. We alternated the old and new application writers twice in one Python process. Each cell shows the two median times in ms for 21 calls after one warmup. The temporary records contained per-agent token counts, costs, Unicode, escaped strings and a nested 128-character label. All three files matched byte for byte.
+
+| Agents | Bytes | Python write | Rust via pipe write | Python read | Rust via pipe read |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 4 | 1,809 | 0.78 / 0.80 | 1.00 / 1.01 | 0.14 / 0.17 | 0.45 / 0.42 |
+| 100 | 43,621 | 1.10 / 1.06 | 1.41 / 1.46 | 0.30 / 0.32 | 0.67 / 0.67 |
+| 1,000 | 439,296 | 3.28 / 3.71 | 4.81 / 4.65 | 2.32 / 2.36 | 3.27 / 3.12 |
+
+Both operations regressed in this comparison. Timings include Python JSON conversion, transport and native validation. They exclude worker startup. Memory use was not measured.

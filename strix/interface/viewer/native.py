@@ -123,7 +123,7 @@ def deliver_report(run_dir: Path, token: str) -> tuple[str, str]:
 
 
 class _ReportPipe:
-    """Serialize requests to a single read-only reporter command."""
+    """Serialize requests to a single private reporter command."""
 
     def __init__(self, command: str) -> None:
         self.command = command

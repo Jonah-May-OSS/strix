@@ -9,8 +9,8 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from strix.report import writer
 from strix.report.writer import (
-    atomic_write_text,
     read_run_record,
     write_executive_report,
     write_run_record,
@@ -38,10 +38,6 @@ def _sample_report(**overrides: Any) -> dict[str, Any]:
     return base
 
 
-def test_read_run_record_missing_returns_empty(tmp_path: Path) -> None:
-    assert read_run_record(tmp_path) == {}
-
-
 def test_read_run_record_corrupt_raises(tmp_path: Path) -> None:
     record = tmp_path / "run.json"
     record.write_text("{not json", encoding="utf-8")
@@ -56,10 +52,24 @@ def test_read_run_record_non_object_raises(tmp_path: Path) -> None:
         read_run_record(tmp_path)
 
 
-def test_write_and_read_run_record_round_trip(tmp_path: Path) -> None:
-    payload = {"scan_id": "scan-abc", "status": "completed"}
-    write_run_record(tmp_path, payload)
-    assert read_run_record(tmp_path) == payload
+def test_run_record_round_trip_after_worker_restart(tmp_path: Path) -> None:
+    root = tmp_path / "run-雪"
+    assert read_run_record(root) == {}
+    payload = {"run_id": 2**90, "usage": 1e-9, "note": '雪\n" , {}', "path": root}
+    write_run_record(root, payload)
+    writer._records.close()
+    assert read_run_record(root) == {**payload, "path": str(root)}
+    expected = json.dumps(payload, ensure_ascii=False, indent=2, default=str)
+    assert (root / "run.json").read_bytes() == expected.encode()
+    write_run_record(root, {"status": "completed"})
+    assert read_run_record(root) == {"status": "completed"}
+
+
+def test_invalid_run_record_leaves_previous_file_intact(tmp_path: Path) -> None:
+    write_run_record(tmp_path, {"status": "original"})
+    with pytest.raises(ValueError):
+        write_run_record(tmp_path, {"cost": float("nan")})
+    assert read_run_record(tmp_path) == {"status": "original"}
 
 
 def test_write_vulnerabilities_creates_markdown_csv_and_json(tmp_path: Path) -> None:
@@ -86,17 +96,6 @@ def test_write_vulnerabilities_creates_markdown_csv_and_json(tmp_path: Path) -> 
     )
     assert [row["id"] for row in csv_rows] == ["vuln-0002", "vuln-0001"]
     assert csv_rows[0]["severity"] == "CRITICAL"
-
-
-def test_atomic_write_text_keeps_payload_byte_for_byte(tmp_path: Path) -> None:
-    # The CSV index carries its own \r\n terminators, so newline translation would
-    # turn every row ending into \r\r\n on Windows.
-    payload = "a,b\r\nc,d\r\n"
-    path = tmp_path / "index.csv"
-
-    atomic_write_text(path, payload)
-
-    assert path.read_bytes() == payload.encode("utf-8")
 
 
 def test_write_vulnerabilities_skips_already_saved_ids(tmp_path: Path) -> None:

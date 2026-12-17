@@ -32,6 +32,7 @@ def run_report(argv: list[str]) -> int:
         "viewer-data",
         "viewer-relay",
         "publish-artifact",
+        "run-records",
     }:
         sys.stderr.write("This operation requires the authenticated viewer.\n")
         return 2

@@ -102,14 +102,28 @@ fn cell(value: &Value) -> Cow<'_, str> {
     }
 }
 
+fn formula_prefix(s: &str) -> bool {
+    s.starts_with(['\t', '\n', '\r'])
+        || s.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
+            .starts_with(['=', '+', '-', '@'])
+}
+
+pub(crate) fn minimal_csv(s: &str) -> String {
+    if s.contains([',', '"', '\r', '\n']) {
+        csv(s)
+    } else if formula_prefix(s) {
+        format!("'{s}")
+    } else {
+        s.to_owned()
+    }
+}
+
 struct Csv<'a>(&'a str);
 
 impl fmt::Display for Csv<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let s = self.0;
-        let risky = s.starts_with(['\t', '\n', '\r'])
-            || s.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
-                .starts_with(['=', '+', '-', '@']);
+        let risky = formula_prefix(s);
         f.write_str(if risky { "\"'" } else { "\"" })?;
         for part in s.split_inclusive('"') {
             f.write_str(part)?;

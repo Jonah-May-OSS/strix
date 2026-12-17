@@ -17,6 +17,7 @@ mod picker;
 mod pricing;
 mod projection;
 mod publish;
+mod records;
 mod relay;
 mod render;
 mod rows;
@@ -210,6 +211,9 @@ fn run(mut args: Vec<String>) -> Result<()> {
         }
         Some("terminal-projection") if args.len() == 1 && !io::stdin().is_terminal() => {
             return projection::stream(io::stdin().lock(), BufWriter::new(io::stdout().lock()));
+        }
+        Some("run-records") if args.len() == 1 && !io::stdin().is_terminal() => {
+            return records::stream(io::stdin().lock(), BufWriter::new(io::stdout().lock()));
         }
         Some("terminal-stats") if args.len() == 1 && !io::stdin().is_terminal() => {
             return terminal::stats_stream(io::stdin().lock(), BufWriter::new(io::stdout().lock()));
