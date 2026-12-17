@@ -203,12 +203,15 @@ pub fn viewer_history(base: &Path, locked: bool) -> Result<Value> {
     Ok(json!({"locked":locked, "count":records.len(), "runs":entries}))
 }
 
+pub(super) fn ordered_names(base: &Path) -> Result<Vec<String>> {
+    if !base.is_dir() {
+        return Ok(Vec::new());
+    }
+    Ok(enumerate(base, true)?.into_iter().map(|r| r.name).collect())
+}
+
 pub fn names(base: &Path) -> Result<()> {
-    let names: Vec<_> = if base.is_dir() {
-        enumerate(base, true)?.into_iter().map(|r| r.name).collect()
-    } else {
-        vec![]
-    };
+    let names = ordered_names(base)?;
     serde_json::to_writer(std::io::stdout().lock(), &names)?;
     Ok(())
 }
@@ -312,13 +315,24 @@ fn picker_row(run: &Run) -> Value {
     } else {
         instruction
     };
-    json!({"run_name":run.name,"target":target,"started_at":field("start_time").unwrap_or(""),
+    // The picker needs only the presence of local state, never its contents.
+    let state = run.path.join(".state");
+    let resumable = state.symlink_metadata().is_ok_and(|m| m.is_dir())
+        && state
+            .join("agents.json")
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file());
+    json!({"run_name":run.name,"resumable":resumable,"target":target,"started_at":field("start_time").unwrap_or(""),
         "ended_at":field("end_time").unwrap_or(""),"status":field("status").unwrap_or("unknown"),
         "findings":findings,"title":title})
 }
 
 pub fn summaries(base: &Path) -> Result<()> {
-    let rows: Vec<_> = enumerate(base, true)?.iter().map(picker_row).collect();
+    let rows: Vec<_> = if base.is_dir() {
+        enumerate(base, true)?.iter().map(picker_row).collect()
+    } else {
+        vec![]
+    };
     serde_json::to_writer(std::io::stdout().lock(), &rows)?;
     Ok(())
 }

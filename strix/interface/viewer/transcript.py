@@ -6,10 +6,10 @@ import json
 import logging
 import os
 import subprocess
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from strix.core.paths import run_record_path
-from strix.interface.viewer.native import executable, run_native, saved_data
+from strix.interface.viewer.native import executable, run_native
 
 
 if TYPE_CHECKING:
@@ -46,11 +46,6 @@ def native_transcript(run_dir: Path) -> bytes | None:
         logger.warning("Unexpected native transcript format")
         return None
     return body
-
-
-def read_run_summary(run_dir: Path) -> dict[str, Any]:
-    """The ``run.json`` record plus a computed ``finished`` flag."""
-    return dict(json.loads(saved_data(run_dir, "display")))
 
 
 def runtime_status(run_dir: Path) -> str | None:

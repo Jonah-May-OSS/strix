@@ -11,6 +11,7 @@ from typing import cast
 from strix.config import apply_config_override
 from strix.config.settings import DEFAULT_MAX_TURNS
 from strix.core.paths import RUNS_DIR_NAME, run_dir_for, runtime_state_dir
+from strix.interface.resume_picker import list_run_summaries
 from strix.interface.scan_setup import attach_workspace_mount, build_targets_info
 from strix.interface.update_check import self_update
 from strix.interface.utils import (
@@ -19,7 +20,6 @@ from strix.interface.utils import (
     resolve_workspace_files,
     validate_config_file,
 )
-from strix.report.runs import list_run_summaries
 from strix.skills import SKILLS_DIR_ENV, env_skill_dirs, validate_requested_skills
 
 

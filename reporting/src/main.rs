@@ -28,6 +28,7 @@ mod terminal;
 mod tracker;
 mod usage;
 mod viewer_auth;
+mod viewer_launch;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -301,6 +302,11 @@ fn run(mut args: Vec<String>) -> Result<()> {
             if args.len() == 1 && !io::stdin().is_terminal() && !io::stdout().is_terminal() =>
         {
             return viewer_auth::stream(io::stdin().lock(), BufWriter::new(io::stdout().lock()));
+        }
+        Some("viewer-launch")
+            if args.len() == 1 && !io::stdin().is_terminal() && !io::stdout().is_terminal() =>
+        {
+            return viewer_launch::run();
         }
         Some("viewer-relay") if args.len() == 1 => return relay::viewer(),
         Some("deliver") if args.len() == 3 && args[2] == "--submit" => {

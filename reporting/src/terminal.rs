@@ -17,7 +17,7 @@ const SEPARATOR: &str = "  ·  ";
 #[derive(Default, serde::Serialize)]
 pub struct Spans(Vec<(String, String)>);
 
-fn safe(raw: &str, multiline: bool) -> String {
+pub(super) fn safe(raw: &str, multiline: bool) -> String {
     let mut out = String::with_capacity(raw.len());
     for c in raw.chars() {
         if c.is_control() && !(multiline && matches!(c, '\n' | '\t')) {

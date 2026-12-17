@@ -6,7 +6,7 @@ import sys
 import pytest
 from rich.console import Console
 
-from strix.interface.main import _force_utf8_streams
+from strix.interface.entrypoint import force_utf8_streams
 from strix.interface.tui.runtime import _open_output_sink
 
 
@@ -32,7 +32,7 @@ def test_force_utf8_streams_lets_rich_print_unicode(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(sys, "stdout", stdout)
     monkeypatch.setattr(sys, "stderr", stderr)
 
-    _force_utf8_streams()
+    force_utf8_streams()
 
     assert stdout.encoding == "utf-8"
     assert stderr.encoding == "utf-8"
@@ -51,7 +51,7 @@ def test_force_utf8_streams_skips_streams_without_reconfigure(
     monkeypatch.setattr(sys, "stdout", stdout)
     monkeypatch.setattr(sys, "stderr", io.StringIO())
 
-    _force_utf8_streams()
+    force_utf8_streams()
 
     sys.stdout.write(UNICODE_SAMPLE)
     assert stdout.getvalue() == UNICODE_SAMPLE

@@ -569,3 +569,123 @@ fn locked_history_counts_only_and_names_do_not_read_records() {
         .unwrap();
     assert_eq!(run["severity_counts"]["low"], 1);
 }
+
+#[test]
+fn saved_summary_order_metadata_and_resume_flags() {
+    use std::time::{Duration, UNIX_EPOCH};
+    let f = Fixture::new("ordered-summaries");
+    let base = f.0.join("strix_runs");
+    let list = || f.json(&["viewer-data", "summaries", "strix_runs"]);
+    assert_eq!(list(), json!([]));
+    let add = |name: &str, raw: &str, modified: u64, state: bool| {
+        let path = base.join(name);
+        fs::create_dir_all(&path).unwrap();
+        let record = path.join("run.json");
+        fs::write(&record, raw).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(record)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(modified))
+            .unwrap();
+        if state {
+            fs::create_dir(path.join(".state")).unwrap();
+            fs::write(path.join(".state/agents.json"), "never read").unwrap();
+        }
+    };
+    add(
+        "older",
+        r#"{"status":"completed","start_time":"a","end_time":"b","targets_info":[{"original":"https://example.com"}]}"#,
+        1000,
+        true,
+    );
+    fs::write(base.join("older/vulnerabilities.json"), "[{},{}]").unwrap();
+    add(
+        "newer",
+        r#"{"status":"interrupted","start_time":"c","targets_info":[{"original":"https://example.com"},{"original":"https://api.example.com"}]}"#,
+        3000,
+        true,
+    );
+    fs::create_dir(base.join("not-a-run")).unwrap();
+    add(
+        "no-state",
+        r#"{"status":"failed","instruction":" \n "}"#,
+        900,
+        false,
+    );
+    add("broken", "{not json", 800, true);
+    add("array", "[]", 700, true);
+    let rows = list();
+    let rows = rows.as_array().unwrap();
+    assert_eq!(rows.len(), 5);
+    for (row, (name, flag)) in rows.iter().zip([
+        ("newer", true),
+        ("older", true),
+        ("no-state", false),
+        ("broken", true),
+        ("array", true),
+    ]) {
+        assert_eq!(row["run_name"], name);
+        assert_eq!(row["resumable"], flag);
+    }
+    assert_eq!(rows[0]["target"], "https://example.com +1 more");
+    assert_eq!(rows[0]["started_at"], "c");
+    assert_eq!(rows[0]["ended_at"], "");
+    assert_eq!(rows[0]["status"], "interrupted");
+    assert_eq!(rows[0]["findings"], 0);
+    assert_eq!(rows[1]["target"], "https://example.com");
+    assert_eq!(rows[1]["ended_at"], "b");
+    assert_eq!(rows[1]["findings"], 2);
+    assert_eq!(rows[2]["target"], "");
+    assert_eq!(rows[3]["status"], "unknown");
+    assert_eq!(rows[3]["target"], "");
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(base.join("older/.state"), base.join("no-state/.state"))
+            .unwrap();
+        assert_eq!(list()[2]["resumable"], false);
+    }
+}
+
+#[test]
+fn summary_fallbacks_and_streaming_match_small_records() {
+    let f = Fixture::new("summary-fallbacks");
+    let dir = f.0.join("example");
+    let list = || f.json(&["viewer-data", "summaries", "."])[0].clone();
+    let record = dir.join("run.json");
+    fs::write(
+        &record,
+        r#"{"workspace_mount":"/home/me/app","targets_info":[]}"#,
+    )
+    .unwrap();
+    assert_eq!(list()["target"], "/home/me/app (workspace)");
+    fs::write(
+        &record,
+        r#"{"user_instruction":"focus on auth\nand billing"}"#,
+    )
+    .unwrap();
+    let row = list();
+    assert_eq!(row["target"], "focus on auth");
+    assert_eq!(row["title"], "focus on auth");
+    let roster = json!([{"name":"local_fs","tool_count":3,"dead":false},{"name":"db","tool_count":7,"dead":true}]);
+    fs::write(&record, json!({"mcp_connection_status":roster}).to_string()).unwrap();
+    assert_eq!(
+        f.json(&["viewer-data", "display", "example"])["mcp_connection_status"],
+        roster
+    );
+    let path = dir.join("vulnerabilities.json");
+    let mut rows =
+        json!([{"severity":"low","title":"First"},{"severity":"high","title":"Second (extra)"}]);
+    fs::write(&path, rows.to_string()).unwrap();
+    let small = list();
+    assert_eq!(small["findings"], 2);
+    assert_eq!(small["title"], "Second");
+    rows[0]["description"] = json!("x".repeat(4 * 1024 * 1024));
+    let big = rows.to_string();
+    fs::write(&path, &big).unwrap();
+    assert_eq!(small, list());
+    fs::write(&path, big + "trailing").unwrap();
+    let damaged = list();
+    assert_eq!(damaged["findings"], 0);
+    assert_eq!(damaged["title"], "");
+}

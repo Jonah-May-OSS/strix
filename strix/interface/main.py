@@ -378,8 +378,7 @@ def _fall_back_to_headless(args: argparse.Namespace) -> None:
 
 def _pick_run_to_resume(args: argparse.Namespace) -> None:
     """A bare --resume: let the user pick a run, then load it like --resume <name>."""
-    from strix.interface.resume_picker import PickerUnavailableError, pick_run
-    from strix.report.runs import list_run_summaries
+    from strix.interface.resume_picker import PickerUnavailableError, list_run_summaries, pick_run
 
     try:
         chosen = pick_run(list_run_summaries(), runs_dir=RUNS_DIR_NAME)
@@ -420,18 +419,11 @@ def _bootstrap_scan(args: argparse.Namespace) -> None:
     telemetry_start(args)
 
 
-def _force_utf8_streams() -> None:
-    for stream in (sys.stdout, sys.stderr):
-        reconfigure = getattr(stream, "reconfigure", None)
-        if reconfigure is None:
-            continue
-        with contextlib.suppress(ValueError, OSError):
-            reconfigure(encoding="utf-8")
-
-
 def main() -> None:
     if sys.platform == "win32":
-        _force_utf8_streams()
+        from strix.interface.entrypoint import force_utf8_streams
+
+        force_utf8_streams()
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
     setup_console_logging()
@@ -451,10 +443,9 @@ def main() -> None:
     # `strix view [<run>]` is a viewer-only subcommand, dispatched before the
     # scan argument parser (which requires a target) and before any scan setup.
     if len(sys.argv) > 1 and sys.argv[1] == "view":
-        from strix.interface.viewer.cli import run_view
+        from strix.interface.entrypoint import run_view
 
-        run_view(sys.argv[2:])
-        return
+        sys.exit(run_view(sys.argv[2:]))
 
     # `strix auth …` manages model-subscription sign-in and exits; it needs no
     # target, Docker, or scan setup.

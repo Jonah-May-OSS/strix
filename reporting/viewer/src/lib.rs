@@ -141,6 +141,25 @@ fn document(root: &Path, kind: &str, missing: bool) -> Result<Value> {
     Ok(data)
 }
 
+fn state_label(data: &Value)->&'static str {
+    match (data["finished"].as_bool(), data["status"].as_str()) {
+                (Some(true), Some("failed")) => "[#ef4444]failed[/]",
+                (Some(true), Some("stopped")) => "[#eab308]stopped[/]",
+                (Some(true), Some("interrupted")) => "[#eab308]interrupted[/]",
+                (Some(true), Some("completed")) => "[#22c55e]finished[/]",
+                _ => "[#eab308]live[/]",
+            }
+}
+
+/// Resolve the launch banner without sending the full record to the CLI.
+pub fn display_state(root:&Path)->Result<(bool,&'static str)> {
+    let before=snapshot(root,&[RUN])?;
+    if before[0].is_none(){return Err("missing run record".into());}
+    let data=summary_with_graph(root,false)?;
+    if snapshot(root,&[RUN])?!=before {return Err("report changed".into());}
+    Ok((data["finished"]==true,state_label(&data)))
+}
+
 /// Return only the requested saved artifact. Session checks belong to the caller.
 pub fn saved(root: &Path, kind: &str, mut out: impl Write) -> Result<()> {
     let root = root.canonicalize()?;
@@ -171,13 +190,7 @@ pub fn saved(root: &Path, kind: &str, mut out: impl Write) -> Result<()> {
             return Err("report changed".into());
         }
         if kind == "display" {
-            let label = match (data["finished"].as_bool(), data["status"].as_str()) {
-                (Some(true), Some("failed")) => "[#ef4444]failed[/]",
-                (Some(true), Some("stopped")) => "[#eab308]stopped[/]",
-                (Some(true), Some("interrupted")) => "[#eab308]interrupted[/]",
-                (Some(true), Some("completed")) => "[#22c55e]finished[/]",
-                _ => "[#eab308]live[/]",
-            };
+            let label = state_label(&data);
             data["state_label"] = json!(label);
         }
         serde_json::to_writer(&mut out, &data)?;
