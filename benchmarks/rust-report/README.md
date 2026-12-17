@@ -232,3 +232,15 @@ Windows, release worker, compared with Python at `7e523bc6`. Each value is the m
 | Repeat an unchanged small state snapshot | 0.013 ms | 0.022 ms |
 
 The controller held 5,000 fixed-timestamp user messages with accented text, a CJK character, ANSI color escapes and 1,000 ASCII filler characters each. The delta contained the first 200 raw events. SHA-256 matched for each result using sorted JSON for snapshots and raw bytes for the delta. The last row measures a cache hit. These timings exclude startup and do not measure memory or changed-state latency.
+
+## Terminal collection framing
+
+Windows release worker. The benchmark alternated the server framing method from `60dc0614` and the native path twice in one Python process, sharing the updated worker and transport. Each cell gives both medians in milliseconds, with 15 calls per round after one warm-up. The input was a bootstrap of numbered rows containing the text from the display benchmark above. Timing ended at capture of the encoded frames, before socket I/O.
+
+| Rows | Python framing | Rust framing |
+| ---: | ---: | ---: |
+| 5,000 | 102.32 / 104.60 | 79.98 / 84.70 |
+| 200 | 3.92 / 4.00 | 2.63 / 2.90 |
+| 1 | 0.251 / 0.263 | 0.229 / 0.246 |
+
+Reassembled rows matched by SHA-256 in all three cases. The two paths produced the same frame counts for these samples. Frame boundaries can change for other data because Rust checks the encoded UTF-8 length. Separate-process timings varied widely, including a 78.52 ms baseline for 5,000 rows. These results isolate the framing change and do not establish an end-to-end speedup or memory reduction.

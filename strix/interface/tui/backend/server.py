@@ -11,7 +11,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from strix.interface.tui.backend.projection import wire_bytes
+from strix.interface.tui.backend.projection import collection_frames, wire_bytes
 from strix.interface.tui.backend.protocol import (
     MAX_COLLECTION_FRAME_BYTES,
     MAX_COMMAND_BYTES,
@@ -33,8 +33,6 @@ _HEADER = struct.Struct(">I")
 _HANDSHAKE_TIMEOUT = 10.0
 _COLLECTIONS = ("agents", "events", "vulnerabilities")
 _COLLECTION_ITEM_LIMITS = {"events": 5_000, "vulnerabilities": 1_000}
-# Leave enough room for the collection envelope and cursor metadata.
-_COLLECTION_PAYLOAD_TARGET = MAX_COLLECTION_FRAME_BYTES - 16 * 1024
 
 
 class _MessageTooLargeError(ValueError):
@@ -257,20 +255,17 @@ class TuiBackendServer:
 
     def _encode(self, message: dict[str, Any]) -> bytes:
         raw = wire_bytes(message)
-        maximum = (
-            MAX_COLLECTION_FRAME_BYTES
-            if message.get("type") in {"collection_bootstrap", "collection_delta"}
-            else MAX_COMMAND_BYTES
-        )
-        if len(raw) > maximum:
-            raise _MessageTooLargeError(f"TUI IPC message exceeds {maximum} bytes")
+        if len(raw) > MAX_COMMAND_BYTES:
+            raise _MessageTooLargeError(f"TUI IPC message exceeds {MAX_COMMAND_BYTES} bytes")
         return raw
 
     async def _send(self, message: dict[str, Any]) -> None:
+        await self._send_raw(self._encode(message))
+
+    async def _send_raw(self, raw: bytes) -> None:
         connection = self._socket
         if connection is None:
             raise ConnectionError("TUI IPC connection is closed")
-        raw = self._encode(message)
         framed = _HEADER.pack(len(raw)) + raw
         async with self._write_lock:
             await asyncio.get_running_loop().sock_sendall(connection, framed)
@@ -330,53 +325,15 @@ class TuiBackendServer:
 
     async def _send_collection_frames(
         self,
-        message_type: str,
-        fixed: dict[str, Any],
-        field_name: str,
+        name: str,
+        revision: int,
         values: list[dict[str, Any]],
+        base_revision: int | None = None,
     ) -> None:
-        cursor = 0
-        if not values:
-            payload = {**fixed, "cursor": 0, "next_cursor": 0, "done": True, field_name: []}
-            await self._send(envelope(message_type, payload))
-            return
-
-        while cursor < len(values):
-            chunk: list[dict[str, Any]] = []
-            next_cursor = cursor
-            empty_payload = {
-                **fixed,
-                "cursor": cursor,
-                "next_cursor": cursor,
-                "done": False,
-                field_name: [],
-            }
-            estimated_size = len(
-                json.dumps(
-                    envelope(message_type, empty_payload),
-                    default=str,
-                    separators=(",", ":"),
-                ).encode("utf-8")
-            )
-            while next_cursor < len(values):
-                item = values[next_cursor]
-                item_size = len(
-                    json.dumps(item, default=str, separators=(",", ":")).encode("utf-8")
-                )
-                if estimated_size + item_size + 1 > _COLLECTION_PAYLOAD_TARGET and chunk:
-                    break
-                chunk.append(item)
-                estimated_size += item_size + 1
-                next_cursor += 1
-            payload = {
-                **fixed,
-                "cursor": cursor,
-                "next_cursor": next_cursor,
-                "done": next_cursor == len(values),
-                field_name: chunk,
-            }
-            await self._send(envelope(message_type, payload))
-            cursor = next_cursor
+        for raw in collection_frames(name, revision, values, base_revision):
+            if not raw or len(raw) > MAX_COLLECTION_FRAME_BYTES:
+                raise _MessageTooLargeError("Invalid terminal collection frame size")
+            await self._send_raw(raw)
 
     async def _send_collection_bootstrap(
         self,
@@ -391,12 +348,7 @@ class TuiBackendServer:
             projected = items
         order, by_id, fingerprints = self._collection_values(projected)
         revision = state.revision + 1
-        await self._send_collection_frames(
-            "collection_bootstrap",
-            {"collection": name, "revision": revision},
-            "items",
-            [by_id[item_id] for item_id in order],
-        )
+        await self._send_collection_frames(name, revision, [by_id[item_id] for item_id in order])
         state.revision = revision
         state.bootstrapped = True
         state.order = order
@@ -431,16 +383,7 @@ class TuiBackendServer:
                 operations.append({"op": "delete", "id": removed_id})
             if operations:
                 revision = state.revision + 1
-                await self._send_collection_frames(
-                    "collection_delta",
-                    {
-                        "collection": name,
-                        "base_revision": state.revision,
-                        "revision": revision,
-                    },
-                    "operations",
-                    operations,
-                )
+                await self._send_collection_frames(name, revision, operations, state.revision)
                 state.revision = revision
             state.source_cursor = next_cursor
             return
@@ -473,16 +416,7 @@ class TuiBackendServer:
             return
 
         revision = state.revision + 1
-        await self._send_collection_frames(
-            "collection_delta",
-            {
-                "collection": name,
-                "base_revision": state.revision,
-                "revision": revision,
-            },
-            "operations",
-            operations,
-        )
+        await self._send_collection_frames(name, revision, operations, state.revision)
         state.revision = revision
         state.order = order
         state.items = by_id

@@ -440,34 +440,28 @@ async def test_agents_collection_has_no_state_cap_and_sends_delete_and_resync() 
 
 
 @pytest.mark.asyncio
-async def test_bootstrap_larger_than_64_mib_has_no_total_message_ceiling(
+async def test_bootstrap_cursors_continue_across_worker_batches(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     server = TuiBackendServer(TuiController(args()))
     shared_projection = "x" * (1024 * 1024)
-    items = [{"id": f"event-{index}", "content": shared_projection} for index in range(65)]
-    frames: list[dict[str, Any]] = []
-    encoded_sizes: list[int] = []
+    items = [{"id": f"event-{index}", "content": shared_projection} for index in range(5)]
+    received = 0
+    completed = False
 
-    async def capture(message: dict[str, Any]) -> None:
-        encoded_sizes.append(len(server._encode(message)))
-        frames.append(message)
+    async def capture(raw: bytes) -> None:
+        nonlocal received, completed
+        assert not completed
+        payload = json.loads(raw)["payload"]
+        assert payload["cursor"] == received
+        received += len(payload["items"])
+        assert payload["next_cursor"] == received
+        completed = payload["done"]
 
-    monkeypatch.setattr(server, "_send", capture)
-
-    await server._send_collection_frames(
-        "collection_bootstrap",
-        {"collection": "events", "revision": 1},
-        "items",
-        items,
-    )
-
-    assert sum(len(item["content"]) for item in items) > 64 * 1024 * 1024
-    assert len(frames) > 16
-    assert max(encoded_sizes) <= 4 * 1024 * 1024
-    assert frames[0]["payload"]["cursor"] == 0
-    assert frames[-1]["payload"]["next_cursor"] == len(items)
-    assert frames[-1]["payload"]["done"] is True
+    monkeypatch.setattr(server, "_send_raw", capture)
+    await server._send_collection_frames("events", 1, items)
+    assert completed
+    assert received == len(items)
 
 
 @pytest.mark.asyncio

@@ -1,4 +1,5 @@
 //! Render bounded terminal data on a private pipe. Never interpret input as styles.
+mod frames;
 use crate::Result;
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
@@ -42,7 +43,15 @@ fn clean(text: &str) -> String {
                 }
             }
         } else if !c.is_control() || matches!(c, '\n' | '\t') {
-            out.push(c)
+            out.push(c);
+            // Copy printable runs in bulk. C1 controls start with 0xc2 in UTF-8.
+            let rest = chars.as_str();
+            let stop = rest
+                .bytes()
+                .position(|b| b < 32 || b == 127 || b == 0xc2)
+                .unwrap_or(rest.len());
+            out.push_str(&rest[..stop]);
+            chars = rest[stop..].chars();
         }
     }
     out
@@ -330,8 +339,12 @@ pub fn stream(reader: impl BufRead, mut writer: impl Write) -> Result<()> {
     for line in reader.lines() {
         let line = line?;
         let (op, payload) = line.split_once('\t').ok_or("missing operation")?;
-        let output = dispatch(op, serde_json::from_str(payload)?)?;
-        serde_json::to_writer(&mut writer, &output)?;
+        if op == "frames" {
+            writer.write_all(&frames::render(payload)?)?;
+        } else {
+            let output = dispatch(op, serde_json::from_str(payload)?)?;
+            serde_json::to_writer(&mut writer, &output)?;
+        }
         writer.write_all(b"\n")?;
         writer.flush()?;
     }
