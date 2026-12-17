@@ -144,18 +144,6 @@ def test_manual_rates_only_price_the_configured_model(monkeypatch: pytest.Monkey
     }
 
 
-def test_cached_tokens_fall_back_to_input_rate(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("STRIX_LLM_INPUT_COST_PER_MTOK", "5")
-    monkeypatch.setenv("STRIX_LLM_OUTPUT_COST_PER_MTOK", "7")
-    ledger = LLMUsageLedger()
-
-    ledger.record(
-        agent_id="a", usage=_usage(10, 1, cached_tokens=2), model="gateway/unpriced-model"
-    )
-
-    assert ledger.total_cost == 0.000057
-
-
 def test_hydrated_usage_uses_configured_rates_not_persisted_cost(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

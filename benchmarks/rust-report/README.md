@@ -295,3 +295,18 @@ Windows release worker, compared with `f9562004` in the same Python interpreter 
 The direct lookup path pays for pipe communication on each cache miss. The first standalone resolver request including worker startup and catalog indexing took about 24 ms in a separate run. The first complete estimate took about 26 ms for each implementation. These measurements do not establish a RAM saving. The catalog index shares the process used for terminal statistics.
 
 Candidate order matched Python in both reporting paths for 10,638 inputs each. The sample included all catalog keys and their unique last components, a subset of wrapped and unknown-provider names, and empty and invalid names.
+
+## Usage cost allocation
+
+Compared `LLMUsageLedger.to_record()` at `604bf92d` with the release statistics worker on Windows. Each row is the median of 11 calls after one warm-up, including SDK serialization and pipe traffic. The changed case adds 0.01 to observed cost before each call. Every third agent uses the configured model, the next has a synthetic estimate and the third has no estimate. Manual rates were 2, 8 and 0.4 per million input, output and cached tokens. The automatic case used observed charges without manual rates.
+
+| Rates and agents | Python repeated | Rust repeated | Python changed | Rust changed |
+| --- | ---: | ---: | ---: | ---: |
+| Manual, 4 | 0.055 ms | 0.039 ms | 0.054 ms | 0.368 ms |
+| Manual, 100 | 3.065 ms | 1.065 ms | 2.878 ms | 1.668 ms |
+| Manual, 500 | 51.831 ms | 5.280 ms | 51.079 ms | 7.252 ms |
+| Automatic, 4 | 0.046 ms | 0.047 ms | 0.046 ms | 0.378 ms |
+| Automatic, 100 | 1.112 ms | 1.030 ms | 1.173 ms | 1.757 ms |
+| Automatic, 500 | 6.082 ms | 5.252 ms | 6.191 ms | 7.920 ms |
+
+Rust computes the token denominator once for all unpriced agents. The previous manual-rate path recomputed it for each one. Changed automatic-rate reports and small ledgers pay more for worker communication. These samples exclude provider batching and worker startup. Totals, per-agent costs and estimates matched on 240 seeded comparisons covering both rate modes, missing token totals and cached counts above input counts.

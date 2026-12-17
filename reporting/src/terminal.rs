@@ -306,17 +306,21 @@ pub fn stats_stream(reader: impl std::io::BufRead, mut writer: impl std::io::Wri
     let mut pricing = crate::pricing::Resolver::default();
     for line in reader.lines() {
         let line = line?;
-        if let Some(input) = line.strip_prefix("pricing\t") {
+        if let Some(input) = line.strip_prefix("usage\t") {
+            let snapshot: crate::usage::Snapshot = serde_json::from_str(input)?;
+            serde_json::to_writer(&mut writer, &snapshot.allocate()?)?;
+        } else if let Some(input) = line.strip_prefix("providers\t") {
+            let snapshot: crate::usage::Providers = serde_json::from_str(input)?;
+            serde_json::to_writer(&mut writer, &snapshot.accumulate()?)?;
+        } else if let Some(input) = line.strip_prefix("pricing\t") {
             serde_json::to_writer(&mut writer, &pricing.lookup(input)?)?;
-            writer.write_all(b"\n")?;
-            writer.flush()?;
-            continue;
+        } else {
+            let snapshot: Value = serde_json::from_str(&line)?;
+            if !matches!(snapshot["kind"].as_str(), Some("live" | "final")) {
+                return Err("expected terminal statistics".into());
+            }
+            serde_json::to_writer(&mut writer, &render(&snapshot)?)?;
         }
-        let snapshot: Value = serde_json::from_str(&line)?;
-        if !matches!(snapshot["kind"].as_str(), Some("live" | "final")) {
-            return Err("expected terminal statistics".into());
-        }
-        serde_json::to_writer(&mut writer, &render(&snapshot)?)?;
         writer.write_all(b"\n")?;
         writer.flush()?;
     }
