@@ -23,6 +23,7 @@ mod rows;
 mod sarif;
 mod terminal;
 mod tracker;
+mod usage;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 

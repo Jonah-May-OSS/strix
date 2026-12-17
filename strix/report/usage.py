@@ -2,19 +2,24 @@
 
 from __future__ import annotations
 
+import json
 import logging
+import threading
 from typing import Any
 
 from agents.usage import Usage, deserialize_usage, serialize_usage
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from strix.config.loader import load_settings
+from strix.interface.viewer.native import terminal_stats
 from strix.report.pricing import pricing_models
+from strix.report.writer import reporter_path
 
 
 logger = logging.getLogger(__name__)
 
 Prices = tuple[float | None, float | None, float | None]
+AgentCosts = dict[str, tuple[float, float]]
 
 
 def _configured_prices() -> tuple[str | None, Prices | None]:
@@ -25,20 +30,11 @@ def _configured_prices() -> tuple[str | None, Prices | None]:
     return (llm.model or "").strip() or None, prices
 
 
-def _configured_usage_cost(usage: Usage, prices: Prices) -> float:
-    input_rate, output_rate, cached_rate = prices
-    input_tokens = max(0, _int_or_zero(getattr(usage, "input_tokens", 0)))
-    cached_details = getattr(usage, "input_tokens_details", None)
-    cached_tokens = max(0, _int_or_zero(getattr(cached_details, "cached_tokens", 0)))
-    cached_tokens = min(cached_tokens, input_tokens)
-    output_tokens = max(0, _int_or_zero(getattr(usage, "output_tokens", 0)))
-    billable_input = input_tokens - cached_tokens
-    cost = (
-        billable_input * (input_rate or 0)
-        + cached_tokens * (cached_rate if cached_rate is not None else input_rate or 0)
-        + output_tokens * (output_rate or 0)
-    ) / 1_000_000
-    return _round_cost(cost)
+def _account(operation: bytes, **fields: Any) -> dict[str, Any]:
+    payload = json.dumps(fields, allow_nan=False, separators=(",", ":")).encode()
+    # An unavailable worker must never turn an outstanding cost into a zero.
+    reply = terminal_stats(reporter_path(), operation + b"\t" + payload)
+    return dict(json.loads(reply))
 
 
 class ProviderUsage(BaseModel):
@@ -61,6 +57,14 @@ class LLMUsageLedger:
     """Aggregate SDK ``Usage`` objects and attach best-effort cost estimates."""
 
     def __init__(self) -> None:
+        self._provider_lock = threading.Lock()
+        self._version = 0
+        self.zero_cost = False
+        self._reset()
+
+    def _reset(self) -> None:
+        self._version += 1
+        self._allocation: tuple[tuple[Any, ...], float, AgentCosts] | None = None
         self._total_usage = Usage()
         self._agent_usage: dict[str, Usage] = {}
         self._agent_metadata: dict[str, dict[str, str]] = {}
@@ -69,12 +73,10 @@ class LLMUsageLedger:
         self._estimated_cost = 0.0
         self._has_observed_cost = False
         # Keyed by upstream provider name, e.g. "Z.AI" or "DeepInfra".
-        self._providers: dict[str, ProviderUsage] = {}
+        self._providers: dict[str, dict[str, Any]] = {}
+        self._provider_calls: list[dict[str, Any]] = []
         # Each agent's last prompt size, which its next call should find cached.
         self._last_input_tokens: dict[str, int] = {}
-        # When True, tokens are still tracked but cost stays $0 — the run is on a
-        # model subscription, so there is no metered per-token charge to report.
-        self.zero_cost = False
 
     def record(
         self,
@@ -105,6 +107,7 @@ class LLMUsageLedger:
                     self._agent_estimated_cost.get(normalized_agent_id, 0.0) + estimated
                 )
 
+        self._version += 1
         return True
 
     def record_observed_cost(self, cost: float) -> None:
@@ -113,6 +116,7 @@ class LLMUsageLedger:
         if isinstance(cost, int | float) and cost > 0:
             self._observed_cost += float(cost)
             self._has_observed_cost = True
+            self._version += 1
 
     def record_provider(
         self,
@@ -124,116 +128,104 @@ class LLMUsageLedger:
         cost: float,
         cache_block_tokens: int,
     ) -> None:
-        tally = self._providers.setdefault(provider, ProviderUsage())
-        tally.requests += 1
-        tally.input_tokens += input_tokens
-        tally.cached_tokens += cached_tokens
-        if agent_id:
-            previous = self._last_input_tokens.get(agent_id, 0)
-            # The previous prompt is a prefix of this one, so all of it but a
-            # partial last block should read back cached. A shrinking prompt means
-            # compaction rewrote it, so a miss is expected.
-            missed = previous - cached_tokens
-            if input_tokens >= previous and missed >= cache_block_tokens:
-                tally.cache_misses += 1
-                tally.missed_tokens += missed
-            self._last_input_tokens[agent_id] = input_tokens
-        if not self.zero_cost:
-            tally.cost = _round_cost(tally.cost + cost)
+        with self._provider_lock:
+            self._provider_calls.append(
+                {
+                    "provider": provider,
+                    "input": input_tokens,
+                    "cached": cached_tokens,
+                    "previous": self._last_input_tokens.get(agent_id, 0) if agent_id else None,
+                    "block": cache_block_tokens,
+                    "cost": None if self.zero_cost else cost,
+                }
+            )
+            if agent_id:
+                self._last_input_tokens[agent_id] = input_tokens
+            if len(self._provider_calls) >= 128:
+                self._flush_providers()
+
+    def _flush_providers(self) -> None:
+        """Commit only a successful response. A replacement worker can retry the same batch."""
+        if self._provider_calls:
+            self._providers = _account(
+                b"providers", totals=self._providers, calls=self._provider_calls
+            )
+            self._provider_calls.clear()
+
+    def _costs(self) -> tuple[float, AgentCosts]:
+        model, rates = _configured_prices()
+        key = (self._version, self.zero_cost, model, rates)
+        saved = self._allocation
+        if saved is not None and saved[0] == key:
+            return saved[1], saved[2]
+        if not self._agent_usage and not self._observed_cost and not self._estimated_cost:
+            return 0.0, {}
+
+        ids = list(self._agent_usage)
+        rows = []
+        for aid in ids:
+            usage = self._agent_usage[aid]
+            rows.append(
+                {
+                    "configured": self._agent_metadata.get(aid, {}).get("model") == model,
+                    "estimate": self._agent_estimated_cost.get(aid, 0.0),
+                    "input": _int_or_zero(usage.input_tokens),
+                    "output": _int_or_zero(usage.output_tokens),
+                    "cached": _int_or_zero(getattr(usage.input_tokens_details, "cached_tokens", 0)),
+                    "total": _int_or_zero(usage.total_tokens),
+                }
+            )
+        result = _account(
+            b"usage",
+            agents=rows,
+            subscription=self.zero_cost,
+            rates=rates,
+            observed=self._observed_cost if self._has_observed_cost else None,
+            estimated=self._estimated_cost,
+        )
+        costs = {
+            aid: (cost, estimate)
+            for aid, (cost, estimate) in zip(ids, result["agents"], strict=True)
+        }
+        total = float(result["total"])
+        self._allocation = key, total, costs
+        return total, costs
 
     @property
     def total_cost(self) -> float:
-        if self.zero_cost:
-            return 0.0
-        model, prices = _configured_prices()
-        if prices is not None:
-            return _round_cost(
-                sum(self._configured_agent_cost(aid, model, prices) for aid in self._agent_usage)
-            )
-        return _round_cost(self._observed_cost if self._has_observed_cost else self._estimated_cost)
-
-    def _configured_agent_cost(self, agent_id: str, model: str | None, prices: Prices) -> float:
-        if self._agent_metadata.get(agent_id, {}).get("model") == model:
-            return _configured_usage_cost(self._agent_usage[agent_id], prices)
-        estimated = self._agent_estimated_cost.get(agent_id, 0.0)
-        if estimated or not self._has_observed_cost:
-            return estimated
-        # LiteLLM cannot price this agent's model, so it gets its token share of
-        # what the providers reported; a zero would let it run past the budget.
-        tokens = {aid: _resolve_total_tokens(u) for aid, u in self._agent_usage.items()}
-        total = sum(tokens.values())
-        return self._observed_cost * tokens[agent_id] / total if total else 0.0
+        return self._costs()[0]
 
     def to_record(self) -> dict[str, Any]:
         record = serialize_usage(self._total_usage)
-        model, prices = _configured_prices()
-        total_cost = self.total_cost
-        record["cost"] = total_cost
+        record["cost"], costs = self._costs()
         record["observed_cost"] = self._observed_cost if self._has_observed_cost else None
-        record["providers"] = {name: tally.model_dump() for name, tally in self._providers.items()}
+        with self._provider_lock:
+            self._flush_providers()
+            record["providers"] = {name: tally.copy() for name, tally in self._providers.items()}
         record["agents"] = []
-
-        weights = self._cost_weights()
-        total_weight = sum(weights.values())
-        for agent_id in sorted(self._agent_usage):
-            usage = self._agent_usage[agent_id]
+        for agent_id in sorted(costs):
             metadata = self._agent_metadata.get(agent_id, {})
-            agent_cost = (
-                self._configured_agent_cost(agent_id, model, prices)
-                if prices is not None and not self.zero_cost
-                else total_cost * (weights[agent_id] / total_weight)
-                if total_weight
-                else 0.0
-            )
-
-            agent_record = serialize_usage(usage)
-            agent_record.update(
+            cost, estimate = costs[agent_id]
+            record["agents"].append(
                 {
+                    **serialize_usage(self._agent_usage[agent_id]),
                     "agent_id": agent_id,
                     "agent_name": metadata.get("agent_name") or agent_id,
                     "model": metadata.get("model"),
-                    "cost": _round_cost(agent_cost),
-                    "estimated_cost": _round_cost(self._agent_estimated_cost.get(agent_id, 0.0)),
+                    "cost": cost,
+                    "estimated_cost": estimate,
                 }
             )
-            record["agents"].append(agent_record)
-
         return record
 
-    def _cost_weights(self) -> dict[str, float]:
-        """How the scan's cost is split between agents when no prices are set by hand.
-
-        An agent weighs its LiteLLM estimate, so tokens on a costlier model count
-        for more. One LiteLLM cannot price weighs its tokens at the priced agents'
-        average rate. With no estimate at all the split is by tokens.
-        """
-        tokens = {aid: _resolve_total_tokens(u) for aid, u in self._agent_usage.items()}
-        priced = {
-            aid: self._agent_estimated_cost.get(aid, 0.0)
-            for aid in tokens
-            if self._agent_estimated_cost.get(aid, 0.0) > 0
-        }
-        priced_tokens = sum(tokens[aid] for aid in priced)
-        if not priced_tokens:
-            return {aid: float(count) for aid, count in tokens.items()}
-        rate = sum(priced.values()) / priced_tokens
-        return {aid: priced.get(aid, count * rate) for aid, count in tokens.items()}
-
     def hydrate(self, raw_usage: Any) -> None:
-        self._total_usage = Usage()
-        self._agent_usage.clear()
-        self._agent_metadata.clear()
-        self._agent_estimated_cost.clear()
-        self._observed_cost = 0.0
-        self._estimated_cost = 0.0
-        self._has_observed_cost = False
-        self._providers = {}
-
+        self._reset()
         if not isinstance(raw_usage, dict):
             return
 
         try:
-            self._providers = _PROVIDER_USAGE.validate_python(raw_usage.get("providers") or {})
+            providers = _PROVIDER_USAGE.validate_python(raw_usage.get("providers") or {})
+            self._providers = {key: tally.model_dump() for key, tally in providers.items()}
         except ValidationError:
             logger.exception("Failed to hydrate llm_usage providers from run.json")
 
@@ -282,15 +274,6 @@ class LLMUsageLedger:
             if isinstance(model, str) and model:
                 metadata["model"] = model
             self._agent_metadata[agent_id] = metadata
-
-
-def _resolve_total_tokens(usage: Usage) -> int:
-    total = max(0, int(usage.total_tokens or 0))
-    if total > 0:
-        return total
-    prompt = _int_or_zero(getattr(usage, "input_tokens", 0))
-    completion = _int_or_zero(getattr(usage, "output_tokens", 0))
-    return prompt + completion
 
 
 def _usage_has_activity(usage: Usage) -> bool:
@@ -389,7 +372,3 @@ def _float_or_zero(value: Any) -> float:
     except (TypeError, ValueError):
         return 0.0
     return result if result >= 0 else 0.0
-
-
-def _round_cost(cost: float) -> float:
-    return round(max(0.0, cost), 10)

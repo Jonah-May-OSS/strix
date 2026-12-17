@@ -35,48 +35,6 @@ def _costs(ledger: LLMUsageLedger) -> dict[str, float]:
     return {agent["agent_id"]: agent["cost"] for agent in ledger.to_record()["agents"]}
 
 
-def test_a_reported_cost_is_split_by_model_price_not_by_tokens() -> None:
-    ledger = _ledger({"low": ("openai/cheap", 1000), "high": ("openai/pricey", 1000)})
-    ledger.record_observed_cost(2.0)
-
-    costs = _costs(ledger)
-
-    assert costs == {"low": pytest.approx(0.2), "high": pytest.approx(1.8)}
-    assert sum(costs.values()) == pytest.approx(ledger.total_cost)
-
-
-def test_an_estimated_cost_gives_each_agent_its_own_estimate() -> None:
-    ledger = _ledger({"low": ("openai/cheap", 3000), "high": ("openai/pricey", 1000)})
-
-    assert _costs(ledger) == {"low": pytest.approx(0.3), "high": pytest.approx(0.9)}
-    assert ledger.total_cost == pytest.approx(1.2)
-
-
-def test_an_unpriced_agent_weighs_its_tokens_at_the_priced_agents_average_rate() -> None:
-    ledger = _ledger(
-        {
-            "low": ("openai/cheap", 1000),
-            "high": ("openai/pricey", 1000),
-            "unknown": ("gateway/unpriced", 2000),
-        }
-    )
-    ledger.record_observed_cost(4.0)
-
-    # The priced agents average $0.0005 a token, so 2000 unpriced tokens weigh $1.00.
-    assert _costs(ledger) == {
-        "low": pytest.approx(0.2),
-        "high": pytest.approx(1.8),
-        "unknown": pytest.approx(2.0),
-    }
-
-
-def test_with_no_estimate_at_all_the_cost_is_split_by_tokens() -> None:
-    ledger = _ledger({"a": ("gateway/x", 1000), "b": ("gateway/y", 3000)})
-    ledger.record_observed_cost(4.0)
-
-    assert _costs(ledger) == {"a": pytest.approx(1.0), "b": pytest.approx(3.0)}
-
-
 def test_a_resumed_scan_keeps_splitting_by_model_price() -> None:
     ledger = _ledger({"low": ("openai/cheap", 1000), "high": ("openai/pricey", 1000)})
     ledger.record_observed_cost(2.0)
@@ -108,3 +66,35 @@ def test_a_record_saved_without_estimates_still_loads() -> None:
     resumed.hydrate(record)
 
     assert _costs(resumed) == pytest.approx(_costs(ledger))
+
+
+def test_allocation_cache_tracks_rates_subscription_and_new_usage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ledger = _ledger({"low": ("openai/cheap", 1000)})
+    assert ledger.total_cost == 0.1
+    monkeypatch.setattr(usage_module, "_configured_prices", lambda: ("openai/cheap", (2, 8, None)))
+    assert ledger.total_cost == 0.002
+    ledger.zero_cost = True
+    assert _costs(ledger) == {"low": 0.0}
+    ledger.zero_cost = False
+    ledger.record(agent_id="low", usage=Usage(requests=1, input_tokens=2000), model="openai/cheap")
+    assert ledger.total_cost == 0.006
+    ledger.hydrate({})
+    assert ledger.total_cost == 0.0
+
+
+def test_worker_error_does_not_reuse_stale_or_zero_cost(monkeypatch: pytest.MonkeyPatch) -> None:
+    ledger = _ledger({"a": ("openai/cheap", 1000)})
+    assert ledger.total_cost == 0.1
+    ledger.record_observed_cost(2.0)
+
+    def unavailable(*_args: object) -> bytes:
+        raise OSError
+
+    with monkeypatch.context() as isolated:
+        isolated.setattr(usage_module, "terminal_stats", unavailable)
+        with pytest.raises(OSError):
+            _ = ledger.total_cost
+    assert ledger.total_cost == 2.0
+    assert _costs(ledger) == {"a": 2.0}

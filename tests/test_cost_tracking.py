@@ -351,29 +351,34 @@ def test_provider_tally_survives_run_record_round_trip() -> None:
     }
 
 
-def test_provider_tally_counts_cache_misses_per_agent() -> None:
+def test_provider_batch_retries_once_and_tracks_agents_across_batches() -> None:
     ledger = LLMUsageLedger()
-    calls = [
-        ("Z.AI", "a1", 1000, 0),  # first call: nothing to miss
-        ("Z.AI", "a1", 1200, 960),  # 40 short of the previous 1000: within a block
-        ("DeepInfra", "a1", 1500, 200),  # 1000 of the previous 1200 lost
-        ("Z.AI", "a2", 800, 0),  # another agent's first call
-        ("Z.AI", "a1", 600, 0),  # prompt shrank: compaction, not a miss
-    ]
-    for provider, agent_id, input_tokens, cached_tokens in calls:
+    for i in range(128):
         ledger.record_provider(
-            provider,
-            agent_id=agent_id,
-            input_tokens=input_tokens,
-            cached_tokens=cached_tokens,
-            cost=0.0,
+            "first",
+            agent_id=str(i),
+            input_tokens=1000,
+            cached_tokens=0,
+            cost=0.001,
             cache_block_tokens=128,
         )
-
+    ledger.record_provider(
+        "next",
+        agent_id="1",
+        input_tokens=1200,
+        cached_tokens=100,
+        cost=0.01,
+        cache_block_tokens=128,
+    )
+    with patch("strix.report.usage.terminal_stats", side_effect=OSError), pytest.raises(OSError):
+        ledger.to_record()
     providers = ledger.to_record()["providers"]
-    assert providers["DeepInfra"]["cache_misses"] == 1
-    assert providers["DeepInfra"]["missed_tokens"] == 1000
-    assert providers["Z.AI"]["cache_misses"] == 0
+    assert providers["first"]["requests"] == 128
+    assert providers["next"]["requests"] == 1
+    assert providers["next"]["missed_tokens"] == 900
+    assert providers == ledger.to_record()["providers"]
+    providers["next"]["requests"] = 0
+    assert ledger.to_record()["providers"]["next"]["requests"] == 1
 
 
 def test_openrouter_request_carries_agent_session_id() -> None:
