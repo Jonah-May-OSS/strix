@@ -139,6 +139,7 @@ hiddenimports = [
     'openai.types.responses',
     'strix.interface.viewer',
     'strix.interface.viewer.native',
+    'strix.interface.resume_picker',
     'strix.interface.viewer.server',
 
     'cryptography',

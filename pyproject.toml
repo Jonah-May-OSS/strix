@@ -134,6 +134,22 @@ cache-keys = [
   { file = "strix/interface/tui/approval_history/build.rs" },
   { file = "strix/interface/tui/approval_history/src/**/*.rs" },
   { file = "strix/interface/shared/*.rs" },
+  { file = "strix/interface/resume_picker/Cargo.toml" },
+  { file = "strix/interface/resume_picker/Cargo.lock" },
+  { file = "strix/interface/resume_picker/build.rs" },
+  { file = "strix/interface/resume_picker/src/**/*.rs" },
+  { file = "strix/interface/viewer/native/Cargo.toml" },
+  { file = "strix/interface/viewer/native/Cargo.lock" },
+  { file = "strix/interface/viewer/native/build.rs" },
+  { file = "strix/interface/viewer/native/src/**/*.rs" },
+  { file = "strix/interface/tui/Cargo.toml" },
+  { file = "strix/interface/tui/Cargo.lock" },
+  { file = "strix/interface/tui/build.rs" },
+  { file = "strix/interface/tui/src/**/*.rs" },
+  { file = "strix/interface/tui/backend/Cargo.toml" },
+  { file = "strix/interface/tui/backend/Cargo.lock" },
+  { file = "strix/interface/tui/backend/build.rs" },
+  { file = "strix/interface/tui/backend/src/**/*.rs" },
   { file = "reporting/src/local/links.rs" },
   { file = "reporting/src/local/terminal.rs" },
   { file = "reporting/src/local/session_display.rs" },
@@ -177,6 +193,22 @@ exclude = [
   "strix/interface/cloud/session/**",
   "strix/interface/cloud/workspaces/**",
   "strix/interface/tui/approval_history/**",
+  "strix/interface/resume_picker/**",
+  "strix/interface/viewer/native/**",
+  "strix/interface/tui/Cargo.*",
+  "strix/interface/tui/build.rs",
+  "strix/interface/tui/src/**",
+  "strix/interface/tui/target/**",
+  "strix/interface/tui/tests/**",
+  "strix/interface/tui/__init__.pyd",
+  "strix/interface/tui/__init__.abi3.so",
+  "strix/interface/tui/backend/Cargo.*",
+  "strix/interface/tui/backend/build.rs",
+  "strix/interface/tui/backend/src/**",
+  "strix/interface/tui/backend/target/**",
+  "strix/interface/tui/backend/tests/**",
+  "strix/interface/tui/backend/__init__.pyd",
+  "strix/interface/tui/backend/__init__.abi3.so",
   "strix/interface/terminal_text/**",
   "strix/interface/viewer/static/**",
   "strix/interface/viewer/frontend",
@@ -242,7 +274,7 @@ disallow_untyped_decorators = false
 # ============================================================================
 
 [tool.ruff]
-namespace-packages = ["strix/interface", "strix/interface/viewer"]
+namespace-packages = ["strix/interface", "strix/interface/viewer", "strix/interface/tui", "strix/interface/tui/backend"]
 target-version = "py312"
 line-length = 100
 extend-exclude = [

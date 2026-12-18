@@ -651,3 +651,19 @@ compared both the returned values and the printed output.
 The measurements cover local adapters only. They do not measure browser
 authentication, external API latency or real payments. Most calls were
 slightly slower in this run.
+
+### Saved-run picker and viewer status
+
+On Windows with CPython 3.14.6, compare the Python adapters from
+`e78c6092` with the release extensions in the same process. Values are
+median microseconds per call over seven alternating batches. Each call
+captured stdout, and both versions returned the same data.
+
+| Operation | Calls per batch | Python | Rust binding |
+| --- | ---: | ---: | ---: |
+| List one resumable run and read its summary fields | 100 | 8,305.03 | 8,334.15 |
+| Filter a mocked viewer authentication response | 5,000 | 0.98 | 1.70 |
+
+The listing used the same local reporter for both adapters. The status
+test excluded worker and network latency. Neither measurement showed a
+speedup.

@@ -81,9 +81,12 @@ def test_ticket_matches_rust_preview(tmp_path: Path, options: list[str]) -> None
     assert ticket.stderr == direct.stderr
 
 
-def test_packaged_binary_precedes_sibling(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("module", ["native.pyd", "native/__init__.pyd", "native/__init__.abi3.so"])
+def test_packaged_binary_precedes_sibling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, module: str
+) -> None:
     monkeypatch.delenv("STRIX_REPORT_BIN", raising=False)
-    monkeypatch.setattr(native, "__file__", str(tmp_path / "strix/interface/viewer/native.py"))
+    monkeypatch.setattr(native, "__file__", str(tmp_path / "strix/interface/viewer" / module))
     name = "strix-report.exe" if os.name == "nt" else "strix-report"
     binary = tmp_path / "strix/bin" / name
     binary.parent.mkdir(parents=True)
