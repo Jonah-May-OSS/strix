@@ -431,3 +431,25 @@ Compared the Python host and its matching release reporter at `f4ed510a` with th
 The hydration probe ran five alternating pairs. Timing began immediately before importing `ReportState` and ended after loading a one-agent record with a saved estimate and checking its token count. It excludes interpreter creation. The current path defers model SDK imports until SDK events or a legacy pricing lookup needs them. The HTTP client is loaded only when needed. This explains much of the reduction for saved records.
 
 The accounting probe ran three alternating pairs. Run `python benchmarks/rust-report/accounting.py` with psutil, the project dependencies, `STRIX_TELEMETRY=0` and an absolute `STRIX_REPORT_BIN`. The script imports the SDK, records 2,000 synthetic usage events across 16 IDs, includes one observed charge and provider entry per event, and checks the running cost. It times five warm full snapshots and seven warm publication calls after the initial write. It checks the persisted counts and files. The first Markdown generation is excluded from warm publication timings. No model calls or remote services were used.
+
+## Cached update notification
+
+On Windows, seven alternating fresh Python processes per build read a temporary
+update-check.json containing 9.9.9 and checked that get_available_update() returned
+it for a simulated 1.0.0 installation. The first warm-up pair was excluded.
+The baseline loaded the update and telemetry modules from 74c4f139 with the
+same interpreter and dependencies. Telemetry was disabled. No remote lookup
+or installation ran.
+
+| Median | Python modules | Native policy with deferred imports |
+| --- | ---: | ---: |
+| Process launch through exit | 688 ms | 279 ms |
+| Sampled CPU time | 453 ms | 203 ms |
+| Highest sampled combined working set | 60.05 MiB | 37.44 MiB |
+| Host working set after lookup | 54.77 MiB | 32.18 MiB |
+
+The parent sampled the process tree with psutil at approximately 2 ms intervals.
+Short-lived children can be missed and shared pages can be counted twice.
+These numbers include interpreter initialization, imports and shutdown.
+Deferring the HTTP client, settings and template imports contributes to the
+difference. This measures an isolated cold lookup, not a full Strix launch.

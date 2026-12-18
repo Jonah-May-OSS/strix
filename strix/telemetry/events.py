@@ -6,9 +6,7 @@ import json
 import os
 from typing import TYPE_CHECKING, Any, Literal
 
-from strix.config import load_settings
 from strix.interface.viewer.native import executable, run_native
-from strix.skills import get_loaded_skill_names
 from strix.telemetry._common import (
     SESSION_ID,
     base_props,
@@ -24,10 +22,18 @@ if TYPE_CHECKING:
 
 def _enabled() -> bool:
     # Respect a late opt-out even when settings have already been cached.
-    return (
-        os.getenv("STRIX_TELEMETRY", "1").strip().lower() in {"1", "true", "on", "yes", "y", "t"}
-        and load_settings().telemetry.enabled
-    )
+    if os.getenv("STRIX_TELEMETRY", "1").strip().lower() not in {
+        "1",
+        "true",
+        "on",
+        "yes",
+        "y",
+        "t",
+    }:
+        return False
+    from strix.config import load_settings  # noqa: PLC0415 - avoid loading settings on opt-out
+
+    return load_settings().telemetry.enabled
 
 
 class Analytics:
@@ -103,6 +109,8 @@ class Analytics:
         try:
             if not _enabled():
                 return
+            from strix.skills import get_loaded_skill_names  # noqa: PLC0415 - scan shutdown only
+
             accounting = report_state.get_process_accounting()
             sent = self._send(
                 "scan_ended",

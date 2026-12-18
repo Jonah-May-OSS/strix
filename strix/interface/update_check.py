@@ -21,15 +21,14 @@ import sys
 import tarfile
 import tempfile
 import threading
-import time
 import zipfile
 from pathlib import Path
-from typing import cast
+from typing import Any
 
-import requests
 from rich.console import Console
 from rich.prompt import Prompt
 
+from strix.interface.viewer.native import executable, run_native
 from strix.telemetry._common import get_version
 
 
@@ -37,7 +36,6 @@ logger = logging.getLogger(__name__)
 
 GITHUB_REPO = "usestrix/strix"
 PYPI_PACKAGE = "strix-agent"
-CHECK_INTERVAL_SECONDS = 24 * 60 * 60
 REQUEST_TIMEOUT_SECONDS = 5
 
 _CACHE_PATH = Path.home() / ".strix" / "update-check.json"
@@ -78,23 +76,32 @@ def get_upgrade_command(method: str | None = None) -> str:
     return commands[method]
 
 
-def _parse_version(value: str) -> tuple[int, ...] | None:
-    parts = value.strip().lstrip("v").split(".")
+_cache_lock = threading.Lock()
+
+
+def _metadata(operation: str, **fields: object) -> dict[str, Any]:
+    """Use the bundled release policy. An unavailable helper disables notifications."""
     try:
-        return tuple(int(part) for part in parts)
-    except ValueError:
-        return None
+        binary = executable("strix-report", "STRIX_REPORT_BIN")
+        if binary is None:
+            return {}
+        request = json.dumps({"operation": operation, **fields}).encode()
+        response = json.loads(run_native([str(binary), "update-metadata"], request, timeout=5))
+        return response if isinstance(response, dict) else {}
+    except (OSError, ValueError, subprocess.SubprocessError):
+        logger.debug("update metadata unavailable", exc_info=True)
+        return {}
 
 
-def _is_newer(latest: str, current: str) -> bool:
-    latest_parts = _parse_version(latest)
-    current_parts = _parse_version(current)
-    if latest_parts is None or current_parts is None:
-        return False
-    return latest_parts > current_parts
+def _cache(operation: str, **fields: object) -> dict[str, Any]:
+    # Serialize the UI's skip action with the background refresh.
+    with _cache_lock:
+        return _metadata(operation, cache=str(_CACHE_PATH), **fields)
 
 
 def _fetch_latest_version() -> str | None:
+    import requests  # noqa: PLC0415 - cached notifications are offline
+
     try:
         if is_binary_install():
             with requests.get(
@@ -118,6 +125,8 @@ def _fetch_latest_version() -> str | None:
 
 def _fetch_asset_digest(version: str, filename: str) -> str | None:
     """Return the expected sha256 (hex) for a release asset, if the API provides one."""
+    import requests  # noqa: PLC0415 - cached notifications are offline
+
     try:
         with requests.get(
             f"https://api.github.com/repos/{GITHUB_REPO}/releases/tags/v{version}",
@@ -143,65 +152,34 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _read_cache() -> dict[str, object]:
-    try:
-        with _CACHE_PATH.open(encoding="utf-8") as f:
-            data = json.load(f)
-        if isinstance(data, dict):
-            return cast("dict[str, object]", data)
-    except Exception:  # noqa: BLE001, S110
-        pass  # nosec B110
-    return {}
-
-
-def _write_cache(**fields: object) -> None:
-    try:
-        cache = _read_cache()
-        cache.update(fields)
-        _CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-        _CACHE_PATH.write_text(json.dumps(cache), encoding="utf-8")
-    except Exception:  # noqa: BLE001, S110
-        pass  # nosec B110
-
-
 def skip_version(version: str) -> None:
-    """Remember not to prompt again for this version (newer releases still notify)."""
-    _write_cache(skipped_version=version)
+    _cache("skip", version=version)
 
 
 def _refresh_cache() -> None:
     latest = _fetch_latest_version()
     if latest:
-        _write_cache(latest_version=latest, checked_at=time.time())
+        _cache("record", version=latest)
 
 
 def start_background_check() -> None:
-    """Refresh the cached latest-version info in a daemon thread (at most once per 24h)."""
+    """Only refresh stale metadata when the user permits background checks."""
     global _background_thread  # noqa: PLW0603
-    if _is_disabled():
+    if _is_disabled() or (_background_thread is not None and _background_thread.is_alive()):
         return
-    cache = _read_cache()
-    checked_at = cache.get("checked_at")
-    if isinstance(checked_at, int | float) and time.time() - checked_at < CHECK_INTERVAL_SECONDS:
+    if _cache("status", current=get_version(), respect_skip=True).get("fresh") is not False:
         return
     _background_thread = threading.Thread(target=_refresh_cache, daemon=True)
     _background_thread.start()
 
 
 def get_available_update(*, respect_skip: bool = True) -> str | None:
-    """Return the newer version from the cache, or None if up to date / unknown."""
     if _is_disabled():
         return None
     if _background_thread is not None:
         _background_thread.join(timeout=0.2)
-    cache = _read_cache()
-    latest = cache.get("latest_version")
-    current = get_version()
-    if not isinstance(latest, str) or current == "unknown" or not _is_newer(latest, current):
-        return None
-    if respect_skip and cache.get("skipped_version") == latest:
-        return None
-    return latest
+    latest = _cache("status", current=get_version(), respect_skip=respect_skip).get("available")
+    return latest if isinstance(latest, str) else None
 
 
 def notify_update(console: Console) -> None:
@@ -294,25 +272,9 @@ def restart_after_update() -> None:
     os.execve(sys.executable, sys.argv, restart_env())  # noqa: S606  # nosec B606
 
 
-def _release_target() -> str | None:
-    raw_os = platform.system().lower()
-    os_name = {"darwin": "macos", "linux": "linux", "windows": "windows"}.get(raw_os)
-    arch = platform.machine().lower()
-    arch = {"aarch64": "arm64", "amd64": "x86_64"}.get(arch, arch)
-    if os_name is None:
-        return None
-    target = f"{os_name}-{arch}"
-    supported = {
-        "linux-x86_64",
-        "linux-arm64",
-        "macos-x86_64",
-        "macos-arm64",
-        "windows-x86_64",
-    }
-    return target if target in supported else None
-
-
 def _download_and_replace(version: str, target: str, console: Console) -> bool:
+    import requests  # noqa: PLC0415 - cached notifications are offline
+
     is_windows = target.startswith("windows")
     archive_ext = ".zip" if is_windows else ".tar.gz"
     filename = f"strix-{version}-{target}{archive_ext}"
@@ -393,16 +355,23 @@ def self_update(console: Console | None = None, version: str | None = None) -> b
         return False
 
     latest = version or _fetch_latest_version()
-    if not latest:
-        console.print("[bold red]Could not determine the latest strix version.[/]")
-        return False
-
     current = get_version()
-    if current != "unknown" and not _is_newer(latest, current):
+    release = latest and _metadata(
+        "release",
+        current=current,
+        version=latest,
+        system=platform.system(),
+        machine=platform.machine(),
+    )
+    if not release:
+        console.print("[bold red]Could not determine or validate the latest strix version.[/]")
+        return False
+    latest = release["version"]
+    if not release["newer"]:
         console.print(f"[#22c55e]strix {current} is already the latest version.[/]")
         return True
 
-    target = _release_target()
+    target = release["target"]
     if not target:
         console.print(
             f"[bold red]No prebuilt binary for this platform "
@@ -421,6 +390,6 @@ def self_update(console: Console | None = None, version: str | None = None) -> b
         )
         return False
 
-    _write_cache(latest_version=latest, checked_at=time.time())
+    _cache("record", version=latest)
     console.print(f"[#22c55e]✓ Updated strix to {latest}[/]")
     return True

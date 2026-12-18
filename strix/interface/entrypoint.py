@@ -38,6 +38,7 @@ def run_report(argv: list[str]) -> int:
         "publish-artifact",
         "run-records",
         "private-history",
+        "update-metadata",
         "analytics-submit",
         "cli-identity",
     }:

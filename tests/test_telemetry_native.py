@@ -22,7 +22,8 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
 
     monkeypatch.setattr(events, "run_native", send)
     monkeypatch.setattr(
-        events, "load_settings", lambda: SimpleNamespace(telemetry=SimpleNamespace(enabled=True))
+        "strix.config.load_settings",
+        lambda: SimpleNamespace(telemetry=SimpleNamespace(enabled=True)),
     )
     monkeypatch.setattr(events, "executable", lambda *_: Path("fake"))
     monkeypatch.setattr(events, "is_first_run", lambda: True)
@@ -49,7 +50,8 @@ def test_skip_before_first_run_marker(
 
 def test_config_opt_out(calls: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
-        events, "load_settings", lambda: SimpleNamespace(telemetry=SimpleNamespace(enabled=False))
+        "strix.config.load_settings",
+        lambda: SimpleNamespace(telemetry=SimpleNamespace(enabled=False)),
     )
     scarf.error("startup")
     assert not calls
