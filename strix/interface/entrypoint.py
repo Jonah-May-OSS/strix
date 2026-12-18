@@ -40,6 +40,7 @@ def run_report(argv: list[str]) -> int:
         "private-history",
         "display-policy",
         "local-policy",
+        "wallet-bridge",
         "update-download",
         "update-metadata",
         "analytics-submit",

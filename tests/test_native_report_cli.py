@@ -108,6 +108,7 @@ def test_run_record_worker_is_not_a_public_report_command() -> None:
     assert cli("report", "private-history", data=b"{}\n").returncode == 2
     assert cli("report", "display-policy", data=b"{}\n").returncode == 2
     assert cli("report", "local-policy", data=b"{}\n").returncode == 2
+    assert cli("report", "wallet-bridge", data=b"{}\n").returncode == 2
     assert cli("report", "update-download", data=b"{}\n").returncode == 2
     assert cli("report", "update-metadata", data=b"{}\n").returncode == 2
     assert cli("report", "analytics-submit", data=b"{}\n").returncode == 2

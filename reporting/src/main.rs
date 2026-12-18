@@ -32,6 +32,7 @@ mod updates;
 mod usage;
 mod viewer_auth;
 mod viewer_launch;
+mod wallet_bridge;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -233,6 +234,11 @@ fn run(mut args: Vec<String>) -> Result<()> {
             if args.len() == 1 && !io::stdin().is_terminal() && !io::stdout().is_terminal() =>
         {
             return local::run(io::stdin().lock(), io::stdout().lock());
+        }
+        Some("wallet-bridge")
+            if args.len() == 1 && !io::stdin().is_terminal() && !io::stdout().is_terminal() =>
+        {
+            return wallet_bridge::run();
         }
         Some("update-download")
             if args.len() == 1 && !io::stdin().is_terminal() && !io::stdout().is_terminal() =>

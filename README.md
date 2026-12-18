@@ -31,6 +31,10 @@ From the extracted directory, try the included fictional inventory review. On Wi
 
 The sample contains one medium and one low finding. The viewer prints a private loopback URL. Keep the full URL confidential and press Ctrl+C to stop the server.
 
+### Native helpers
+
+Use a reporter built from the same commit as the Python package. The CLI uses private pipes for update checks, diagnostics, and wallet responses. Wallet clients only reach a short-lived listener on loopback. The Python host retains the Strix API token and sends only the approved request body to the configured billing endpoint. Client output alone cannot confirm a payment.
+
 ## Work with saved runs
 
 The application stores runs under `strix_runs/<run-name>/`. A run's `run.json` contains status and timing information. Check it before interpreting an empty findings list. An interrupted run can also have zero findings.
@@ -86,7 +90,7 @@ The terminal and web viewer share a read-only Rust transcript reader. The termin
 
 | Component | Responsibility |
 | --- | --- |
-| [Rust](reporting/src/) | Viewer sessions, reporting and accounting, cloud report summaries, settings persistence, link validation, telemetry delivery, release checks and verification, completions and saved transcript replay |
+| [Rust](reporting/src/) | Viewer sessions, reporting and accounting, cloud report summaries, settings persistence, link validation, telemetry delivery, diagnostic formatting, the loopback wallet listener, release checks and verification, completions and saved transcript replay |
 | [Python](strix/) | Application lifecycle, authentication, run state and integration with native tools |
 | [Go](strix/interface/tui/) | Full-screen terminal interface |
 
