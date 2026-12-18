@@ -5,13 +5,14 @@ from __future__ import annotations
 import subprocess
 from typing import TYPE_CHECKING, Any
 
+import pytest
 from rich.console import Console
 
 from strix.interface.cloud import billing
 
 
 if TYPE_CHECKING:
-    import pytest
+    from pathlib import Path
 
 
 _MIN_LINK_CONTEXT_CHARS = 100
@@ -61,47 +62,13 @@ def test_link_wallet_authenticated_handles_launch_failure(
     assert billing._link_wallet_authenticated("npx") is False
 
 
-def test_pending_spend_request_reads_the_created_record() -> None:
-    stdout = (
-        '[{"id": "lsrq_123", "status": "pending_approval", '
-        '"approval_url": "https://app.link.com/activity/approve/lsrq_123"}]'
-    )
-    assert billing._pending_spend_request(stdout) == (
-        "lsrq_123",
-        "https://app.link.com/activity/approve/lsrq_123",
-    )
-    assert billing._pending_spend_request('[{"id": "lsrq_1", "status": "approved"}]') is None
-    assert billing._pending_spend_request("not json") is None
+def test_wallet_worker_failure_never_leaks_diagnostics(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(*_args: Any, **_kwargs: Any) -> None:
+        raise OSError
 
-
-def test_pending_spend_request_tolerates_banner_text_around_pretty_json() -> None:
-    stdout = (
-        "Update available for @stripe/link-cli: 0.13.1 -> 0.16.0\n"
-        "[\n  {\n"
-        '    "id": "lsrq_9",\n'
-        '    "status": "pending_approval",\n'
-        '    "approval_url": "https://app.link.com/activity/approve/lsrq_9"\n'
-        "  }\n]"
-    )
-    assert billing._pending_spend_request(stdout) == (
-        "lsrq_9",
-        "https://app.link.com/activity/approve/lsrq_9",
-    )
-
-
-def test_final_spend_request_status_reads_the_last_poll_line() -> None:
-    stdout = '{"status": "pending_approval"}\n{"status": "approved"}\n'
-    assert billing._final_spend_request_status(stdout) == "approved"
-    assert billing._final_spend_request_status("") is None
-
-
-def test_final_spend_request_status_unwraps_chunk_envelopes() -> None:
-    stdout = (
-        '{"type":"chunk","data":{"id":"lsrq_9","status":"pending_approval"}}\n'
-        '{"type":"chunk","data":{"id":"lsrq_9","status":"approved"}}\n'
-        '{"type":"done","ok":true,"meta":{"command":"spend-request retrieve"}}\n'
-    )
-    assert billing._final_spend_request_status(stdout) == "approved"
+    monkeypatch.setattr(billing, "local_policy", fail)
+    assert "sensitive" not in billing._wallet_detail("Bearer sensitive")
+    assert billing._spend_status('{"status":"approved"}') == {}
 
 
 def test_prepare_link_wallet_skips_login_when_connected(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -116,3 +83,28 @@ def test_prepare_link_wallet_explains_setup_without_a_terminal(
     message = billing._prepare_link_wallet(Console(), "npx", as_json=True)
     assert message is not None
     assert "https://link.com/agents" in message
+
+
+@pytest.mark.parametrize("status", ["declined", "approved"])
+def test_only_approved_poll_proceeds_to_payment(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, status: str
+) -> None:
+    commands: list[list[str]] = []
+    responses = iter(
+        [
+            'banner [{"id":"lsrq_1","status":"pending_approval","approval_url":"https://example.invalid"}]',
+            '{"data":{"status":"' + status + '"}}',
+            "{}",
+        ]
+    )
+
+    def run(command: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        commands.append(command)
+        return _completed(next(responses))
+
+    monkeypatch.setattr(billing, "_run_wallet_command", run)
+    billing._run_link_wallet_flow(
+        Console(), ["mock"], "https://example.invalid", {}, "{}", {}, tmp_path, quiet=True
+    )
+    assert len(commands) == (3 if status == "approved" else 2)
+    assert ("--spend-request-id" in commands[-1]) == (status == "approved")

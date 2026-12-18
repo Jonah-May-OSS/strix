@@ -6,6 +6,7 @@ mod format;
 mod layout;
 mod links;
 mod private;
+mod wallet;
 use crate::Result;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -17,6 +18,9 @@ use std::{
 #[derive(Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
+    Wallet {
+        data: wallet::Query,
+    },
     Environment {
         child: environment::Child,
         keys: Vec<String>,
@@ -87,6 +91,7 @@ fn escapes() -> Value {
 pub fn run(input: impl Read, output: impl Write) -> Result<()> {
     let req: Request = serde_json::from_reader(input).map_err(|_| "invalid local request")?;
     let reply = match req {
+        Request::Wallet { data } => data.resolve(),
         Request::Environment { child, keys } => environment::plan(child, &keys),
         Request::Settings { data } => data
             .resolve()

@@ -21,7 +21,7 @@ def local_policy(operation: str, **fields: object) -> Any:
         raise FileNotFoundError("Install the matching strix-report or set STRIX_REPORT_BIN")
     try:
         payload = json.dumps({"operation": operation, **fields}, allow_nan=False).encode()
-        if operation in {"settings", "private", "link", "environment"}:
+        if operation in {"settings", "private", "link", "environment", "wallet"}:
             response = run_native([str(binary), "local-policy"], payload, timeout=10)
         else:
             response = _display.exchange(binary, payload, timeout=10)

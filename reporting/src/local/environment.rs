@@ -6,8 +6,48 @@ use serde_json::{json, Value};
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Child {
+    Wallet,
     Terminal,
     Restart,
+}
+
+fn wallet(key: &str) -> bool {
+    key.starts_with("LINK_")
+        || key.starts_with("MPPX_")
+        || matches!(
+            key,
+            "ALL_PROXY"
+                | "APPDATA"
+                | "COLORTERM"
+                | "COMSPEC"
+                | "FORCE_COLOR"
+                | "HOME"
+                | "HTTPS_PROXY"
+                | "HTTP_PROXY"
+                | "LANG"
+                | "LC_ALL"
+                | "LC_CTYPE"
+                | "LOCALAPPDATA"
+                | "NO_COLOR"
+                | "NO_PROXY"
+                | "PATH"
+                | "PATHEXT"
+                | "SSL_CERT_DIR"
+                | "SSL_CERT_FILE"
+                | "SYSTEMROOT"
+                | "TEMP"
+                | "TERM"
+                | "TMP"
+                | "TMPDIR"
+                | "USERPROFILE"
+                | "XDG_CONFIG_HOME"
+                | "XDG_DATA_HOME"
+                | "XDG_STATE_HOME"
+                | "all_proxy"
+                | "http_proxy"
+                | "https_proxy"
+                | "no_proxy"
+        )
 }
 
 fn terminal(name: &str) -> bool {
@@ -51,6 +91,8 @@ pub(super) fn plan(child: Child, keys: &[String]) -> Value {
     Value::Array(
         keys.iter()
             .map(|key| match child {
+                Child::Wallet if wallet(key) => Value::Bool(true),
+                Child::Wallet => Value::Null,
                 Child::Terminal if terminal(key) => Value::Bool(true),
                 Child::Terminal => Value::Null,
                 Child::Restart => restart(key),
@@ -62,6 +104,21 @@ pub(super) fn plan(child: Child, keys: &[String]) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wallet_keeps_platform_and_explicit_wallet_variables_only() {
+        for key in ["HOME", "http_proxy", "LINK_KEY", "MPPX_ACCOUNT"] {
+            assert!(wallet(key));
+        }
+        for key in [
+            "STRIX_API_TOKEN",
+            "OTHER_SECRET",
+            "NPM_CONFIG_PREFIX",
+            "UNRELATED_LINK_KEY",
+        ] {
+            assert!(!wallet(key));
+        }
+    }
 
     #[test]
     fn terminal_drops_credentials_and_stale_transport() {
