@@ -7,9 +7,39 @@ import sys
 from pathlib import Path
 
 
+def measure_pages(root: Path, native: bool) -> None:
+    import os
+    import runpy
+    import time
+
+    from strix.interface.viewer.native import ReportReader
+
+    if native:
+        cache = ReportReader()
+    else:
+        os.environ["STRIX_REPORT_BIN"] = "disabled"
+        source = Path("benchmarks/rust-report/target/baseline/strix/interface/viewer/findings.py")
+        cache = runpy.run_path(str(source))["Findings"]()
+    times = []
+    results = []
+    try:
+        for number, selected in json.load(sys.stdin):
+            start = time.perf_counter()
+            _, data = cache.page(root, number, selected, None)
+            times.append((time.perf_counter() - start) * 1000)
+            results.append(json.loads(data) if isinstance(data, bytes) else data)
+    finally:
+        if isinstance(cache, ReportReader):
+            cache.close()
+    json.dump([times, results], sys.stdout)
+
+
 def main() -> None:
     mode, name = sys.argv[1:]
     run = Path(name)
+    if mode in {"pages", "baseline-pages"}:
+        measure_pages(run, mode == "pages")
+        return
     if mode == "csv":
         with run.open(encoding="utf8", newline="") as stream:
             json.dump(list(csv.reader(stream)), sys.stdout)

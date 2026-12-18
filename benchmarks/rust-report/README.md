@@ -22,7 +22,7 @@ cc -O2 -Wall -Wextra "$b/measure.c" -o "$b/target/measure"
 cargo build --locked --release --manifest-path reporting/Cargo.toml --example report-bench
 driver=reporting/target/release/examples/report-bench
 "$driver" fixtures
-python "$b/pages.py" > "$b/target/pages.csv"
+"$driver" pages > "$b/target/pages.csv"
 "$driver" bundle > "$b/target/bundle.csv"
 "$driver" pdf > "$b/target/pdf.csv"
 "$driver" compare > "$b/target/results.csv"
@@ -33,6 +33,8 @@ The executable accepts `summary FILE`, `json FILE`, `markdown FILE`, `github FIL
 ## What the comparison covers
 
 The Rust fixture generator reproduces the original Python report writer fixture byte for byte and expands it to 1, 1,000 and 50,000 records, varying Unicode text, severity, dependency metadata and evidence. The largest file is 35,047,013 bytes. These are generated test records. No customer reports were used.
+
+The pages runner starts a fresh Python adapter for each three-read sample. Its timer covers the reader calls, including the native pipe, and excludes interpreter startup. Rust checks the complete three-page results before reporting medians. The bundle and PDF runners use independent Python CSV and PDF readers to verify output.
 
 The Python adapter calls the archived revision's severity counter, Markdown renderer, finding selector and ticket payload builder. JSON round-trip uses the standard library with sorted keys and compact output. Both sides read the full file, including duplicate-ID detection for tickets. The chosen ID is last. SHA-256 hashes of stdout must agree before timing each pair. Additional checks exercise invalid input, duplicate and missing IDs, empty arrays, UTF-8 BOM and Unicode.
 

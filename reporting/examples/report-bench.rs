@@ -318,10 +318,11 @@ fn main() -> Result {
     match env::args().nth(1).as_deref() {
         Some("fixtures") => fixtures(),
         Some("stage") => stage(Path::new(TARGET)),
+        Some("pages") => artifacts::pages(),
         Some("bundle") => artifacts::bundles(),
         Some("pdf") => artifacts::pdfs(),
         Some("compare") => compare(),
-        _ => Err("expected fixtures, stage, bundle, pdf or compare".into()),
+        _ => Err("expected fixtures, stage, pages, bundle, pdf or compare".into()),
     }
 }
 

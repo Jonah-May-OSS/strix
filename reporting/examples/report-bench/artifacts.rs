@@ -71,6 +71,38 @@ fn check_bundle(left: &str, right: &str, size: usize) -> Result {
     Ok(())
 }
 
+pub(super) fn pages() -> Result {
+    isolated(|dir| {
+        fs::copy(
+            format!("{TARGET}/report-50000.json"),
+            format!("{dir}/vulnerabilities.json"),
+        )?;
+        let queries = json!([[1, null], [2, null], [999, "vuln-049999"]]).to_string();
+        let read = |mode: &str| -> Result<([f64; 3], [Value; 3])> {
+            let bytes = run(&python(mode, dir), Some(&queries))?;
+            Ok(serde_json::from_slice(&bytes)?)
+        };
+        let reference = read("baseline-pages")?.1;
+        let mut samples = [[[0.; 3]; 5]; 2];
+        let modes = ["baseline-pages", "pages"];
+        for (round, first) in [0, 1, 0, 1, 0].into_iter().enumerate() {
+            for i in [first, 1 - first] {
+                let (times, results) = read(modes[i])?;
+                if results != reference {
+                    return Err("viewer payloads differ".into());
+                }
+                samples[i][round] = times;
+            }
+        }
+        println!("runtime,first_page_ms,next_page_ms,detail_ms");
+        for (label, rows) in ["python", "native"].into_iter().zip(samples).rev() {
+            let [first, next, detail] = super::medians(rows);
+            println!("{label},{first:.3},{next:.3},{detail:.3}");
+        }
+        Ok(())
+    })
+}
+
 pub(super) fn bundles() -> Result {
     println!("rows,runtime,wall_ms,cpu_ms,peak_kib");
     for size in [1, 1000] {
