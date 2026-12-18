@@ -453,3 +453,26 @@ Short-lived children can be missed and shared pages can be counted twice.
 These numbers include interpreter initialization, imports and shutdown.
 Deferring the HTTP client, settings and template imports contributes to the
 difference. This measures an isolated cold lookup, not a full Strix launch.
+
+## Cloud table rendering
+
+Run `python benchmarks/rust-report/cloud_display.py` with the project on
+`PYTHONPATH`, psutil, `STRIX_TELEMETRY=0` and the matching release
+`STRIX_REPORT_BIN`. The probe renders 30 synthetic findings to a Rich console
+in memory and checks the table and pagination. It makes no service requests.
+
+Five alternating Windows process pairs compared the rendering modules at
+`65d83539` with the Rust display worker in the same Python environment.
+
+| Median | Earlier Python rendering | Rust projection with Rich output |
+| --- | ---: | ---: |
+| First table after imports | 9.46 ms | 26.15 ms |
+| Subsequent table | 6.40 ms | 6.48 ms |
+| Combined working set after rendering | 53.38 MiB | 59.66 MiB |
+
+The process boundary costs time and memory for this small workload. One
+read-only worker handles pagination, row projections and the terminal escape
+table for the CLI session. Each subsequent timing is the median of ten
+renders. The working set includes the Python host and all children and
+can count shared pages twice. Private settings and file writes use their
+own short-lived processes.

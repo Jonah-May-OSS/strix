@@ -5,18 +5,16 @@ from __future__ import annotations
 import json
 import re
 import sys
-from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, TypeGuard
 
 from rich.markup import escape
 from rich.table import Table
 
 from strix.interface.terminal_text import sanitize_terminal_text
+from strix.utils.local_policy import local_policy
 
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
-
     from rich.console import Console
 
 
@@ -631,7 +629,7 @@ def emit(  # noqa: PLR0911, PLR0912, PLR0915
             )
             return
     if view == "GET /tokens":
-        token_rows = _token_rows(data)
+        token_rows = _report_rows("token", data)
         if token_rows is not None:
             _print_table(
                 console,
@@ -643,7 +641,7 @@ def emit(  # noqa: PLR0911, PLR0912, PLR0915
             )
             return
     if view == "GET /scans":
-        scan_rows = _scan_rows(data)
+        scan_rows = _report_rows("scan", data)
         if scan_rows is not None:
             _print_table(
                 console,
@@ -655,7 +653,7 @@ def emit(  # noqa: PLR0911, PLR0912, PLR0915
             )
             return
     if view == "GET /vulnerabilities":
-        vulnerability_rows = _finding_location_rows(data)
+        vulnerability_rows = _report_rows("location", data)
         if vulnerability_rows is not None:
             _print_table(
                 console,
@@ -667,7 +665,7 @@ def emit(  # noqa: PLR0911, PLR0912, PLR0915
             )
             return
     if view == "GET /pr-reviews":
-        review_rows = _pr_review_rows(data)
+        review_rows = _report_rows("review", data)
         if review_rows is not None:
             _print_table(
                 console,
@@ -778,18 +776,17 @@ def _rows_for_view(data: Any, view: str | None) -> list[dict[str, Any]] | None:
     records = _records_at_key(data, key)
     if records is None:
         return None
-    transforms = {
-        "GET /scans/{scanId}/trace": _trace_rows,
-        "GET /chat/{chatId}/findings": _finding_location_rows,
-        "GET /pr-reviews/findings": _pr_finding_rows,
-        "GET /vulnerabilities/{vulnerabilityId}/history": _vulnerability_history_rows,
-        "GET /repositories/{repositoryId}/supply-chain/findings": (_supply_chain_finding_rows),
-        "GET /schedules": _schedule_rows,
-        "GET /organization/members": _access_rows,
-        "GET /organization/invitations": _access_rows,
-    }
-    transform = transforms.get(view or "")
-    return transform(records) if transform else records
+    report_kind = {
+        "GET /scans/{scanId}/trace": "trace",
+        "GET /chat/{chatId}/findings": "location",
+        "GET /pr-reviews/findings": "pull_finding",
+        "GET /vulnerabilities/{vulnerabilityId}/history": "history",
+        "GET /repositories/{repositoryId}/supply-chain/findings": "package",
+        "GET /schedules": "schedule",
+        "GET /organization/members": "member",
+        "GET /organization/invitations": "member",
+    }.get(view or "")
+    return _report_rows(report_kind, records) if report_kind else records
 
 
 def _view_hint(data: Any, view: str | None) -> str | None:
@@ -881,8 +878,8 @@ def _pagination_hint(data: Any) -> str | None:
     for pagination in candidates:
         if not _is_record(pagination):
             continue
-        message = _pagination_message(pagination)
-        if message:
+        message = local_policy("pagination", meta=pagination)
+        if isinstance(message, str) and message:
             return message
     for wrapper in ("data", "result"):
         nested = data.get(wrapper)
@@ -891,46 +888,6 @@ def _pagination_hint(data: Any) -> str | None:
             if hint:
                 return hint
     return None
-
-
-def _pagination_message(pagination: dict[str, Any]) -> str | None:
-    page = pagination.get("page")
-    total_pages = pagination.get("total_pages")
-    total = pagination.get("total_items", pagination.get("total"))
-    has_next = pagination.get("has_next")
-    if isinstance(page, int) and isinstance(total_pages, int):
-        return _page_pagination_message(page, total_pages, total, has_next=has_next)
-
-    offset = pagination.get("offset")
-    limit = pagination.get("limit")
-    if not isinstance(offset, int) or not isinstance(limit, int) or not isinstance(total, int):
-        return None
-    if total <= 0:
-        return "0 total."
-    if offset >= total:
-        last_offset = max(0, ((total - 1) // max(1, limit)) * max(1, limit))
-        return f"No items at offset {offset}; {total} total. Retry with `--offset {last_offset}`."
-    shown_through = min(offset + limit, total)
-    message = f"Showing {offset + 1}-{shown_through} of {total}."
-    if offset + limit < total:
-        message += f" Continue with `--offset {offset + limit}`."
-    return message
-
-
-def _page_pagination_message(page: int, total_pages: int, total: Any, *, has_next: Any) -> str:
-    if total == 0:
-        return "0 total."
-    last_page = max(1, total_pages)
-    if page > last_page:
-        total_note = f"; {total} total" if isinstance(total, int) else ""
-        return f"No items on page {page}{total_note}. Retry with `--page {last_page}`."
-    parts = [f"Page {page}/{last_page}"]
-    if isinstance(total, int):
-        parts.append(f"{total} total")
-    message = " · ".join(parts) + "."
-    if (has_next is True or page < total_pages) and page >= 0:
-        message += f" Continue with `--page {page + 1}`."
-    return message
 
 
 def _test_user_rows(data: Any) -> list[dict[str, Any]] | None:
@@ -975,126 +932,19 @@ def _test_user_rows(data: Any) -> list[dict[str, Any]] | None:
     return rows
 
 
-def _trace_rows(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
-    for record in records:
-        row = dict(record)
-        finding = record.get("finding")
-        if _is_record(finding):
-            title = str(finding.get("title") or "finding")
-            severity = str(finding.get("severity") or "").strip()
-            row["summary"] = f"{severity}: {title}" if severity else title
-        elif record.get("result") is not None:
-            row["summary"] = _trace_payload_shape("result", record["result"])
-        elif record.get("args") is not None:
-            row["summary"] = _trace_payload_shape("arguments", record["args"])
-        elif record.get("content") is not None:
-            row["summary"] = _trace_payload_shape("message", record["content"])
-        rows.append(row)
-    return rows
-
-
-def _trace_payload_shape(label: str, value: Any) -> str:
-    """Describe trace payload structure without leaking credentials or response bodies."""
-    if _is_record(value):
-        return f"{label}: {len(value)} field(s)"
-    if _is_list(value):
-        return f"{label}: {len(value)} item(s)"
-    if value is None:
-        return f"{label}: empty"
-    text = str(value)
-    kind = "text" if isinstance(value, str) else type(value).__name__
-    return f"{label}: {kind} ({len(text)} character(s))"
-
-
-def _pr_finding_rows(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
-    for record in records:
-        row = dict(record)
-        row["repository"] = record.get("repository_full_name")
-        number = record.get("pr_number")
-        title = str(record.get("pr_title") or "").strip()
-        row["pull_request"] = " ".join(
-            part for part in (f"#{number}" if number is not None else "", title) if part
-        )
-        rows.append(row)
-    return rows
-
-
-def _finding_location_rows(data: Any) -> list[dict[str, Any]] | None:
+def _report_rows(kind: str, data: Any) -> list[dict[str, Any]] | None:
     records = _list_of_dicts(data)
-    if records is None:
-        return None
-    rows: list[dict[str, Any]] = []
-    for record in records:
-        row = dict(record)
-        endpoint = str(record.get("endpoint") or "").strip()
-        method = str(record.get("method") or "").strip().upper()
-        target = str(record.get("target") or "").strip()
-        row["location"] = f"{method} {endpoint}".strip() if endpoint else target
-        rows.append(row)
-    return rows
-
-
-def _supply_chain_finding_rows(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
-    for record in records:
-        row = dict(record)
-        name = str(record.get("package_name") or "").strip()
-        version = str(record.get("package_version") or "").strip()
-        row["package"] = f"{name}@{version}" if name and version else name or version
-        rows.append(row)
-    return rows
-
-
-def _schedule_rows(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
-    for record in records:
-        row = dict(record)
-        row["cron_expression"] = record.get("cron") or record.get("cron_expression")
-        row["state"] = "paused" if record.get("isPaused") else "active"
-        targets: list[str] = []
-        if record.get("supply_chain") is True:
-            targets.append("supply chain")
-        for key, singular in (("domain_ids", "domain"), ("repository_ids", "repo")):
-            values = record.get(key)
-            if _is_list(values) and values:
-                noun = singular if len(values) == 1 else f"{singular}s"
-                targets.append(f"{len(values)} {noun}")
-        internal_targets = record.get("internal_targets")
-        if _is_list(internal_targets) and internal_targets:
-            first = sanitize_terminal_text(str(internal_targets[0]))
-            suffix = f" (+{len(internal_targets) - 1} more)" if len(internal_targets) > 1 else ""
-            targets.append(f"{first}{suffix}")
-        if record.get("connector_id"):
-            targets.append("network connector")
-        row["target"] = " · ".join(targets) if targets else "no targets"
-        rows.append(row)
-    return rows
-
-
-def _access_rows(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
-    for record in records:
-        row = dict(record)
-        row["access"] = _scope_summary(record.get("scopes"))
-        rows.append(row)
-    return rows
-
-
-def _scope_summary(scopes: Any) -> str:
-    if not _is_list(scopes) or not scopes:
-        return "all assets"
-    labels: list[str] = []
-    for scope in scopes[:2]:
-        if _is_record(scope):
-            scope_type = str(scope.get("type") or "scope").strip()
-            value = str(scope.get("value") or "").strip()
-            labels.append(f"{scope_type}:{value}" if value else scope_type)
-        else:
-            labels.append(str(scope))
-    suffix = f" (+{len(scopes) - len(labels)} more)" if len(scopes) > len(labels) else ""
-    return ", ".join(labels) + suffix
+    if not records:
+        return records
+    # Keep token material and raw credentials outside the display worker.
+    columns = {
+        "token": ("rbac_scopes", "revoked_at", "expires_at"),
+        "member": ("scopes",),
+        "integration": ("account_email", "account_login"),
+    }.get(kind)
+    projected = [{k: row.get(k) for k in columns} for row in records] if columns else records
+    patches = local_policy("cloud_rows", view=kind, records=projected)
+    return [record | patch for record, patch in zip(records, patches, strict=True)]
 
 
 def _credential_summary_rows(data: dict[str, Any], key: str) -> list[dict[str, Any]]:
@@ -1156,153 +1006,8 @@ def _integration_rows(data: Any) -> list[dict[str, Any]] | None:
         if not _is_list(collection):
             continue
         found_collection = True
-        for item in collection:
-            if not _is_record(item):
-                continue
-            row = dict(item)
-            if not row.get("account_login") and row.get("account_email"):
-                row["account_login"] = row["account_email"]
-            rows.append(row)
-    return rows if found_collection else None
-
-
-def _token_rows(data: Any) -> list[dict[str, Any]] | None:
-    """Add an explicit lifecycle state to token rows for the human view."""
-    records = _list_of_dicts(data)
-    if records is None:
-        return None
-    rows: list[dict[str, Any]] = []
-    for record in records:
-        row = dict(record)
-        row["access"] = _scope_summary(record.get("rbac_scopes"))
-        if record.get("revoked_at"):
-            row["status"] = "revoked"
-        elif _timestamp_has_passed(record.get("expires_at")):
-            row["status"] = "expired"
-        else:
-            row["status"] = "active"
-        rows.append(row)
-    return rows
-
-
-def _timestamp_has_passed(value: Any) -> bool:
-    if not isinstance(value, str) or not value.strip():
-        return False
-    try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
-        return False
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=UTC)
-    return parsed <= datetime.now(UTC)
-
-
-def _scan_rows(data: Any) -> list[dict[str, Any]] | None:
-    """Flatten the nested target and finding summaries returned by scan lists."""
-    records = _list_of_dicts(data)
-    if records is None:
-        return None
-    rows: list[dict[str, Any]] = []
-    for record in records:
-        row = dict(record)
-        if not row.get("title") and row.get("name"):
-            row["title"] = row["name"]
-        if not row.get("id") and isinstance(row.get("scan_id"), str):
-            row["id"] = row["scan_id"]
-
-        targets = _scan_targets(record)
-        if targets:
-            visible_targets = targets[:2]
-            summary = " | ".join(visible_targets)
-            if len(targets) > len(visible_targets):
-                summary += f" (+{len(targets) - len(visible_targets)} more)"
-            row["target"] = summary
-
-        findings = record.get("findings")
-        if _is_record(findings) and findings.get("total") is not None:
-            row["findings_count"] = findings["total"]
-        rows.append(row)
-    return rows
-
-
-def _scan_targets(record: dict[str, Any]) -> list[str]:
-    targets: list[str] = []
-    urls = record.get("urls")
-    if _is_list(urls):
-        targets.extend(url.strip() for url in urls if isinstance(url, str) and url.strip())
-    repositories = record.get("repositories")
-    if _is_list(repositories):
-        for repository in repositories:
-            if not _is_record(repository):
-                continue
-            identifier = str(
-                repository.get("full_name") or repository.get("name") or repository.get("url") or ""
-            ).strip()
-            branch = str(repository.get("branch") or "").strip()
-            if identifier:
-                targets.append(f"{identifier} @ {branch}" if branch else identifier)
-    internal_targets = record.get("internal_targets")
-    if _is_list(internal_targets):
-        targets.extend(
-            target.strip()
-            for target in internal_targets
-            if isinstance(target, str) and target.strip()
-        )
-    if record.get("has_code_upload") is True:
-        targets.append("uploaded source")
-    return targets
-
-
-def _pr_review_rows(data: Any) -> list[dict[str, Any]] | None:
-    """Collapse related PR fields into an eight-column, action-oriented human view."""
-    records = _list_of_dicts(data)
-    if records is None:
-        return None
-    rows: list[dict[str, Any]] = []
-    for record in records:
-        row = dict(record)
-        number = record.get("pr_number")
-        title = str(record.get("pr_title") or "").strip()
-        row["repository"] = record.get("repository_full_name") or record.get("repository")
-        pull_request = " ".join(
-            part for part in (f"#{number}" if number is not None else "", title) if part
-        )
-        pr_state = str(record.get("pr_state") or "").strip()
-        row["pull_request"] = f"{pull_request} [{pr_state}]" if pr_state else pull_request
-        head = str(record.get("head_branch") or "").strip()
-        base = str(record.get("base_branch") or "").strip()
-        row["branches"] = f"{head} → {base}" if head and base else head or base
-        findings = record.get("findings")
-        total = findings.get("total") if _is_record(findings) else None
-        unresolved = findings.get("unresolved") if _is_record(findings) else None
-        opened = unresolved.get("total") if _is_record(unresolved) else None
-        if not isinstance(total, int):
-            total = record.get("findings_count")
-        if not isinstance(opened, int):
-            opened = record.get("open_findings_count")
-        if isinstance(total, int) and isinstance(opened, int):
-            row["findings"] = f"{opened} open / {total} total"
-        elif isinstance(total, int):
-            row["findings"] = total
-        rows.append(row)
-    return rows
-
-
-def _vulnerability_history_rows(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
-    for record in records:
-        row = dict(record)
-        previous = record.get("previous_snoozed_until")
-        current = record.get("new_snoozed_until")
-        if previous != current:
-            if previous and current:
-                row["snooze"] = f"{previous} → {current}"
-            elif current:
-                row["snooze"] = f"set until {current}"
-            else:
-                row["snooze"] = f"cleared (was {previous})"
-        rows.append(row)
-    return rows
+        rows.extend(item for item in collection if _is_record(item))
+    return _report_rows("integration", rows) if found_collection else None
 
 
 def _print_table(
@@ -1581,7 +1286,11 @@ def _print_supply_chain_summary(console: Console, data: dict[str, Any]) -> None:
     console.print("[bold]Repositories[/]")
     _print_table(
         console,
-        _supply_chain_repository_rows(data),
+        local_policy(
+            "cloud_rows",
+            view="repositories",
+            records=data["repositories"] if _is_list(data.get("repositories")) else [],
+        ),
         view="supply_chain_repositories",
         hint="Inspect one repository with `strix cloud repos supply-chain summary ID`.",
         show_json_hint=False,
@@ -1589,99 +1298,23 @@ def _print_supply_chain_summary(console: Console, data: dict[str, Any]) -> None:
     console.print("[dim]Use --json for complete totals and repository records.[/]")
 
 
-def _supply_chain_repository_rows(data: dict[str, Any]) -> list[dict[str, Any]]:
-    entries = data.get("repositories")
-    if not _is_list(entries):
-        return []
-    rows: list[dict[str, Any]] = []
-    for entry in entries:
-        if not _is_record(entry):
-            continue
-        repository = entry.get("repository")
-        summary = entry.get("summary")
-        if not _is_record(repository) or not _is_record(summary):
-            continue
-        row: dict[str, Any] = {
-            "repository": repository.get("full_name") or repository.get("name"),
-            "components": summary.get("component_count", 0),
-            "findings": summary.get("finding_count", 0),
-            "severity": _supply_chain_severity_summary(summary.get("severity_counts")),
-            "risks": _supply_chain_risk_summary(summary),
-            "latest_scan": _supply_chain_scan_summary(entry.get("latest_supply_chain_scan")),
-            "policy": _supply_chain_policy_summary(summary.get("policy")),
-            "id": repository.get("id"),
-        }
-        rows.append(row)
-    return rows
-
-
-def _supply_chain_risk_summary(summary: dict[str, Any]) -> str:
-    return " · ".join(
-        (
-            f"{summary.get('malicious_count', 0)} malicious",
-            f"{summary.get('suspicious_count', 0)} suspicious",
-            f"{summary.get('vulnerable_count', 0)} vulnerable",
-        )
-    )
-
-
-def _supply_chain_severity_summary(value: Any) -> str:
-    if not _is_record(value):
-        return "none"
-    ordered = ("critical", "high", "medium", "low", "info", "unknown")
-    counts = [f"{key} {value[key]}" for key in ordered if isinstance(value.get(key), int)]
-    return " · ".join(counts) if counts else "none"
-
-
-def _supply_chain_scan_summary(value: Any) -> str:
-    if not _is_record(value):
-        return "not run"
-    status = str(value.get("status") or "unknown")
-    created_at = str(value.get("created_at") or "").strip()
-    return f"{status} · {created_at}" if created_at else status
-
-
-def _supply_chain_policy_summary(value: Any) -> str:
-    if not _is_record(value):
-        return "unknown"
-    if value.get("enabled") is False:
-        return "disabled"
-    mode = str(value.get("mode") or "monitor")
-    if value.get("pr_checks_enabled") is False:
-        return f"{mode} · PR checks off"
-    return mode
-
-
 def _print_analytics(console: Console, data: dict[str, Any]) -> None:
-    rows = list(_flatten_summary(data))
+    metrics = local_policy("metrics", data=data, limit=_MAX_DETAIL_FIELDS)
     table = Table(show_header=False, show_edge=False, box=None, padding=(0, 2))
     table.add_column("metric", style="bold cyan")
     table.add_column("value", overflow="fold")
-    for label, value in rows[:_MAX_DETAIL_FIELDS]:
+    for path, raw in metrics["rows"]:
+        label = " / ".join(_human_label(part) for part in path) or "value"
+        value = _nested_summary(raw) if _is_list(raw) else _cell(raw)
         table.add_row(escape(label), escape(value))
     console.print(table)
-    if len(rows) > _MAX_DETAIL_FIELDS:
+    if metrics["total"] > _MAX_DETAIL_FIELDS:
         console.print(
-            f"[dim]Showing {_MAX_DETAIL_FIELDS} of {len(rows)} summary metrics. "
+            f"[dim]Showing {_MAX_DETAIL_FIELDS} of {metrics['total']} summary metrics. "
             "Use --json for all data.[/]"
         )
     else:
         console.print("[dim]Use --json for the complete analytics record.[/]")
-
-
-def _flatten_summary(value: Any, prefix: str = "", depth: int = 0) -> Iterable[tuple[str, str]]:
-    if _is_record(value) and depth < 4:
-        for key, nested in value.items():
-            label = f"{prefix} / {_human_label(key)}" if prefix else _human_label(key)
-            yield from _flatten_summary(nested, label, depth + 1)
-        return
-    if _is_list(value):
-        if all(not isinstance(item, dict | list) for item in value):
-            yield prefix, _nested_summary(value)
-        else:
-            yield prefix, f"{len(value)} data point(s)"
-        return
-    yield prefix or "value", _cell(value)
 
 
 def _print_scan_frequency(console: Console, data: Any) -> None:
@@ -1692,11 +1325,11 @@ def _print_scan_frequency(console: Console, data: Any) -> None:
         else:
             console.print_json(json.dumps(data, default=str))
         return
-    nonzero = [row for row in rows if _row_has_activity(row)]
-    selected = (nonzero[-30:] if nonzero else rows[-14:]) if rows else []
+    series = local_policy("frequency", records=rows)
+    selected = [rows[index] for index in series["indexes"]]
     _print_table(console, selected, view="GET /analytics/scan-frequency")
     if rows:
-        qualifier = "non-zero" if nonzero else "most recent"
+        qualifier = "non-zero" if series["active"] else "most recent"
         console.print(
             f"[dim]Showing {len(selected)} {qualifier} point(s) from {len(rows)} total. "
             "Use --json for the full series.[/]"
@@ -1714,11 +1347,6 @@ def _find_record_series(data: Any) -> list[dict[str, Any]] | None:
         if candidates:
             return max(candidates, key=len)
     return None
-
-
-def _row_has_activity(row: dict[str, Any]) -> bool:
-    count_keys = ("count", "scans", "scan_count", "total", "value")
-    return any(isinstance(row.get(key), int | float) and row[key] > 0 for key in count_keys)
 
 
 def _human_label(column: str) -> str:

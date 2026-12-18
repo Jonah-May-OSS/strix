@@ -1,0 +1,105 @@
+//! One-shot, local-only settings and display policy. Never log the request.
+mod cloud;
+mod config;
+mod links;
+mod private;
+use crate::Result;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::{
+    io::{BufRead, Read, Write},
+    path::PathBuf,
+};
+
+#[derive(Deserialize)]
+#[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
+enum Request {
+    Settings {
+        data: config::Settings,
+    },
+    Private {
+        path: PathBuf,
+        text: String,
+    },
+    Link {
+        value: String,
+        trusted_origin: Option<String>,
+        require_trusted_origin: bool,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
+enum DisplayRequest {
+    CloudRows {
+        view: cloud::View,
+        records: Vec<Value>,
+    },
+    Frequency {
+        records: Vec<Value>,
+    },
+    Metrics {
+        data: cloud::Metrics,
+        limit: usize,
+    },
+    Pagination {
+        meta: Value,
+    },
+    Escapes,
+}
+
+fn escapes() -> Value {
+    let mut out = json!({});
+    for byte in 0..=159u8 {
+        if char::from(byte).is_control() {
+            out[byte.to_string()] = json!(format!("\\x{byte:02x}"));
+        }
+    }
+    out
+}
+
+pub fn run(input: impl Read, output: impl Write) -> Result<()> {
+    let req: Request = serde_json::from_reader(input).map_err(|_| "invalid local request")?;
+    let reply = match req {
+        Request::Settings { data } => data
+            .resolve()
+            .unwrap_or_else(|e| json!({"local_error":e.to_string()})),
+        Request::Private { path, text } => match private::write(&path, text.as_bytes()) {
+            Ok(()) => Value::Null,
+            Err(e) => json!({"local_error":e.to_string()}),
+        },
+        Request::Link {
+            value,
+            trusted_origin,
+            require_trusted_origin,
+        } => json!(links::allowed(
+            &value,
+            trusted_origin.as_deref(),
+            require_trusted_origin
+        )),
+    };
+    serde_json::to_writer(output, &reply)?;
+    Ok(())
+}
+/// One process per CLI session for display-only operations. This request type
+/// has no access to settings or file writes.
+pub fn display(input: impl BufRead, mut output: impl Write) -> Result<()> {
+    for line in input.lines() {
+        let request: DisplayRequest =
+            serde_json::from_str(&line?).map_err(|_| "invalid display request")?;
+        let reply = match request {
+            DisplayRequest::CloudRows { view, records } => cloud::rows(view, &records),
+            DisplayRequest::Frequency { records } => cloud::frequency(&records),
+            DisplayRequest::Metrics { data, limit } => data.summary(limit),
+            DisplayRequest::Pagination { meta } => json!(cloud::pagination(&meta)),
+            DisplayRequest::Escapes => escapes(),
+        };
+        serde_json::to_writer(&mut output, &reply)?;
+        writeln!(output)?;
+        output.flush()?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

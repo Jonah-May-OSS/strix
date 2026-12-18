@@ -15,6 +15,7 @@ mod coverage;
 mod export;
 mod history;
 mod identity;
+mod local;
 mod pdf;
 mod picker;
 mod pricing;
@@ -222,6 +223,16 @@ fn run(mut args: Vec<String>) -> Result<()> {
             if args.len() == 1 && !io::stdin().is_terminal() && !io::stdout().is_terminal() =>
         {
             return identity::run(io::stdin().lock(), io::stdout().lock());
+        }
+        Some("display-policy")
+            if args.len() == 1 && !io::stdin().is_terminal() && !io::stdout().is_terminal() =>
+        {
+            return local::display(io::stdin().lock(), BufWriter::new(io::stdout().lock()));
+        }
+        Some("local-policy")
+            if args.len() == 1 && !io::stdin().is_terminal() && !io::stdout().is_terminal() =>
+        {
+            return local::run(io::stdin().lock(), io::stdout().lock());
         }
         Some("update-metadata")
             if args.len() == 1 && !io::stdin().is_terminal() && !io::stdout().is_terminal() =>

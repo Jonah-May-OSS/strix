@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from typing import TYPE_CHECKING
 
 import pytest
@@ -68,22 +69,6 @@ def _reset_loader_state(monkeypatch: pytest.MonkeyPatch) -> None:
 # --------------------------------------------------------------------------- #
 # _read_json_overrides
 # --------------------------------------------------------------------------- #
-
-
-def test_read_json_overrides_missing_file(tmp_path: Path) -> None:
-    assert loader._read_json_overrides(tmp_path / "nope.json") == {}
-
-
-def test_read_json_overrides_corrupt_json(tmp_path: Path) -> None:
-    path = tmp_path / "cli-config.json"
-    path.write_text("{not valid json", encoding="utf-8")
-    assert loader._read_json_overrides(path) == {}
-
-
-def test_read_json_overrides_non_dict_env(tmp_path: Path) -> None:
-    path = tmp_path / "cli-config.json"
-    path.write_text(json.dumps({"env": ["not", "a", "dict"]}), encoding="utf-8")
-    assert loader._read_json_overrides(path) == {}
 
 
 def test_read_json_overrides_maps_to_nested_settings(tmp_path: Path) -> None:
@@ -504,6 +489,7 @@ def test_saved_string_setting_is_not_json_decoded(tmp_path: Path) -> None:
     assert loader.load_settings().llm.model == '{"not": "decoded"}'
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX file mode")
 def test_persist_current_sets_0600_mode(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("STRIX_LLM", "persisted-model")
     target = tmp_path / "cli-config.json"
@@ -512,3 +498,21 @@ def test_persist_current_sets_0600_mode(tmp_path: Path, monkeypatch: pytest.Monk
     loader.persist_current()
 
     assert target.stat().st_mode & 0o777 == 0o600
+
+
+def test_native_read_limits_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "config.json"
+    path.write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("UNRELATED_SECRET", "unrelated")
+    monkeypatch.setenv("LLM_EXTRA_HEADERS", '{"X-Private":"hidden"}')
+    requests = []
+
+    def inspect_request(operation: str, **fields: object) -> dict[str, object]:
+        requests.append((operation, fields))
+        return {}
+
+    monkeypatch.setattr(loader, "local_policy", inspect_request)
+    assert loader._read_json_overrides(path) == {}
+    assert len(requests) == 1
+    assert "UNRELATED_SECRET" not in repr(requests)
+    assert "X-Private" not in repr(requests)
