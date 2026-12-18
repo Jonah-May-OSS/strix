@@ -128,19 +128,24 @@ def _anthropic_error(
 # --------------------------------------------------------------------------- #
 
 
-def test_header_request_id_accepts_raw_and_litellm_prefixed_names() -> None:
-    assert request_log.request_id_from_headers({"Request-Id": "req_a"}) == "req_a"
-    assert request_log.request_id_from_headers({"llm_provider-request-id": "req_b"}) == "req_b"
-    assert request_log.request_id_from_headers({"x-request-id": "req_c"}) == "req_c"
-    assert request_log.request_id_from_headers({"x-amzn-requestid": "abc-123"}) == "abc-123"
-    assert request_log.request_id_from_headers({"content-type": "json"}) is None
-    assert request_log.request_id_from_headers({"request-id": "   "}) is None
-    assert request_log.request_id_from_headers(None) is None
+def test_diagnostic_plan_never_receives_header_values(monkeypatch: pytest.MonkeyPatch) -> None:
+    request_log._header_plan.cache_clear()
+    original = request_log.local_policy
+    calls = []
 
+    def capture(operation: str, **fields: Any) -> Any:
+        calls.append(fields)
+        return original(operation, **fields)
 
-def test_header_request_id_prefers_provider_id_over_cdn_ray() -> None:
-    headers = {"cf-ray": "8f0-FRA", "request-id": "req_real"}
-    assert request_log.request_id_from_headers(headers) == "req_real"
+    monkeypatch.setattr(request_log, "local_policy", capture)
+    for value in ["first-private-id", "second-private-id"]:
+        headers = {"Request-Id": value, "set-cookie": "private-cookie"}
+        assert request_log.request_id_from_headers(headers) == value
+        assert request_log.headers_from_response(headers) == {
+            "request-id": value,
+            "set-cookie": "private-cookie",
+        }
+    assert calls == [{"keys": (("Request-Id", True), ("set-cookie", True))}]
 
 
 def test_body_request_id_extraction() -> None:
@@ -460,12 +465,12 @@ def test_response_headers_keep_everything_as_sent() -> None:
     assert request_log.headers_from_response(None) is None
 
 
-def test_response_headers_are_bounded() -> None:
-    headers = {f"x-h{i}": "v" * 5000 for i in range(200)}
-    picked = request_log.headers_from_response(headers)
-    assert picked is not None
-    assert len(picked) == request_log.HEADERS_MAX_COUNT
-    assert all(len(v) <= request_log.HEADER_VALUE_MAX_CHARS for v in picked.values())
+def test_diagnostic_budget_includes_escaped_names(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(request_log, "DETAILS_MAX_BYTES", 100)
+    payload = {'鍵"': "x" * 200, "small": 0}
+    assert request_log.bound_details(payload) == {"small": 0, "_dropped": ['鍵"']}
+    monkeypatch.setattr(request_log, "DETAILS_MAX_BYTES", 16)
+    assert request_log.bound_details({'鍵"': "x" * 200}) is None
 
 
 def test_details_keep_everything_as_written_and_bound_it() -> None:

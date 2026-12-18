@@ -1,6 +1,7 @@
 //! One-shot, local-only settings and display policy. Never log the request.
 mod cloud;
 mod config;
+mod diagnostics;
 mod environment;
 mod format;
 mod layout;
@@ -42,6 +43,13 @@ enum Request {
 #[derive(Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 enum DisplayRequest {
+    DiagnosticHeaders {
+        keys: Vec<(String, bool)>,
+    },
+    DiagnosticBudget {
+        sizes: Vec<(usize, usize)>,
+        limit: usize,
+    },
     CloudRows {
         view: cloud::View,
         records: Vec<Value>,
@@ -130,6 +138,8 @@ pub fn display(input: impl BufRead, mut output: impl Write) -> Result<()> {
             DisplayRequest::ViewSchema { view } => layout::view(&view),
             DisplayRequest::Hint { view, meta } => json!(layout::hint(&view, &meta)),
             DisplayRequest::Preview { data } => data.plan(),
+            DisplayRequest::DiagnosticHeaders { keys } => diagnostics::headers(keys),
+            DisplayRequest::DiagnosticBudget { sizes, limit } => diagnostics::budget(sizes, limit),
             DisplayRequest::Escapes => escapes(),
         };
         serde_json::to_writer(&mut output, &reply)?;

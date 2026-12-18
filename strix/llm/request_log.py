@@ -34,6 +34,7 @@ from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextvars import ContextVar, Token
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, date, datetime
+from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Literal, cast
 from urllib.parse import urlsplit
 
@@ -45,6 +46,8 @@ from agents.usage import Usage
 from openai import APIError, APIStatusError
 from openai.types.responses import ResponseCompletedEvent
 from pydantic import BaseModel
+
+from strix.utils.local_policy import local_policy
 
 
 if TYPE_CHECKING:
@@ -244,43 +247,41 @@ def clean_error_message(exc: BaseException) -> str:
 # Provider request-id extraction                                               #
 # --------------------------------------------------------------------------- #
 
-# Provider-side request identifiers, in the order they are trusted. Anthropic
-# and most gateways: ``request-id``; OpenAI/Azure: ``x-request-id``; Bedrock:
-# ``x-amzn-requestid``; Vertex/Gemini: ``x-goog-request-id``; OpenRouter:
-# ``x-generation-id``. LiteLLM prefixes stored provider headers with
-# ``llm_provider-``; both spellings are accepted.
-_REQUEST_ID_HEADERS: tuple[str, ...] = (
-    "request-id",
-    "x-request-id",
-    "x-amzn-requestid",
-    "x-amz-request-id",
-    "x-goog-request-id",
-    "x-generation-id",
-)
-_LITELLM_HEADER_PREFIX = "llm_provider-"
-
 # Anthropic error bodies carry the id even when a gateway strips the header.
 _BODY_REQUEST_ID = re.compile(r"[\"']?request_id[\"']?\s*[:=]\s*[\"']?(req_[A-Za-z0-9_-]+)")
 
 
-def _header_value(headers: Mapping[str, Any] | None, names: tuple[str, ...]) -> str | None:
+@lru_cache(maxsize=64)
+def _header_plan(keys: tuple[tuple[str, bool], ...]) -> dict[str, Any]:
+    # Cache the projection by schema only. Never retain header values in this cache.
+    return dict(local_policy("diagnostic_headers", keys=keys))
+
+
+def _response_fields(
+    headers: Mapping[str, Any] | None,
+) -> tuple[dict[str, Any], list[str]]:
     if not headers:
-        return None
-    normalized: dict[str, str] = {}
+        return {}, []
+    keys = []
+    values = []
     for key, value in headers.items():
-        if not isinstance(value, str) or not value.strip():
+        if isinstance(value, bool) or not isinstance(value, str | int | float):
             continue
-        name = str(key).lower().removeprefix(_LITELLM_HEADER_PREFIX)
-        normalized.setdefault(name, value.strip())
-    for name in names:
-        if name in normalized:
-            return normalized[name]
-    return None
+        text = str(value).strip()
+        if text:
+            keys.append((str(key), isinstance(value, str)))
+            values.append(text)
+    try:
+        return _header_plan(tuple(keys)), values
+    except OSError:
+        return {}, []
 
 
 def request_id_from_headers(headers: Mapping[str, Any] | None) -> str | None:
     """The provider's own request id from a reply's headers, if it sent one."""
-    return _header_value(headers, _REQUEST_ID_HEADERS)
+    plan, values = _response_fields(headers)
+    index = plan.get("request")
+    return values[index] if index is not None else None
 
 
 def request_id_from_text(text: str | None) -> str | None:
@@ -301,37 +302,18 @@ def request_id_from_reply(headers: Mapping[str, Any] | None, text: str | None = 
 
 FINISH_REASON_MAX_CHARS = 128
 
-HEADERS_MAX_COUNT = 64
-HEADER_VALUE_MAX_CHARS = 512
-
 DETAILS_MAX_BYTES = 16 * 1024
 DETAILS_MAX_DEPTH = 6
 DETAILS_MAX_ITEMS = 32
 DETAILS_MAX_STRING = 256
 
 
-def _normalize_header_name(key: object) -> str:
-    return str(key).lower().removeprefix(_LITELLM_HEADER_PREFIX).replace("_", "-").strip()
-
-
 def headers_from_response(headers: Mapping[str, Any] | None) -> dict[str, str] | None:
     """The provider's response headers, name-normalized and value-capped."""
-    if not headers:
+    plan, values = _response_fields(headers)
+    if not plan:
         return None
-    picked: dict[str, str] = {}
-    for key, value in headers.items():
-        if isinstance(value, bool) or not isinstance(value, str | int | float):
-            continue
-        text = str(value).strip()
-        if not text:
-            continue
-        name = _normalize_header_name(key)
-        if not name:
-            continue
-        picked.setdefault(name, text[:HEADER_VALUE_MAX_CHARS])
-        if len(picked) >= HEADERS_MAX_COUNT:
-            break
-    return picked or None
+    return {name: values[index][: plan["width"]] for name, index in plan["fields"]} or None
 
 
 def _bounded_value(value: object, depth: int) -> object:  # noqa: PLR0911
@@ -381,15 +363,26 @@ def bound_details(value: object) -> dict[str, Any] | None:
     size = json_size(details) or 0
     if size <= DETAILS_MAX_BYTES:
         return details
-    dropped: list[str] = []
-    by_size = sorted(details, key=lambda k: json_size(details[k]) or 0, reverse=True)
-    for key in by_size:
-        if size <= DETAILS_MAX_BYTES:
-            break
-        size -= json_size(details.pop(key)) or 0
-        dropped.append(key)
-    details["_dropped"] = dropped
-    return details
+    # The native budget accounts for escaped names, JSON punctuation and the
+    # dropped-key list. Only byte counts cross the process boundary.
+    keys = list(details)
+    sizes = [
+        (
+            len(json.dumps(key, ensure_ascii=False).encode()),
+            len(json.dumps(details[key], ensure_ascii=False, separators=(",", ":")).encode()),
+        )
+        for key in keys
+    ]
+    try:
+        plan = local_policy("diagnostic_budget", sizes=sizes, limit=DETAILS_MAX_BYTES)
+    except OSError:
+        return None
+    dropped = [keys[index] for index in plan["removed"]]
+    for key in dropped:
+        del details[key]
+    if plan["named"]:
+        details["_dropped"] = dropped[: plan["named"]]
+    return details or None
 
 
 def merge_details(*parts: tuple[str, object]) -> dict[str, Any] | None:
