@@ -8,7 +8,6 @@ import subprocess
 import sys
 import webbrowser
 from typing import TYPE_CHECKING
-from unittest.mock import Mock
 from urllib.parse import urlsplit
 
 import pytest
@@ -90,15 +89,6 @@ def test_packaged_binary_precedes_sibling(tmp_path: Path, monkeypatch: pytest.Mo
     binary.parent.mkdir(parents=True)
     binary.touch()
     assert native.executable("strix-report", "STRIX_REPORT_BIN") == binary
-
-
-def test_report_dispatch_uses_public_namespace(monkeypatch: pytest.MonkeyPatch) -> None:
-    from strix.interface import entrypoint  # noqa: PLC0415
-
-    dispatch = Mock(return_value=0)
-    monkeypatch.setattr(entrypoint, "_run_native", dispatch)
-    assert entrypoint.run_report(["list", "example"]) == 0
-    dispatch.assert_called_once_with(["public-report", "list", "example"])
 
 
 def test_ticket_dispatch_is_scoped_and_requires_the_reporter(

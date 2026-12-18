@@ -9,7 +9,6 @@ import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass, field
-from functools import lru_cache
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
@@ -19,9 +18,7 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.text import Text
 
-from strix.config import load_settings
-from strix.interface.viewer.native import run_native, terminal_stats
-from strix.report.writer import reporter_path
+from strix.interface import terminal_text
 from strix.telemetry import report_error
 from strix.utils.api_spec import detect_spec_format
 
@@ -29,80 +26,10 @@ from strix.utils.api_spec import detect_spec_format
 logger = logging.getLogger(__name__)
 
 
-def _terminal_text(data: bytes) -> Text:
-    output = Text()
-    for value, style in json.loads(data):
-        output.append(value, style=style or None)
-    return output
-
-
-def format_vulnerability_report(report: dict[str, Any]) -> Text:
-    payload = json.dumps({"kind": "finding", "report": report}, default=str).encode()
-    return _terminal_text(run_native([reporter_path(), "format-terminal"], payload))
-
-
-def _llm_usage(report_state: Any) -> dict[str, Any]:
-    if hasattr(report_state, "get_total_llm_usage"):
-        usage = report_state.get_total_llm_usage()
-        return usage if isinstance(usage, dict) else {}
-    usage = getattr(report_state, "run_record", {}).get("llm_usage")
-    return usage if isinstance(usage, dict) else {}
-
-
-def is_subscription_run(report_state: Any) -> bool:
-    """Whether this run uses a model subscription (no metered cost).
-
-    Prefers the run record so it's correct for hydrated/resumed runs; falls back
-    to current settings.
-    """
-    record = getattr(report_state, "run_record", None)
-    if isinstance(record, dict) and record.get("auth_mode"):
-        return record.get("auth_mode") == "subscription"
-    from strix.config import codex
-
-    return codex.auth_mode(load_settings().llm.model) == "subscription"
-
-
-@lru_cache(maxsize=1)
-def _stats_response(binary: str, payload: bytes) -> bytes:
-    # Cache only the last display snapshot, never finding bodies or mutable Rich objects.
-    return terminal_stats(binary, payload)
-
-
-def _stats_text(report_state: Any, *, live: bool, startup_phase: str | None = None) -> Text:
-    if not report_state:
-        return Text()
-    usage = _llm_usage(report_state)
-    fields = ("requests", "input_tokens", "output_tokens", "cost")
-    counters = {key: usage.get(key) for key in fields}
-    details = usage.get("input_tokens_details")
-    if isinstance(details, list):
-        details = details[0] if details else None
-    if isinstance(details, dict):
-        counters["input_tokens_details"] = {"cached_tokens": details.get("cached_tokens")}
-    request: dict[str, Any] = {
-        "kind": "live" if live else "final",
-        "usage": counters,
-        "severities": [item.get("severity") for item in report_state.vulnerability_reports],
-        "subscription": is_subscription_run(report_state),
-    }
-    if live:
-        llm = load_settings().llm
-        request.update(
-            startup_phase=startup_phase,
-            model=llm.model or "unknown",
-            effort_models=list(llm.effort_models or []),
-        )
-    payload = json.dumps(request, default=str).encode()
-    return _terminal_text(_stats_response(reporter_path(), payload))
-
-
-def build_final_stats_text(report_state: Any) -> Text:
-    return _stats_text(report_state, live=False)
-
-
-def build_live_stats_text(report_state: Any, *, startup_phase: str | None = None) -> Text:
-    return _stats_text(report_state, live=True, startup_phase=startup_phase)
+format_vulnerability_report = terminal_text.format_vulnerability_report
+is_subscription_run = terminal_text.is_subscription_run
+build_final_stats_text = terminal_text.build_final_stats_text
+build_live_stats_text = terminal_text.build_live_stats_text
 
 
 def _slugify_for_run_name(text: str, max_length: int = 32) -> str:

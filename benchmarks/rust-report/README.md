@@ -588,3 +588,20 @@ three. The baseline reused its worker and cached escape table.
 | Plain ASCII workspace label | 0.496 | 0.105 |
 | Arabic text with escape and direction override | 0.591 | 0.548 |
 | Session with scope lists | 961.440 | 640.295 |
+
+## Interface display
+
+On Windows with CPython 3.14, the release bindings and the Python adapters
+from `d2ebc591` produced identical results for the two examples below. Each
+number is the median time per call in microseconds over seven alternating
+batches after warmup.
+
+| Operation | Python adapter | Rust extension |
+| --- | ---: | ---: |
+| Check `https://public.example/path` (1,000 calls per batch) | 10,479.682 | 0.308 |
+| Display ten name/ID rows (20 calls per batch) | 1,966.485 | 1,964.300 |
+
+The old URL check started the local policy executable on every call. The
+extension uses the same Rust rules in process. The table test used a new
+120-column Rich console writing to memory for each call and a warm display
+worker. Its timings were effectively unchanged.

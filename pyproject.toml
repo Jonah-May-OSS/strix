@@ -89,6 +89,19 @@ cache-keys = [
   { file = "strix/interface/terminal_text/Cargo.lock" },
   { file = "strix/interface/terminal_text/build.rs" },
   { file = "strix/interface/terminal_text/src/**/*.rs" },
+  { file = "strix/interface/Cargo.toml" },
+  { file = "strix/interface/Cargo.lock" },
+  { file = "strix/interface/build.rs" },
+  { file = "strix/interface/src/**/*.rs" },
+  { file = "strix/interface/viewer/Cargo.toml" },
+  { file = "strix/interface/viewer/Cargo.lock" },
+  { file = "strix/interface/viewer/build.rs" },
+  { file = "strix/interface/viewer/src/**/*.rs" },
+  { file = "strix/interface/cloud/render/Cargo.toml" },
+  { file = "strix/interface/cloud/render/Cargo.lock" },
+  { file = "strix/interface/cloud/render/build.rs" },
+  { file = "strix/interface/cloud/render/src/**/*.rs" },
+  { file = "reporting/src/local/links.rs" },
   { file = "reporting/src/local/terminal.rs" },
   { file = "reporting/src/local/session_display.rs" },
 ]
@@ -107,6 +120,21 @@ packages = ["strix"]
 exclude = [
   "strix/report/**",
   "strix/telemetry/**",
+  "strix/interface/Cargo.*",
+  "strix/interface/build.rs",
+  "strix/interface/src/**",
+  "strix/interface/target/**",
+  "strix/interface/tests/**",
+  "strix/interface/__init__.pyd",
+  "strix/interface/__init__.abi3.so",
+  "strix/interface/viewer/Cargo.*",
+  "strix/interface/viewer/build.rs",
+  "strix/interface/viewer/src/**",
+  "strix/interface/viewer/target/**",
+  "strix/interface/viewer/tests/**",
+  "strix/interface/viewer/__init__.pyd",
+  "strix/interface/viewer/__init__.abi3.so",
+  "strix/interface/cloud/render/**",
   "strix/interface/terminal_text/**",
   "strix/interface/viewer/static/**",
   "strix/interface/viewer/frontend",
@@ -172,6 +200,7 @@ disallow_untyped_decorators = false
 # ============================================================================
 
 [tool.ruff]
+namespace-packages = ["strix/interface", "strix/interface/viewer"]
 target-version = "py312"
 line-length = 100
 extend-exclude = [

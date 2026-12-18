@@ -52,7 +52,14 @@ class CustomBuildHook(BuildHookInterface):  # type: ignore[type-arg]
         cargo = shutil.which("cargo")
         if not cargo:
             raise RuntimeError("Cargo is required to build the native reporting package")
-        for package in ("report", "telemetry", "interface/terminal_text"):
+        for package in (
+            "report",
+            "telemetry",
+            "interface/terminal_text",
+            "interface",
+            "interface/viewer",
+            "interface/cloud/render",
+        ):
             built, extension = _build_bindings(root, cargo, package)
             if version != "editable":
                 build_data["force_include"][str(built)] = f"strix/{package}/{extension}"

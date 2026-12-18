@@ -9,10 +9,8 @@ on:
       - reporting/**
       - strix/report/**
       - strix/telemetry/**
-      - strix/interface/terminal_text/**
-      - strix/interface/viewer/static/**
+      - strix/interface/**
       - scripts/**
-      - strix/interface/tui/**
       - .github/actions/**
       - .github/workflows/binary.yml
   push:
@@ -25,10 +23,8 @@ on:
       - reporting/**
       - strix/report/**
       - strix/telemetry/**
-      - strix/interface/terminal_text/**
-      - strix/interface/viewer/static/**
+      - strix/interface/**
       - scripts/**
-      - strix/interface/tui/**
       - .github/actions/**
       - .github/workflows/binary.yml
   workflow_dispatch:

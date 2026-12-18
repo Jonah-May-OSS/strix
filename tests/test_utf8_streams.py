@@ -44,19 +44,6 @@ def test_force_utf8_streams_lets_rich_print_unicode(monkeypatch: pytest.MonkeyPa
     assert UNICODE_SAMPLE in stderr_bytes.getvalue().decode("utf-8")
 
 
-def test_force_utf8_streams_skips_streams_without_reconfigure(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    stdout = io.StringIO()
-    monkeypatch.setattr(sys, "stdout", stdout)
-    monkeypatch.setattr(sys, "stderr", io.StringIO())
-
-    force_utf8_streams()
-
-    sys.stdout.write(UNICODE_SAMPLE)
-    assert stdout.getvalue() == UNICODE_SAMPLE
-
-
 def test_tui_output_sink_accepts_unicode() -> None:
     with _open_output_sink() as sink:
         assert sink.encoding == "utf-8"

@@ -24,9 +24,9 @@ def test_status_snapshots_do_not_share_mutable_text(monkeypatch: pytest.MonkeyPa
         vulnerability_reports=[{"severity": "high", "title": "private title"}],
     )
     settings = SimpleNamespace(llm=SimpleNamespace(model="sample", effort_models=[]))
-    monkeypatch.setattr(utils, "load_settings", lambda: settings)
+    monkeypatch.setattr("strix.config.load_settings", lambda: settings)
     native = Mock(wraps=reporter.terminal_stats)
-    monkeypatch.setattr(utils, "terminal_stats", native)
+    monkeypatch.setattr(reporter, "terminal_stats", native)
     first = utils.build_live_stats_text(state)
     first.append("modified")
     details["metadata"] = "changed metadata"
@@ -72,7 +72,7 @@ def test_startup_and_statistics_share_one_usage_snapshot(monkeypatch: pytest.Mon
         vulnerability_reports=[],
     )
     settings = SimpleNamespace(llm=SimpleNamespace(model="sample", effort_models=[]))
-    monkeypatch.setattr(utils, "load_settings", lambda: settings)
+    monkeypatch.setattr("strix.config.load_settings", lambda: settings)
     assert utils.build_live_stats_text(state, startup_phase="Starting").plain.startswith(
         "Starting...\n\nModel "
     )

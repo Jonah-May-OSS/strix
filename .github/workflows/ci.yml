@@ -54,7 +54,7 @@ jobs:
           export PYO3_PYTHON="$PWD/.venv/bin/python"
           export PYTHONPATH="$PWD:$("$PYO3_PYTHON" -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
           export CARGO_TARGET_DIR="$PWD/reporting/target/bindings"
-          for package in report telemetry interface/terminal_text; do
+          for package in report telemetry interface/terminal_text interface interface/viewer interface/cloud/render; do
             manifest="strix/$package/Cargo.toml"
             cargo fmt --manifest-path "$manifest" --check
             cargo clippy --manifest-path "$manifest" --locked --all-targets -- -D warnings
@@ -142,6 +142,10 @@ jobs:
           assert [n for n in names if n.startswith("strix/report/")] == ["strix/report/__init__.abi3.so"]
           assert [n for n in names if n.startswith("strix/telemetry/")] == ["strix/telemetry/__init__.abi3.so"]
           assert [n for n in names if n.startswith("strix/interface/terminal_text/")] == ["strix/interface/terminal_text/__init__.abi3.so"]
+          for package in ("interface", "interface/viewer", "interface/cloud/render"):
+              assert f"strix/{package}/__init__.abi3.so" in names
+              assert f"strix/{package}/__init__.py" not in names
+          assert not any(n.startswith("strix/interface/") and n.endswith((".rs", "Cargo.lock", "Cargo.toml")) for n in names)
           assert "strix/bin/DEJAVU-LICENSE.txt" in names, names
           assert not any(name.startswith("strix/interface/viewer/static/") for name in names)
           assert not any(name.startswith("strix/interface/viewer/frontend/") for name in names)
@@ -162,6 +166,11 @@ jobs:
         run: |
           cd /tmp
           strix-smoke/bin/python - <<'PY'
+          from strix.interface.url_safety import is_safe_web_url
+          from strix.interface.viewer.session import start
+          from strix.interface.cloud.render import json_mode
+          assert json_mode(flag=True)
+          assert callable(start) and not is_safe_web_url("javascript:alert(1)")
           from strix.interface.terminal_text import sanitize_terminal_text
           assert sanitize_terminal_text("a\x1b") == r"a\x1b"
           from strix.telemetry import posthog

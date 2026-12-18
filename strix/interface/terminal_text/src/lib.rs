@@ -2,6 +2,7 @@
 //! standalone worker so no process or transport is needed to print a label.
 #[path = "../../../../reporting/src/local/session_display.rs"]
 mod session_display;
+mod status;
 #[path = "../../../../reporting/src/local/terminal.rs"]
 mod terminal;
 
@@ -155,5 +156,6 @@ fn print_account(
 fn terminal_text(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(sanitize_terminal_text, m)?)?;
     m.add_function(wrap_pyfunction!(terminal_markup, m)?)?;
-    m.add_function(wrap_pyfunction!(print_account, m)?)
+    m.add_function(wrap_pyfunction!(print_account, m)?)?;
+    status::register(m)
 }
