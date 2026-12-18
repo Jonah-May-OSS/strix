@@ -17,18 +17,6 @@ def put(directory: Path, rows: list[dict[str, Any]]) -> None:
     tmp.replace(directory / "vulnerabilities.json")
 
 
-@pytest.mark.parametrize(
-    "bad", [b"not-a-tag\t{}\n", b'"1234567890abcdef"\t\n', b'"1234567890abcdef"\t[]\n']
-)
-def test_rejects_invalid_page_frames(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad: bytes
-) -> None:
-    pages = native.ReportReader()
-    monkeypatch.setattr(pages.pipe, "exchange", lambda *_: bad)
-    with pytest.raises(ValueError):
-        pages.document(tmp_path, "/api/findings", {}, None)
-
-
 def test_etags_follow_access_checks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     for name in ("current", "old"):
         directory = tmp_path / name

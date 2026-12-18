@@ -75,6 +75,22 @@ fn namespace_and_completion_privacy() -> PyResult<()> {
                 .extract::<Vec<u8>>()?,
             br#"["list", "example"]"#
         );
+        for name in ["completion", "completions", "report", "ticket"] {
+            let argv = PyList::new(py, ["strix", name, "example"])?;
+            assert_eq!(run_offline(py, &argv)?, Some(7));
+        }
+        let call = mock.getattr("call_args")?;
+        assert_eq!(
+            call.getattr("args")?
+                .get_item(0)?
+                .extract::<Vec<String>>()?,
+            ["reporter", "public-report", "ticket", "example"]
+        );
+        assert_eq!(run_offline(py, &PyList::new(py, ["strix"])?)?, None);
+        assert_eq!(
+            run_offline(py, &PyList::new(py, ["strix", "--help"])?)?,
+            None
+        );
         process.call_method0("stop")?;
         binary.call_method0("stop")?;
         Ok(())

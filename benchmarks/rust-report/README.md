@@ -605,3 +605,12 @@ The old URL check started the local policy executable on every call. The
 extension uses the same Rust rules in process. The table test used a new
 120-column Rich console writing to memory for each call and a warm display
 worker. Its timings were effectively unchanged.
+
+## Saved report reader
+
+On Windows with CPython 3.14, a cached first-page request for a saved report
+with one finding took 655.06 µs with the Python reader at `365f3fdb` and
+617.57 µs with the release Rust binding. These are medians of seven alternating
+batches of 100 requests. Both readers shared a warmed viewer-pages pipe so
+the worker's validator and response bytes could be compared directly. Both
+matched. The timing includes local pipe I/O.

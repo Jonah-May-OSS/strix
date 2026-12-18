@@ -7,6 +7,7 @@ use pyo3::{
 
 #[path = "../../../reporting/src/local/links.rs"]
 mod links;
+mod notices;
 
 #[pyfunction(signature=(value, *, trusted_origin=None, require_trusted_origin=false))]
 fn is_safe_web_url(
@@ -107,6 +108,30 @@ fn run_view(py: Python<'_>, argv: &Bound<'_, PyList>) -> PyResult<i32> {
 }
 
 #[pyfunction]
+fn run_offline(py: Python<'_>, argv: &Bound<'_, PyList>) -> PyResult<Option<i32>> {
+    if argv.len() < 2 {
+        return Ok(None);
+    }
+    let command = argv.get_item(1)?;
+    let args = argv.get_slice(2, argv.len());
+    let code = if command.eq("view")? {
+        if py.import("sys")?.getattr("platform")?.eq("win32")? {
+            force_utf8_streams(py)?;
+        }
+        run_view(py, &args)?
+    } else if command.eq("completion")? || command.eq("completions")? {
+        run_completions(py, &args)?
+    } else if command.eq("report")? {
+        run_report(py, &args)?
+    } else if command.eq("ticket")? {
+        run_report(py, &argv.get_slice(1, argv.len()))?
+    } else {
+        return Ok(None);
+    };
+    Ok(Some(code))
+}
+
+#[pyfunction]
 fn main(py: Python<'_>) -> PyResult<()> {
     py.import("strix.interface.entrypoint")?
         .call_method0("main")?;
@@ -116,6 +141,8 @@ fn main(py: Python<'_>) -> PyResult<()> {
 #[pymodule(gil_used = true)]
 fn interface(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
+    notices::register(m)?;
+    m.add_function(wrap_pyfunction!(run_offline, m)?)?;
     m.add_function(wrap_pyfunction!(main, m)?)?;
     m.add("__all__", ["main"])?;
     m.add_function(wrap_pyfunction!(run_view, m)?)?;

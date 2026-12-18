@@ -5,14 +5,15 @@ from __future__ import annotations
 import atexit
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
 import threading
 import time
 from pathlib import Path
-from typing import IO, Any, Literal, overload
+from typing import Any, Literal, overload
+
+from strix.interface import viewer
 
 
 def executable(name: str, setting: str) -> Path | None:
@@ -64,15 +65,7 @@ def terminal_history(
     return agents, events, skipped, instruction
 
 
-def saved_data(root: Path, kind: str) -> bytes:
-    """Return an authorized snapshot as JSON without loading it into Python objects."""
-    binary = executable("strix-report", "STRIX_REPORT_BIN")
-    if binary is None:
-        raise FileNotFoundError("Install strix-report or configure STRIX_REPORT_BIN")
-    try:
-        return run_native([str(binary), "viewer-data", kind, str(root.absolute())])
-    except subprocess.SubprocessError as exc:
-        raise ValueError("Report unavailable") from exc
+saved_data = viewer.saved_data
 
 
 AUTH_PATH = Path.home() / ".strix" / "viewer-auth.json"
@@ -183,14 +176,7 @@ class _Deadline:
             self.condition.notify()
 
 
-def _asset_frame(line: bytes, stream: IO[bytes]) -> tuple[str, bytes]:
-    mime, _, size = line.rstrip(b"\n").partition(b"\t")
-    if not size.isdigit() or not 0 < int(size) <= 16 * 1024 * 1024:
-        raise ValueError("Invalid asset frame")
-    data = stream.read(int(size))
-    if len(data) != int(size):
-        raise OSError("Truncated asset frame")
-    return mime.decode("ascii"), data
+_asset_frame = viewer._asset_frame
 
 
 class _ReportPipe:
@@ -282,90 +268,7 @@ class DocumentError(ValueError):
         super().__init__("invalid page" if status == 400 else "unknown endpoint")
 
 
-class ReportReader:
-    """Serialize read-only queries over one private pipe and reuse the Rust index."""
-
-    def __init__(self) -> None:
-        self.binary = executable("strix-report", "STRIX_REPORT_BIN")
-        self.pipe = _ReportPipe("viewer-pages")
-
-    def close(self) -> None:
-        self.pipe.close()
-
-    def asset(self, path: str) -> tuple[str, bytes]:
-        if self.binary is None:
-            raise FileNotFoundError("Install the matching strix-report")
-        request = b"asset\t" + json.dumps(path).encode()
-        return self.pipe.exchange(self.binary, request, asset=True)
-
-    def directory(self, default: Path, name: str | None) -> Path | None:
-        if not name:
-            return default
-        if self.binary is None:
-            return None
-        request = b"directory\t" + json.dumps([str(default.absolute().parent), name]).encode()
-        try:
-            path = json.loads(self.pipe.exchange(self.binary, request))
-        except (OSError, ValueError):
-            return None
-        return Path(path) if isinstance(path, str) else None
-
-    def document(
-        self, root: Path, path: str, query: dict[str, list[str]], previous: str | None
-    ) -> tuple[str, bytes | None]:
-        """Forward only document selectors, never cookies, tokens or URL query text."""
-        if self.binary is None:
-            raise FileNotFoundError("Install the matching strix-report")
-        selectors = {key: query[key][0] for key in ("page", "selected", "viewer") if query.get(key)}
-        request = json.dumps(
-            {"root": str(root.absolute()), "path": path, "previous": previous, **selectors}
-        )
-        frame = self.pipe.exchange(self.binary, b"browser\t" + request.encode())
-        if frame in (b"error\t400\n", b"error\t404\n"):
-            raise DocumentError(int(frame.split(b"\t")[1]))
-        return self._decode(frame, previous, path == "/api/vulnerabilities")
-
-    def running(self, root: Path) -> bool:
-        """Keep controls read-only if the saved state cannot be verified."""
-        try:
-            _, data = self.snapshot(root, "runtime", None)
-        except (OSError, ValueError):
-            return False
-        return data == b'{"running":true}'
-
-    def snapshot(self, root: Path, kind: str, previous: str | None) -> tuple[str, bytes | None]:
-        """Return the Rust validator and serialized body without decoding the report."""
-        if self.binary is None:
-            raise FileNotFoundError("Install strix-report or configure STRIX_REPORT_BIN")
-        if kind == "transcript":
-            from strix.interface.tui.approval_history import transcript_frame  # noqa: PLC0415
-
-            frame = transcript_frame(root, previous)
-        else:
-            request = json.dumps(
-                {
-                    "root": str(root.absolute()),
-                    "conditional": True,
-                    "previous": previous,
-                    "kind": kind,
-                }
-            )
-            frame = self.pipe.exchange(self.binary, request.encode())
-        return self._decode(frame, previous, kind == "vulnerabilities")
-
-    def _decode(self, frame: bytes, previous: str | None, array: bool) -> tuple[str, bytes | None]:
-        tag, separator, body = frame.removesuffix(b"\n").partition(b"\t")
-        if not separator or not re.fullmatch(rb'"[0-9a-f]{16}"', tag):
-            self.close()
-            raise ValueError("Invalid report validator")
-        validator = tag.decode("ascii")
-        if not body and previous == validator:
-            return validator, None
-        ends = (b"[", b"]") if array else (b"{", b"}")
-        if not body.startswith(ends[0]) or not body.endswith(ends[1]):
-            self.close()
-            raise ValueError("Invalid report response")
-        return validator, body
+ReportReader = viewer.ReportReader
 
 
 _stats_pipe = _ReportPipe("terminal-stats")
