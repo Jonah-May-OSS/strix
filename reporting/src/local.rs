@@ -1,6 +1,7 @@
 //! One-shot, local-only settings and display policy. Never log the request.
 mod cloud;
 mod config;
+mod layout;
 mod links;
 mod private;
 use crate::Result;
@@ -43,6 +44,22 @@ enum DisplayRequest {
         limit: usize,
     },
     Pagination {
+        meta: Value,
+    },
+    Table {
+        data: layout::Table,
+    },
+    Detail {
+        fields: Vec<(String, bool)>,
+    },
+    Envelope {
+        keys: Vec<(String, bool)>,
+    },
+    ViewSchema {
+        view: String,
+    },
+    Hint {
+        view: String,
         meta: Value,
     },
     Escapes,
@@ -92,6 +109,11 @@ pub fn display(input: impl BufRead, mut output: impl Write) -> Result<()> {
             DisplayRequest::Frequency { records } => cloud::frequency(&records),
             DisplayRequest::Metrics { data, limit } => data.summary(limit),
             DisplayRequest::Pagination { meta } => json!(cloud::pagination(&meta)),
+            DisplayRequest::Table { data } => data.plan(),
+            DisplayRequest::Detail { fields } => layout::detail(&fields),
+            DisplayRequest::Envelope { keys } => json!(layout::envelope(&keys)),
+            DisplayRequest::ViewSchema { view } => layout::view(&view),
+            DisplayRequest::Hint { view, meta } => json!(layout::hint(&view, &meta)),
             DisplayRequest::Escapes => escapes(),
         };
         serde_json::to_writer(&mut output, &reply)?;

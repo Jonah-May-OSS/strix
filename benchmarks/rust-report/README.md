@@ -462,17 +462,23 @@ Run `python benchmarks/rust-report/cloud_display.py` with the project on
 in memory and checks the table and pagination. It makes no service requests.
 
 Five alternating Windows process pairs compared the rendering modules at
-`65d83539` with the Rust display worker in the same Python environment.
+`65d83539` with the native layout worker and deferred imports in the same
+Python environment. An external stopwatch timed each Python invocation.
 
-| Median | Earlier Python rendering | Rust projection with Rich output |
+| Median | Earlier Python rendering | Native layout with Rich output |
 | --- | ---: | ---: |
-| First table after imports | 9.46 ms | 26.15 ms |
-| Subsequent table | 6.40 ms | 6.48 ms |
-| Combined working set after rendering | 53.38 MiB | 59.66 MiB |
+| Whole probe including startup and shutdown | 1,071 ms | 482 ms |
+| First table after imports | 13.02 ms | 22.54 ms |
+| Subsequent table | 7.49 ms | 8.42 ms |
+| Combined working set after rendering | 53.22 MiB | 37.02 MiB |
 
-The process boundary costs time and memory for this small workload. One
-read-only worker handles pagination, row projections and the terminal escape
-table for the CLI session. Each subsequent timing is the median of ten
-renders. The working set includes the Python host and all children and
-can count shared pages twice. Private settings and file writes use their
-own short-lived processes.
+Deferring the HTTP, session and command modules reduced the offline process
+footprint by 30%. A real request still loads its transport. Isolated table
+rendering took longer, particularly the first call that starts the worker.
+The whole probe includes imports and eleven renders. Each subsequent timing
+is the median of ten renders. Working set includes the Python host and all
+children, so shared pages may count twice.
+
+The display worker selects columns, checks which selectors need a separate
+line and caps detail fields from metadata. Rich renders values in the host.
+Private settings and file writes use their own short-lived processes.

@@ -2812,7 +2812,7 @@ def test_token_human_list_shows_lifecycle_status(
                 "repos/usestrix__strix/auth.md",
                 "doc-id",
                 "Repository profile: Profile",
-                "1 policy apply",
+                "1 policy applies",
             ),
             ("org-secret", "profile-secret", "policy-secret", "nested field"),
         ),
@@ -3380,7 +3380,7 @@ def test_trace_human_view_summarizes_events_and_preserves_selector(
     assert "scans trace-event scan-id EVENT_ID" in output
     normalized_output = " ".join(output.replace("`", "").split())
     assert "same trace command with --cursor next-secret" in normalized_output
-    assert "keep its --agent-id, --tool-name, and --limit options" in normalized_output
+    assert "Keep its --agent-id, --tool-name, and --limit options" in normalized_output
     assert "Older trace events remain available." in normalized_output
 
 
