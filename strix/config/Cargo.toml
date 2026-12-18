@@ -1,0 +1,21 @@
+[package]
+name = "strix-config"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "config"
+crate-type = ["cdylib", "rlib"]
+
+[profile.release]
+strip = true
+
+[dependencies]
+pyo3 = { version = "0.27.2", features = ["abi3-py312"] }
+
+[dev-dependencies]
+pyo3 = { version = "0.27.2", features = ["auto-initialize"] }
+
+[build-dependencies]
+pyo3-build-config = "0.27.2"

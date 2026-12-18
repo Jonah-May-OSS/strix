@@ -154,6 +154,26 @@ cache-keys = [
   { file = "strix/interface/tui/live_view/Cargo.lock" },
   { file = "strix/interface/tui/live_view/build.rs" },
   { file = "strix/interface/tui/live_view/src/**/*.rs" },
+  { file = "strix/core/paths/Cargo.toml" },
+  { file = "strix/core/paths/Cargo.lock" },
+  { file = "strix/core/paths/build.rs" },
+  { file = "strix/core/paths/src/**/*.rs" },
+  { file = "strix/utils/resource_paths/Cargo.toml" },
+  { file = "strix/utils/resource_paths/Cargo.lock" },
+  { file = "strix/utils/resource_paths/build.rs" },
+  { file = "strix/utils/resource_paths/src/**/*.rs" },
+  { file = "strix/utils/local_policy/Cargo.toml" },
+  { file = "strix/utils/local_policy/Cargo.lock" },
+  { file = "strix/utils/local_policy/build.rs" },
+  { file = "strix/utils/local_policy/src/**/*.rs" },
+  { file = "strix/config/loader/Cargo.toml" },
+  { file = "strix/config/loader/Cargo.lock" },
+  { file = "strix/config/loader/build.rs" },
+  { file = "strix/config/loader/src/**/*.rs" },
+  { file = "strix/config/Cargo.toml" },
+  { file = "strix/config/Cargo.lock" },
+  { file = "strix/config/build.rs" },
+  { file = "strix/config/src/**/*.rs" },
   { file = "reporting/src/local/links.rs" },
   { file = "reporting/src/local/terminal.rs" },
   { file = "reporting/src/local/session_display.rs" },
@@ -198,6 +218,17 @@ exclude = [
   "strix/interface/cloud/workspaces/**",
   "strix/interface/tui/approval_history/**",
   "strix/interface/tui/live_view/**",
+  "strix/core/paths/**",
+  "strix/utils/resource_paths/**",
+  "strix/utils/local_policy/**",
+  "strix/config/loader/**",
+  "strix/config/Cargo.*",
+  "strix/config/build.rs",
+  "strix/config/src/**",
+  "strix/config/target/**",
+  "strix/config/tests/**",
+  "strix/config/__init__.pyd",
+  "strix/config/__init__.abi3.so",
   "strix/interface/resume_picker/**",
   "strix/interface/viewer/native/**",
   "strix/interface/tui/Cargo.*",
@@ -279,7 +310,7 @@ disallow_untyped_decorators = false
 # ============================================================================
 
 [tool.ruff]
-namespace-packages = ["strix/interface", "strix/interface/viewer", "strix/interface/tui", "strix/interface/tui/backend"]
+namespace-packages = ["strix/config", "strix/interface", "strix/interface/viewer", "strix/interface/tui", "strix/interface/tui/backend"]
 target-version = "py312"
 line-length = 100
 extend-exclude = [

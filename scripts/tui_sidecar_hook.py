@@ -72,6 +72,11 @@ class CustomBuildHook(BuildHookInterface):  # type: ignore[type-arg]
             "interface/tui",
             "interface/tui/backend",
             "interface/tui/live_view",
+            "core/paths",
+            "utils/resource_paths",
+            "utils/local_policy",
+            "config/loader",
+            "config",
         ):
             built, extension = _build_bindings(root, cargo, package)
             if version != "editable":
