@@ -12,6 +12,8 @@ use std::{
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Action {
     Read,
+    Status,
+    Scopes { fields: Map<String, Value> },
     Save { record: Map<String, Value> },
     Remove,
 }
@@ -54,6 +56,25 @@ fn valid(record: &Value, subscription: bool) -> bool {
     }
 }
 
+fn status(data: &Map<String, Value>) -> Value {
+    let mut public = json!({
+        "signed_in":true,
+        "email":data.get("email").and_then(Value::as_str).unwrap_or("unknown"),
+        "organization_id":data.get("organization_id").and_then(Value::as_str),
+        "organization_name":data.get("organization_name").and_then(Value::as_str),
+        "expires_at":data.get("expires_at").filter(|value| value.is_number() || value.as_str().is_some_and(|s| !s.is_empty())),
+        "scopes":data.get("scopes").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>()
+    });
+    if let Some(url) = data
+        .get("app_url")
+        .and_then(Value::as_str)
+        .filter(|url| !url.is_empty())
+    {
+        public["app_url"] = json!(url);
+    }
+    json!({"record":{"public":public,"scope_profile":data.get("scope_profile").and_then(Value::as_str)}})
+}
+
 pub(super) fn apply(path: &Path, action: Action) -> io::Result<Value> {
     if !path.is_absolute() {
         return Err(io::ErrorKind::InvalidInput.into());
@@ -63,14 +84,40 @@ pub(super) fn apply(path: &Path, action: Action) -> io::Result<Value> {
         Some("platform-auth.json") => false,
         _ => return Err(io::ErrorKind::InvalidInput.into()),
     };
+    if subscription && matches!(action, Action::Status | Action::Scopes { .. }) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
     let mut data = match load(path) {
         Ok(map) => map,
-        Err(_) if matches!(action, Action::Read) => return Ok(Value::Null),
+        Err(_) if matches!(action, Action::Read | Action::Status) => return Ok(Value::Null),
         // A platform profile owns its whole file. Never discard unknown sibling providers.
         Err(e) if !subscription && e.kind() == io::ErrorKind::InvalidData => Map::new(),
         Err(e) => return Err(e),
     };
     match action {
+        Action::Status | Action::Scopes { .. } => {
+            if !data
+                .get("api_token")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty())
+            {
+                return Ok(Value::Null);
+            }
+            let Action::Scopes { fields } = action else {
+                return Ok(status(&data));
+            };
+            for (name, value) in fields {
+                match name.as_str() {
+                    "scope_profile" if value.is_string() => (),
+                    "scopes" | "requested_scopes" | "scope_ceiling"
+                        if value
+                            .as_array()
+                            .is_some_and(|items| items.iter().all(Value::is_string)) => {}
+                    _ => return Err(io::ErrorKind::InvalidInput.into()),
+                }
+                data.insert(name, value);
+            }
+        }
         Action::Read => {
             let record = if subscription {
                 data.remove("codex").unwrap_or_default()

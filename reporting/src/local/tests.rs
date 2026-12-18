@@ -509,3 +509,43 @@ fn profiles_do_not_follow_symlinks() -> Result<()> {
     fs::remove_dir_all(dir)?;
     Ok(())
 }
+
+#[test]
+fn status_and_scope_updates_never_return_a_bearer() -> Result<()> {
+    use profiles::{apply, Action::*};
+    let dir = temp();
+    let path = dir.join("platform-auth.json");
+    let scopes = |value: Value| Scopes {
+        fields: value.as_object().unwrap().clone(),
+    };
+    let changes =
+        json!({"scope_profile":"minimal","scopes":["read"],"scope_ceiling":["read","write"]});
+    assert_eq!(apply(&path, scopes(changes.clone()))?, Value::Null);
+    assert!(!path.exists());
+    let record = json!({"api_token":"private","organization_id":"org","other":"private","email":{"secret":"private"}});
+    apply(
+        &path,
+        Save {
+            record: record.as_object().unwrap().clone(),
+        },
+    )?;
+    assert_eq!(apply(&path, scopes(changes))?, Value::Null);
+    let reply = apply(&path, Status)?;
+    assert!(!reply.to_string().contains("private"));
+    assert_eq!(
+        reply["record"]["public"],
+        json!({"organization_id":"org","organization_name":null,"email":"unknown","signed_in":true,"expires_at":null,"scopes":["read"]})
+    );
+    assert_eq!(reply["record"]["scope_profile"], "minimal");
+    for invalid in [
+        json!({"api_token":"different"}),
+        json!({"scopes":[{}]}),
+        json!({"scope_profile":55}),
+    ] {
+        assert!(apply(&path, scopes(invalid)).is_err());
+    }
+    assert_eq!(apply(&path, Read)?["record"]["api_token"], "private");
+    assert!(apply(&dir.join("subscription-auth.json"), Status).is_err());
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}

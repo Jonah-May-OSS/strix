@@ -11,7 +11,7 @@ from rich.markup import escape
 import strix.interface.cloud.http as http  # noqa: PLR0402
 from strix.interface.cloud.arguments import CloudArgumentParser
 from strix.interface.cloud.render import emit, json_mode
-from strix.interface.platform_cli import read_record, save_record
+from strix.interface.platform_cli import update_scope_metadata
 from strix.interface.terminal_text import sanitize_terminal_text
 
 
@@ -117,16 +117,16 @@ def _run_scopes_set(console: Console, argv: list[str]) -> int:
         return _error(console, http.CloudError("invalid CLI session response"), as_json=as_json)
     result = cast("dict[str, Any]", payload)
     if not external:
-        stored = read_record()
-        if stored is not None:
-            stored.update(
-                {
-                    key: result[key]
-                    for key in ("scopes", "requested_scopes", "scope_ceiling", "scope_profile")
-                    if key in result
-                }
+        try:
+            update_scope_metadata(result)
+        except OSError:
+            return _error(
+                console,
+                http.CloudError(
+                    "Session changed remotely, but local scope metadata could not be saved."
+                ),
+                as_json=as_json,
             )
-            save_record(stored)
     if as_json:
         emit(console, result, as_json=True)
     else:

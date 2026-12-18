@@ -94,6 +94,11 @@ def save_record(record: dict[str, Any]) -> None:
     profile(AUTH_PATH, "save", record=record)
 
 
+def update_scope_metadata(result: dict[str, Any]) -> None:
+    keys = ("scopes", "requested_scopes", "scope_ceiling", "scope_profile")
+    profile(AUTH_PATH, "scopes", fields={k: result[k] for k in keys if k in result})
+
+
 def logout() -> bool:
     try:
         profile(AUTH_PATH, "remove")
@@ -685,28 +690,21 @@ def _status(console: Console, argv: list[str]) -> int:  # noqa: PLR0912
         return exc.code if isinstance(exc.code, int) else 2
 
     as_json = bool(args.json) or not sys.stdout.isatty()
-    record = read_record()
-    if record is None:
+    status = profile(AUTH_PATH, "status")
+    if status is None:
         if as_json:
             sys.stdout.write(json.dumps({"signed_in": False, "error": "Not signed in"}) + "\n")
             return 1
         console.print("[yellow]Not signed in.[/] Run [bold]strix cloud login[/] to sign in.")
         return 1
-    email = record.get("email", "unknown")
-    organization = record.get("organization_name") or record.get("organization_id", "")
-    expires_at = record.get("expires_at", "")
+    record = status["public"]
     if as_json:
-        payload = {
-            "signed_in": True,
-            "email": email,
-            "organization_id": record.get("organization_id"),
-            "organization_name": record.get("organization_name"),
-            "scopes": record.get("scopes", []),
-            "expires_at": expires_at or None,
-            **({"app_url": record["app_url"]} if record.get("app_url") else {}),
-        }
-        sys.stdout.write(json.dumps(payload, indent=2, default=str) + "\n")
+        sys.stdout.write(json.dumps(record, indent=2) + "\n")
         return 0
+    email = record["email"]
+    organization = record["organization_name"] or record["organization_id"]
+    expires_at = record["expires_at"]
+    record["scope_profile"] = status["scope_profile"]
     console.print(f"[green]Signed in[/] as [bold]{_terminal_markup(email)}[/]")
     if organization:
         console.print(f"  Workspace: {_terminal_markup(organization)}")
@@ -757,15 +755,15 @@ def _logout(console: Console, argv: list[str]) -> int:  # noqa: PLR0911, PLR0912
     except SystemExit as exc:
         return exc.code if isinstance(exc.code, int) else 2
     as_json = bool(args.json) or not sys.stdout.isatty()
-    if read_record() is None and not AUTH_PATH.exists():
+    if not AUTH_PATH.exists():
         if as_json:
             sys.stdout.write(json.dumps({"signed_in": False, "removed": False}) + "\n")
             return 0
         console.print("[yellow]Not signed in.[/]")
         return 0
-    record = read_record()
+    record = None if args.local_only else read_record()
     remotely_revoked = False
-    if record is not None and not args.local_only:
+    if record is not None:
         remotely_revoked, revoke_error = _revoke_stored_session(record)
         if revoke_error:
             return _print_logout_failure(console, revoke_error, as_json=as_json)
