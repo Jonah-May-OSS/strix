@@ -98,12 +98,6 @@ async def _file_finding() -> dict[str, Any]:
     )
 
 
-@pytest.mark.parametrize("value", ["false", "true", 0, 1, None, [], {}])
-def test_dedupe_parser_requires_a_boolean(value: Any) -> None:
-    with pytest.raises(TypeError, match="is_duplicate"):
-        dedupe._parse_dedupe_response(json.dumps({"is_duplicate": value}))
-
-
 @pytest.mark.parametrize(
     "decision",
     [

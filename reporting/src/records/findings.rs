@@ -41,7 +41,7 @@ const DEPENDENCIES: [(&str, &str); 4] = [
     ("code_locations", "fix_verification"),
 ];
 
-fn present(v: &Value) -> bool {
+pub(super) fn present(v: &Value) -> bool {
     match v {
         Value::Null => false,
         Value::String(s) => !s.is_empty(),

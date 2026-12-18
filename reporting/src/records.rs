@@ -1,4 +1,5 @@
 //! Private application storage for run.json and spreadsheet-safe report rows.
+mod comparison;
 mod findings;
 mod provenance;
 mod publication;
@@ -178,6 +179,9 @@ fn handle(request: &str) -> io::Result<String> {
     let (op, input) = request.split_once('\t').ok_or(invalid)?;
     match op {
         "read" => read(&path(input)?),
+        "report-compare" | "report-decision" => {
+            comparison::request(op, input).map_err(|e| io::Error::other(e.to_string()))
+        }
         "finding-read" | "finding-create" | "finding-next" | "finding-revise"
         | "finding-deletion" => {
             findings::request(op, input).map_err(|e| io::Error::other(e.to_string()))
