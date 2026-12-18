@@ -234,6 +234,11 @@ fn run(mut args: Vec<String>) -> Result<()> {
         {
             return local::run(io::stdin().lock(), io::stdout().lock());
         }
+        Some("update-download")
+            if args.len() == 1 && !io::stdin().is_terminal() && !io::stdout().is_terminal() =>
+        {
+            return updates::download::run(io::stdin().lock(), io::stdout().lock());
+        }
         Some("update-metadata")
             if args.len() == 1 && !io::stdin().is_terminal() && !io::stdout().is_terminal() =>
         {

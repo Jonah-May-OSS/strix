@@ -14,6 +14,8 @@ Strix is an open-source security assessment application. This [community fork](h
 | Use the full CLI, interactive terminal or authenticated viewer | [Build this fork from source](#build-this-fork). The CLI includes the reporter through `strix report`. |
 | Use the original hosted service or upstream release | See the [upstream documentation](https://docs.strix.ai/). The upstream installer and PyPI package may differ from this fork. |
 
+The full CLI still checks upstream GitHub releases for binary updates and PyPI for package updates. To stay on this fork, set `STRIX_NO_UPDATE_CHECK=1` and rebuild from source. Binary updates require a published SHA-256 digest matching the download. The isolated downloader prefers hybrid TLS and requires it with `STRIX_REQUIRE_PQC=1`. With a custom HTTPS proxy or CA bundle configured, use a manual update.
+
 ### Try the portable reporter
 
 Choose a trusted `main` build in [Portable reports](https://github.com/Jonah-May-OSS/strix/actions/workflows/portable-reports.yml). Download the artifact for your OS, extract the outer ZIP, then [verify and unpack the inner archive](reporting/README.md#portable-packages). Choose **Unicode** for multilingual PDFs. **Compact** omits the embedded font and prints unsupported characters as Unicode escapes.
@@ -84,7 +86,7 @@ The terminal and web viewer share a read-only Rust transcript reader. The termin
 
 | Component | Responsibility |
 | --- | --- |
-| [Rust](reporting/src/) | Viewer sessions, reporting and accounting, cloud report summaries, settings persistence, link validation, telemetry delivery, update metadata, completions and saved transcript replay |
+| [Rust](reporting/src/) | Viewer sessions, reporting and accounting, cloud report summaries, settings persistence, link validation, telemetry delivery, release checks and verification, completions and saved transcript replay |
 | [Python](strix/) | Application lifecycle, authentication, run state and integration with native tools |
 | [Go](strix/interface/tui/) | Full-screen terminal interface |
 

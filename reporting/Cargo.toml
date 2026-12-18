@@ -40,3 +40,10 @@ panic = "abort"
 [target."cfg(unix)".dependencies]
 signal-hook = "0.3"
 libc = "0.2"
+
+[target."cfg(windows)".dependencies]
+zip = { version = "8.6", default-features = false, features = ["deflate-flate2"] }
+
+[target."cfg(not(windows))".dependencies]
+flate2 = "1"
+tar = { version = "0.4.47", default-features = false }

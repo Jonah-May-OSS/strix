@@ -1,7 +1,7 @@
-import hashlib
 import io
 import json
 import platform
+import sys
 import time
 from pathlib import Path
 
@@ -156,10 +156,48 @@ def test_restart_env_restores_library_paths(monkeypatch: pytest.MonkeyPatch) -> 
     assert "DYLD_LIBRARY_PATH" not in env
 
 
-def test_sha256_file(tmp_path: Path) -> None:
-    path = tmp_path / "blob"
-    path.write_bytes(b"strix")
-    assert update_check._sha256_file(path) == hashlib.sha256(b"strix").hexdigest()
+def test_update_worker_protocol(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    for name in ("HTTPS_PROXY", "ALL_PROXY", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE"):
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.lower(), raising=False)
+    monkeypatch.setenv("STRIX_REQUIRE_PQC", "1")
+    monkeypatch.setattr(update_check, "executable", lambda *_: tmp_path / "report")
+    monkeypatch.setattr(update_check, "is_binary_install", lambda: True)
+
+    def worker(command: list[str], data: bytes, *, timeout: int) -> bytes:
+        assert command == [str(tmp_path / "report"), "update-download"]
+        assert json.loads(data) == {"operation": "latest", "binary": True, "strict": True}
+        assert timeout == 10
+        return b'{"version":"2.0"}'
+
+    monkeypatch.setattr(update_check, "run_native", worker)
+    assert update_check._fetch_latest_version() == "2.0"
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid")
+    assert update_check._fetch_latest_version() is None
+
+
+@pytest.mark.parametrize("verified", [False, True])
+def test_publish_only_verified_release(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, verified: bool
+) -> None:
+    current = tmp_path / "app"
+    current.write_bytes(b"original")
+    monkeypatch.setattr(sys, "executable", str(current))
+
+    def download(operation: str, *, directory: str, **_: str) -> dict[str, bool]:
+        assert operation == "stage"
+        (Path(directory) / "strix.new").write_bytes(b"updated")
+        return {"staged": verified}
+
+    monkeypatch.setattr(update_check, "_download", download)
+    if verified:
+        update_check._download_and_replace("2.0", "linux-arm64", Console(file=io.StringIO()))
+        assert current.read_bytes() == b"updated"
+    else:
+        with pytest.raises(RuntimeError, match="Missing verified"):
+            update_check._download_and_replace("2.0", "linux-arm64", Console(file=io.StringIO()))
+        assert current.read_bytes() == b"original"
+    assert all(item.is_file() for item in tmp_path.iterdir())
 
 
 def test_self_update_uses_linux_arm64_release(monkeypatch: pytest.MonkeyPatch) -> None:

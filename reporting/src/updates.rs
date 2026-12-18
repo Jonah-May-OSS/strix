@@ -10,6 +10,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+pub mod download;
+
 const DAY: f64 = 86400.0;
 
 #[derive(Deserialize)]
