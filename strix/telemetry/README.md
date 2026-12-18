@@ -23,3 +23,7 @@ names can appear in telemetry. Avoid putting secrets or identifying information 
 The isolated reporter skips delivery when unavailable or when a configured HTTPS proxy
 or Requests CA bundle would be bypassed. It disables redirects, prefers hybrid TLS and
 requires hybrid key exchange when STRIX_REQUIRE_PQC=1. Delivery failures are nonfatal.
+
+The standalone viewer reads the telemetry preference at launch. Its Rust worker
+queues at most 16 pending events. Events can be dropped when the queue is full
+or when the viewer exits. Viewing a report never waits for analytics delivery.

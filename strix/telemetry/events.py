@@ -36,23 +36,36 @@ def _enabled() -> bool:
     return load_settings().telemetry.enabled
 
 
+def analytics_context() -> dict[str, Any] | None:
+    """Pass only approved process metadata to a native worker."""
+    try:
+        mode = os.getenv("STRIX_REQUIRE_PQC", "0")
+        if mode not in {"0", "1"} or not _enabled():
+            return None
+        # An isolated worker cannot honor custom proxies or CA bundles.
+        if any(
+            os.getenv(key) or os.getenv(key.lower())
+            for key in ("HTTPS_PROXY", "ALL_PROXY", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE")
+        ):
+            return None
+        return {
+            "enabled": True,
+            "session": SESSION_ID,
+            "strict": mode == "1",
+            "properties": base_props(),
+        }
+    except Exception:  # noqa: BLE001 - fail closed on unavailable settings
+        return None
+
+
 class Analytics:
     def __init__(self, destination: Literal["posthog", "scarf"]) -> None:
         self.destination = destination
 
     def _send(self, event: str, properties: dict[str, Any]) -> bool:
         try:
-            if not _enabled():
-                return False
-            mode = os.getenv("STRIX_REQUIRE_PQC", "0")
-            if mode not in {"0", "1"}:
-                return False
-            # The isolated child cannot inherit proxy or trust-store settings.
-            # Never bypass a configured network boundary for optional analytics.
-            if any(
-                os.getenv(key) or os.getenv(key.lower())
-                for key in ("HTTPS_PROXY", "ALL_PROXY", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE")
-            ):
+            context = analytics_context()
+            if context is None:
                 return False
             binary = executable("strix-report", "STRIX_REPORT_BIN")
             if binary is None:
@@ -62,11 +75,9 @@ class Analytics:
             payload = json.dumps(
                 {
                     "destination": self.destination,
-                    "session": SESSION_ID,
-                    "enabled": True,
-                    "strict": mode == "1",
+                    **context,
                     "event": event,
-                    "properties": {**base_props(), **properties},
+                    "properties": {**context["properties"], **properties},
                 },
                 allow_nan=False,
             ).encode()

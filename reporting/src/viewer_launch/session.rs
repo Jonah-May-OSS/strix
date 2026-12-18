@@ -1,5 +1,5 @@
 //! Authenticated saved-run HTTP host. No control callbacks or scan runtime.
-use crate::{approval_history, history, relay, viewer_auth, Result};
+use crate::{analytics, approval_history, history, relay, viewer_auth, Result};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -20,12 +20,13 @@ struct Options {
     args: Vec<String>,
     private_dir: PathBuf,
     transcript: Option<PathBuf>,
-    telemetry: bool,
+    analytics: Option<analytics::ViewerContext>,
     pqc: String,
 }
 
 struct Session {
     options: Options,
+    events: Option<analytics::ViewerEvents>,
     base: PathBuf,
     run: PathBuf,
     cookie: String,
@@ -319,23 +320,8 @@ impl Session {
         let text = |name: &str| body[name].as_str().unwrap_or_default().trim().to_owned();
         match path {
             "/api/event" => {
-                if self.options.telemetry {
-                    let event = text("event");
-                    let msg = match event.as_str() {
-                        "cta_clicked" => {
-                            Some(json!({"event":event,"cta":text("cta"),"surface":text("surface")}))
-                        }
-                        "email_submitted"
-                        | "email_verified"
-                        | "report_sent"
-                        | "work_email_required" => {
-                            Some(json!({"event":event,"purpose":text("purpose")}))
-                        }
-                        _ => None,
-                    };
-                    if let Some(value) = msg {
-                        let _ = emit(value);
-                    }
+                if let Some(events) = &self.events {
+                    events.interaction(&body);
                 }
                 response(204, "text/plain", Vec::new())
             }
@@ -381,8 +367,10 @@ impl Session {
                 self.relay(|url, strict| {
                     let result = relay::contact(url, strict, action);
                     if result["ok"] == true {
-                        if path == "/api/feedback" && self.options.telemetry {
-                            let _ = emit(json!({"event":"feedback_submitted"}));
+                        if path == "/api/feedback" {
+                            if let Some(events) = &self.events {
+                                events.feedback();
+                            }
                         }
                         if path == "/api/auth/otp/verify" {
                             return json!({"verified":true,"email":result["email"]});
@@ -408,7 +396,8 @@ impl Session {
 
 pub fn run() -> Result<()> {
     let mut lines = io::stdin().lock().lines();
-    let options: Options = serde_json::from_str(&lines.next().ok_or("missing viewer options")??)?;
+    let mut options: Options =
+        serde_json::from_str(&lines.next().ok_or("missing viewer options")??)?;
     let base = std::env::current_dir()?.join("strix_runs");
     let mut plan = super::launch(&base, &options.args)?;
     let Some(name) = plan["run"].as_str() else {
@@ -442,6 +431,10 @@ pub fn run() -> Result<()> {
     let state = Arc::new(Session {
         base,
         run,
+        events: options
+            .analytics
+            .take()
+            .and_then(|ctx| ctx.start(plan["live"] == true)),
         options,
         cookie: format!("strix_viewer_session_{}", bound.port()),
         token,

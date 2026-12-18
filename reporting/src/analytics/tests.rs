@@ -166,3 +166,47 @@ fn viewer_events_reject_free_text_and_addresses() {
     .unwrap();
     assert_eq!(p["purpose"], "report");
 }
+
+#[test]
+fn viewer_queues_only_approved_interactions_without_blocking() {
+    let context = ViewerContext {
+        session: "0123456789abcdef".into(),
+        enabled: true,
+        strict: true,
+        properties: json!({"os":"linux"}),
+    };
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let events = ViewerEvents { context, tx };
+    events.interaction(&json!({"event":"scan_started"}));
+    events.interaction(&json!({"event":"feedback_submitted"}));
+    assert!(rx.try_recv().is_err());
+    events.interaction(&json!({"event":"cta_clicked","cta":"export","session":"private","email":"private","strict":false}));
+    events.feedback();
+    let r = rx.try_recv().unwrap();
+    assert!(r.strict);
+    assert_eq!(r.event, "viewer_cta_clicked");
+    assert_eq!(r.session, "0123456789abcdef");
+    assert_eq!(
+        properties(&r).unwrap(),
+        json!({"cta":"export","os":"linux"})
+    );
+    assert!(rx.try_recv().is_err());
+    events.interaction(&json!({"event":"email_verified","purpose":"verify","email":"private"}));
+    assert_eq!(
+        properties(&rx.try_recv().unwrap()).unwrap(),
+        json!({"purpose":"verify","os":"linux"})
+    );
+    events.feedback();
+    assert_eq!(rx.try_recv().unwrap().event, "viewer_feedback_submitted");
+}
+
+#[test]
+fn disabled_viewer_has_no_sender() {
+    let context = ViewerContext {
+        session: "0123456789abcdef".into(),
+        enabled: false,
+        strict: false,
+        properties: json!({}),
+    };
+    assert!(context.start(false).is_none());
+}

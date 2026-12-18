@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -9,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from strix.interface.viewer import session
 from strix.telemetry import events, posthog, scarf
 
 
@@ -96,3 +98,27 @@ def test_end_retries_failure_and_suppresses_duplicate(
     assert len(calls) == 1
     assert calls[0]["data"]["properties"]["exit_reason"] == "user_exit"
     assert "private" not in repr(calls)
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_standalone_viewer_passes_only_startup_context(
+    calls: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    enabled: bool,
+) -> None:
+    monkeypatch.setenv("STRIX_TELEMETRY", "1" if enabled else "0")
+    output = io.BytesIO(
+        b'{"banner":"test","url":"local","state_label":"saved","open_browser":false,"live":false}\n'
+    )
+    request = io.BytesIO()
+    child = SimpleNamespace(stdout=output, stdin=request, wait=lambda: 0)
+    assert session._host(child, []) == 0
+    config = json.loads(request.getvalue())
+    if enabled:
+        assert set(config["analytics"]) == {"enabled", "strict", "session", "properties"}
+        assert config["analytics"]["strict"]
+        assert set(config["analytics"]["properties"]) == {"os", "arch", "python", "strix_version"}
+    else:
+        assert config["analytics"] is None
+    assert not calls

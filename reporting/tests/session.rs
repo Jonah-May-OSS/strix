@@ -76,7 +76,7 @@ impl Viewer {
             link: String::new(),
             cookie: String::new(),
         };
-        let options = json!({"args":["example","--port",port.to_string(),"--no-open"],"private_dir":viewer.dir,"telemetry":true,"pqc":"1"});
+        let options = json!({"args":["example","--port",port.to_string(),"--no-open"],"private_dir":viewer.dir,"analytics":null,"pqc":"1"});
         viewer.send(options);
         let plan = viewer.message();
         assert_eq!(plan["open_browser"], false);
@@ -228,10 +228,8 @@ fn bounded_input_private_events_and_pipe_shutdown() {
         .status,
         204
     );
-    assert_eq!(
-        v.message(),
-        json!({"event":"email_verified","purpose":"history"})
-    );
+    // The next launcher message must be the relay settings request below.
+    // Viewer interactions and any sensitive fields stay off the launcher pipe.
     v.send(json!("http://invalid.example"));
     let result = v.post(
         "/api/auth/otp/start",

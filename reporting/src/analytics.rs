@@ -283,5 +283,79 @@ pub fn run(reader: impl Read, mut writer: impl Write) -> Result<()> {
     Ok(())
 }
 
+/// Only the local launcher supplies the context. Browser events never choose
+/// the destination, TLS mode, session ID, or arbitrary metadata fields.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ViewerContext {
+    session: String,
+    enabled: bool,
+    strict: bool,
+    properties: Value,
+}
+
+pub(crate) struct ViewerEvents {
+    context: ViewerContext,
+    tx: std::sync::mpsc::SyncSender<Request>,
+}
+
+impl ViewerContext {
+    pub(crate) fn start(self, live: bool) -> Option<ViewerEvents> {
+        if !self.enabled || !self.properties.is_object() {
+            return None;
+        }
+        let (tx, rx) = std::sync::mpsc::sync_channel(16);
+        std::thread::Builder::new()
+            .name("viewer-analytics".into())
+            .spawn(move || {
+                for request in rx {
+                    let _ = submit(request, deliver);
+                }
+            })
+            .ok()?;
+        let events = ViewerEvents { context: self, tx };
+        events.queue("viewer_opened", json!({"source":"cli","live":live}));
+        Some(events)
+    }
+}
+
+impl ViewerEvents {
+    fn queue(&self, event: &str, fields: Value) {
+        let mut props = self.context.properties.clone();
+        if let (Some(dst), Value::Object(src)) = (props.as_object_mut(), fields) {
+            dst.extend(src);
+            let _ = self.tx.try_send(Request {
+                destination: Destination::Posthog,
+                event: event.to_owned(),
+                properties: props,
+                enabled: self.context.enabled,
+                session: self.context.session.clone(),
+                strict: self.context.strict,
+            });
+        }
+    }
+    pub(crate) fn interaction(&self, body: &Value) {
+        let Some(name) = body["event"].as_str().map(str::trim) else {
+            return;
+        };
+        let field = |k: &str| body[k].as_str().unwrap_or_default().trim();
+        match name {
+            "cta_clicked" => self.queue(
+                "viewer_cta_clicked",
+                json!({"cta":field("cta"),"surface":field("surface")}),
+            ),
+            "email_submitted" | "email_verified" | "report_sent" | "work_email_required" => self
+                .queue(
+                    &format!("viewer_{name}"),
+                    json!({"purpose":field("purpose")}),
+                ),
+            _ => {}
+        }
+    }
+    pub(crate) fn feedback(&self) {
+        self.queue("viewer_feedback_submitted", json!({}));
+    }
+}
+
 #[cfg(test)]
 mod tests;

@@ -45,13 +45,25 @@ pie title Challenge Outcomes (104 Total)
 
 ## Local reporting performance
 
-Run `uv run --frozen pytest -q -s tests/test_reporting_performance.py` on Linux.
-The existing CI pytest matrix runs these checks on Python 3.12 and 3.14.
-Each test starts three fresh interpreters and measures the median elapsed time
-from just before the reporting imports through completion, plus peak process
-RSS from Linux `VmHWM`. Ticket previews must stay below 1 second and 64 MiB.
-Encrypted PDF generation must stay below 3 seconds and 150 MiB. The tests also
-reject imports of the main CLI, viewer server and model clients.
+Set `STRIX_REPORT_BIN` to the absolute path of the matching release reporter
+and `STRIX_TELEMETRY=0`. Run
+`uv run --frozen pytest -q -s tests/test_reporting_performance.py`
+on Linux, Windows or macOS.
+
+Each check starts three fresh interpreters and takes the median time from
+just before imports through completion. The memory budget applies to the
+Python host alone. It uses Linux VmHWM, Windows PeakWorkingSetSize or
+macOS ru_maxrss. Separate process-tree measurements appear in the
+[offline benchmark](rust-report/README.md).
+
+| Operation | Time budget | Host peak memory budget |
+| --- | ---: | ---: |
+| Cached update notification | 1 s | 64 MiB |
+| Ticket preview | 1 s | 64 MiB |
+| Encrypted PDF | 3 s | 150 MiB |
+| Report publication | 3 s | 64 MiB |
+
+The probes also reject imports of the main CLI, viewer server and model clients.
 
 ### Packaging trade-off
 

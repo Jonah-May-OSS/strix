@@ -8,23 +8,8 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
 
 from strix.interface.viewer import native
-
-
-def _event(message: dict[str, Any]) -> None:
-    from strix.telemetry import posthog  # noqa: PLC0415 - optional telemetry
-
-    event = message.get("event")
-    if event == "cta_clicked":
-        posthog.viewer_cta_clicked(
-            message.get("cta") or "unknown", surface=message.get("surface") or None
-        )
-    elif event == "feedback_submitted":
-        posthog.viewer_feedback_submitted()
-    elif event in {"email_submitted", "email_verified", "report_sent", "work_email_required"}:
-        posthog.viewer_email_event(event, purpose=message.get("purpose") or None)
 
 
 def _host(child: subprocess.Popen[bytes], argv: list[str]) -> int:
@@ -36,11 +21,16 @@ def _host(child: subprocess.Popen[bytes], argv: list[str]) -> int:
         child.stdin.flush()
 
     enabled = os.getenv("STRIX_TELEMETRY", "").strip().lower() not in {"0", "false", "no", "off"}
+    analytics = None
+    if enabled:
+        from strix.telemetry.events import analytics_context  # noqa: PLC0415 - respect opt-out
+
+        analytics = analytics_context()
     send(
         {
             "args": argv,
             "private_dir": str(Path.home() / ".strix"),
-            "telemetry": enabled,
+            "analytics": analytics,
             "pqc": os.getenv("STRIX_REQUIRE_PQC", "0"),
             "transcript": os.getenv("STRIX_TRANSCRIPT_BIN") or None,
         }
@@ -61,10 +51,6 @@ def _host(child: subprocess.Popen[bytes], argv: list[str]) -> int:
 
         with contextlib.suppress(Exception):
             webbrowser.open(plan["url"])
-    if enabled:
-        from strix.telemetry import posthog  # noqa: PLC0415 - optional telemetry
-
-        posthog.viewer_opened(source="cli", live=plan["live"])
     for line in child.stdout:
         message = json.loads(line)
         if message.get("request") == "settings":
@@ -72,8 +58,6 @@ def _host(child: subprocess.Popen[bytes], argv: list[str]) -> int:
             with contextlib.suppress(Exception):
                 url = native.relay_url()
             send(url)
-        elif enabled:
-            _event(message)
     return child.wait()
 
 
