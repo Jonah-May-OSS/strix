@@ -23,8 +23,8 @@ cargo build --locked --release --manifest-path reporting/Cargo.toml --example re
 driver=reporting/target/release/examples/report-bench
 "$driver" fixtures
 python "$b/pages.py" > "$b/target/pages.csv"
-python "$b/bundle.py" > "$b/target/bundle.csv"
-python "$b/pdf.py" > "$b/target/pdf.csv"
+"$driver" bundle > "$b/target/bundle.csv"
+"$driver" pdf > "$b/target/pdf.csv"
 "$driver" compare > "$b/target/results.csv"
 ```
 

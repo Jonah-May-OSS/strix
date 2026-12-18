@@ -1,4 +1,6 @@
 //! Offline benchmark driver. Run from the checkout root.
+#[path = "report-bench/artifacts.rs"]
+mod artifacts;
 use serde::Serialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -237,6 +239,51 @@ fn medians(samples: [[f64; 3]; 5]) -> [f64; 3] {
     })
 }
 
+fn run(cmd: &[String], input: Option<&str>) -> Result<Vec<u8>> {
+    let mut child = Command::new(&cmd[0])
+        .args(&cmd[1..])
+        .env(
+            "STRIX_REPORT_BIN",
+            fs::canonicalize(format!("{TARGET}/report-bench"))?,
+        )
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let sent = if let Some(text) = input {
+        child.stdin.take().unwrap().write_all(text.as_bytes())
+    } else {
+        Ok(())
+    };
+    let out = child.wait_with_output()?;
+    sent?;
+    if !out.status.success() {
+        return Err(format!("{cmd:?} failed with {}", out.status).into());
+    }
+    Ok(out.stdout)
+}
+
+fn measure<const N: usize>(
+    commands: &[Vec<String>; N],
+    input: Option<&str>,
+    before: impl Fn(usize) -> Result,
+) -> Result<[[f64; 3]; N]> {
+    let mut samples = [[[0.; 3]; 5]; N];
+    for (round, reverse) in [false, true, false, true, false].into_iter().enumerate() {
+        for n in 0..N {
+            let i = if reverse { N - 1 - n } else { n };
+            before(i)?;
+            let mut cmd = vec![format!("{TARGET}/measure")];
+            cmd.extend_from_slice(&commands[i]);
+            samples[i][round] = sample(std::str::from_utf8(&run(&cmd, input)?)?)?;
+        }
+    }
+    Ok(samples.map(medians))
+}
+
 fn compare() -> Result {
     let file = format!("{TARGET}/edge-{}.json", std::process::id());
     fs::File::create_new(&file)?;
@@ -251,21 +298,8 @@ fn compare() -> Result {
             let id = matches!(mode, "github" | "jira").then_some(last.as_str());
             let pair = commands(mode, &file, id);
             check(&pair)?;
-            let mut samples = [[[0.0; 3]; 5]; 2];
-            for (round, first) in [0, 1, 0, 1, 0].into_iter().enumerate() {
-                for i in [first, 1 - first] {
-                    let out = Command::new(format!("{TARGET}/measure"))
-                        .args(&pair[i])
-                        .stderr(Stdio::inherit())
-                        .output()?;
-                    if !out.status.success() {
-                        return Err(format!("measurement failed for {:?}", pair[i]).into());
-                    }
-                    samples[i][round] = sample(std::str::from_utf8(&out.stdout)?)?;
-                }
-            }
-            for (name, rows) in ["python", "rust"].into_iter().zip(samples) {
-                let [wall, cpu, kib] = medians(rows);
+            let times = measure(&pair, None, |_| Ok(()))?;
+            for (name, [wall, cpu, kib]) in ["python", "rust"].into_iter().zip(times) {
                 println!(
                     "{count},{mode},{name},{:.3},{:.3},{kib:.0},{:.0}",
                     wall * 1000.,
@@ -284,8 +318,10 @@ fn main() -> Result {
     match env::args().nth(1).as_deref() {
         Some("fixtures") => fixtures(),
         Some("stage") => stage(Path::new(TARGET)),
+        Some("bundle") => artifacts::bundles(),
+        Some("pdf") => artifacts::pdfs(),
         Some("compare") => compare(),
-        _ => Err("expected fixtures, stage or compare".into()),
+        _ => Err("expected fixtures, stage, bundle, pdf or compare".into()),
     }
 }
 
