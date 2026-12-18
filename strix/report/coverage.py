@@ -29,10 +29,8 @@ from __future__ import annotations
 
 import json
 import logging
-import subprocess
 from typing import TYPE_CHECKING, Any
 
-from strix.report.writer import format_document, publish_artifact
 from strix.skills import get_available_skills
 
 
@@ -42,7 +40,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-COVERAGE_FILENAME = "coverage.json"
 
 #: Only this skill category names a vulnerability class. ``tooling`` and
 #: ``reconnaissance`` skills describe how an agent works, not what it hunts,
@@ -261,88 +258,19 @@ def skill_coverage_gaps(
     return gaps
 
 
-def _silent_agent_gaps(
-    entries: list[dict[str, Any]], agents: list[dict[str, Any]]
-) -> list[dict[str, Any]]:
-    """Agents that ran and recorded nothing at all.
-
-    The root agent is exempt while it has children: it delegates and
-    reconciles rather than testing, so flagging it on every clean scan would
-    put a permanent false line in the report and teach readers to skip the
-    section. A root that ran alone tested alone, and is held to the rule.
-    """
-    recorded_ids = {str(entry.get("agent_id")) for entry in entries if entry.get("agent_id")}
-    delegated = len(agents) > 1
-    gaps: list[dict[str, Any]] = []
-    for agent in agents:
-        if agent["agent_id"] in recorded_ids or (agent["is_root"] and delegated):
-            continue
-        gaps.append(
-            {
-                "kind": "agent_recorded_no_coverage",
-                "agent_name": agent["agent_name"],
-                "detail": (
-                    f"{agent['agent_name']} ran (status: {agent['status']}) without "
-                    "recording any coverage. Whatever it examined is absent from this "
-                    "record."
-                ),
-            }
-        )
-    return gaps
-
-
-def _unresolved_gaps(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Ledger rows the agents themselves left open."""
-    return [
-        {
-            "kind": "needs_follow_up",
-            "surface": entry.get("surface", ""),
-            "risk_area": entry.get("risk_area", ""),
-            "detail": str(entry.get("evidence") or "Left open without a stated reason."),
-        }
-        for entry in entries
-        if entry.get("outcome") == "needs_follow_up"
-    ]
-
-
-def build_coverage_document(
+def coverage_snapshot(
     *,
-    run_record: dict[str, Any],
     entries: list[dict[str, Any]],
     agent_graph: dict[str, Any],
     vulnerability_reports: list[dict[str, Any]],
     exit_reason: str | None = None,
 ) -> dict[str, Any]:
-    """Assemble the ``coverage.json`` document."""
+    """Supply the recorded evidence to the native report publisher."""
     agents = agents_from_graph(agent_graph)
-    gaps = [
-        *_unresolved_gaps(entries),
-        *skill_coverage_gaps(entries, agents),
-        *_silent_agent_gaps(entries, agents),
-    ]
-
-    payload = {
-        "run": run_record,
+    return {
         "agents": agents,
         "entries": entries,
         "findings": len(vulnerability_reports),
-        "gaps": gaps,
+        "skill_gaps": skill_coverage_gaps(entries, agents),
         "exit_reason": exit_reason,
     }
-    return format_document("format-coverage", payload)
-
-
-def write_coverage(run_dir: Path, document: dict[str, Any]) -> Path:
-    """Write ``coverage.json`` into the run directory and return its path."""
-    path = run_dir / COVERAGE_FILENAME
-    try:
-        publish_artifact("coverage", path, document)
-    except (subprocess.SubprocessError, ValueError) as exc:
-        raise OSError("Could not publish coverage.json") from exc
-    logger.info(
-        "Saved coverage record to: %s (%d surface(s), %d gap(s))",
-        path,
-        len(document.get("entries", [])),
-        len(document.get("gaps", [])),
-    )
-    return path

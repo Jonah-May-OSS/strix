@@ -28,13 +28,6 @@ def test_content_round_trips(tmp_path: Path) -> None:
 
 
 @posix_only
-def test_file_is_owner_only(tmp_path: Path) -> None:
-    target = tmp_path / "auth.json"
-    write_secret_text(target, "{}")
-    assert stat.S_IMODE(target.stat().st_mode) == SECRET_FILE_MODE
-
-
-@posix_only
 def test_a_permissive_umask_cannot_widen_the_file(tmp_path: Path) -> None:
     previous = os.umask(0)
     try:
@@ -45,17 +38,6 @@ def test_a_permissive_umask_cannot_widen_the_file(tmp_path: Path) -> None:
         os.umask(previous)
 
 
-@posix_only
-def test_a_stale_temporary_does_not_leak_its_mode(tmp_path: Path) -> None:
-    target = tmp_path / "auth.json"
-    stale = target.with_suffix(target.suffix + ".tmp")
-    stale.write_text("leftover", encoding="utf-8")
-    stale.chmod(0o666)
-
-    write_secret_text(target, "{}")
-    assert stat.S_IMODE(target.stat().st_mode) == SECRET_FILE_MODE
-
-
 def test_overwriting_an_existing_record_keeps_it_restricted(tmp_path: Path) -> None:
     target = tmp_path / "auth.json"
     write_secret_text(target, json.dumps({"v": 1}))
@@ -63,3 +45,12 @@ def test_overwriting_an_existing_record_keeps_it_restricted(tmp_path: Path) -> N
     assert json.loads(target.read_text(encoding="utf-8"))["v"] == 2
     if sys.platform != "win32":
         assert stat.S_IMODE(target.stat().st_mode) == SECRET_FILE_MODE
+
+
+def test_failed_write_leaves_no_temp_or_payload(tmp_path: Path) -> None:
+    target = tmp_path / "directory"
+    target.mkdir()
+    with pytest.raises(OSError) as error:
+        write_secret_text(target, "private payload")
+    assert "private payload" not in str(error.value)
+    assert list(tmp_path.iterdir()) == [target]

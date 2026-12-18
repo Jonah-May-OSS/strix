@@ -7,6 +7,7 @@ use std::{
 
 use serde::Deserializer;
 
+mod analytics;
 mod approval_history;
 mod bundle;
 mod completions;
@@ -14,6 +15,7 @@ mod coverage;
 mod export;
 mod history;
 mod identity;
+mod local;
 mod pdf;
 mod picker;
 mod pricing;
@@ -26,6 +28,7 @@ mod rows;
 mod sarif;
 mod terminal;
 mod tracker;
+mod updates;
 mod usage;
 mod viewer_auth;
 mod viewer_launch;
@@ -221,6 +224,26 @@ fn run(mut args: Vec<String>) -> Result<()> {
         {
             return identity::run(io::stdin().lock(), io::stdout().lock());
         }
+        Some("display-policy")
+            if args.len() == 1 && !io::stdin().is_terminal() && !io::stdout().is_terminal() =>
+        {
+            return local::display(io::stdin().lock(), BufWriter::new(io::stdout().lock()));
+        }
+        Some("local-policy")
+            if args.len() == 1 && !io::stdin().is_terminal() && !io::stdout().is_terminal() =>
+        {
+            return local::run(io::stdin().lock(), io::stdout().lock());
+        }
+        Some("update-metadata")
+            if args.len() == 1 && !io::stdin().is_terminal() && !io::stdout().is_terminal() =>
+        {
+            return updates::run(io::stdin().lock(), BufWriter::new(io::stdout().lock()));
+        }
+        Some("analytics-submit")
+            if args.len() == 1 && !io::stdin().is_terminal() && !io::stdout().is_terminal() =>
+        {
+            return analytics::run(io::stdin().lock(), BufWriter::new(io::stdout().lock()));
+        }
         Some("private-history")
             if args.len() == 1 && !io::stdin().is_terminal() && !io::stdout().is_terminal() =>
         {
@@ -303,7 +326,7 @@ fn run(mut args: Vec<String>) -> Result<()> {
         {
             return viewer_auth::stream(io::stdin().lock(), BufWriter::new(io::stdout().lock()));
         }
-        Some("viewer-launch")
+        Some("viewer-serve")
             if args.len() == 1 && !io::stdin().is_terminal() && !io::stdout().is_terminal() =>
         {
             return viewer_launch::run();

@@ -1,10 +1,9 @@
-"""SDK-native vulnerability-report deduplication."""
+"""Model adapter for native report comparison and duplicate decision validation."""
 
 from __future__ import annotations
 
 import json
 import logging
-import re
 import time
 from typing import TYPE_CHECKING, Any
 
@@ -18,6 +17,7 @@ from strix.config.models import (
 )
 from strix.core.inputs import make_model_settings
 from strix.report.state import get_global_report_state
+from strix.report.writer import format_document
 
 
 if TYPE_CHECKING:
@@ -136,203 +136,6 @@ Rules:
 - Output ONLY the JSON object — no surrounding prose, no code fences."""
 
 
-def _prepare_report_for_comparison(report: dict[str, Any]) -> dict[str, Any]:
-    relevant_fields = [
-        "id",
-        "title",
-        "description",
-        "impact",
-        "target",
-        "technical_analysis",
-        "poc_description",
-        "endpoint",
-        "method",
-        "cve",
-        "dependency_metadata",
-    ]
-
-    cleaned = {}
-    for field in relevant_fields:
-        if report.get(field):
-            value = report[field]
-            if isinstance(value, str) and len(value) > 8000:
-                value = value[:8000] + "...[truncated]"
-            cleaned[field] = value
-
-    return cleaned
-
-
-def _dependency_identity(report: dict[str, Any]) -> tuple[str, str, str] | None:
-    metadata = report.get("dependency_metadata")
-    if not isinstance(metadata, dict):
-        return None
-
-    raw_cve = report.get("cve")
-    raw_package = metadata.get("package_name")
-    if not raw_cve or not raw_package:
-        return None
-
-    cve = str(raw_cve).strip().upper()
-    ecosystem = str(metadata.get("package_ecosystem") or "").strip().lower()
-    package_name = str(raw_package).strip().lower()
-    if not cve or not package_name:
-        return None
-    return cve, ecosystem, package_name
-
-
-def _manifest_path(report: dict[str, Any]) -> str:
-    metadata = report.get("dependency_metadata")
-    if not isinstance(metadata, dict):
-        return ""
-    return str(metadata.get("manifest_path") or "").strip()
-
-
-def _distinct_manifest_paths(candidate: dict[str, Any], report: dict[str, Any]) -> bool:
-    """Same CVE/package observed in two different manifests is two findings.
-
-    Only applies when both sides carry a manifest_path; a missing path keeps
-    the legacy CVE/package/ecosystem identity.
-    """
-    candidate_path = _manifest_path(candidate)
-    report_path = _manifest_path(report)
-    return bool(candidate_path and report_path and candidate_path != report_path)
-
-
-def _report_cve(report: dict[str, Any]) -> str:
-    return str(report.get("cve") or "").strip().upper()
-
-
-def _legacy_report_mentions_package(
-    report: dict[str, Any],
-    *,
-    ecosystem: str,
-    package_name: str,
-) -> bool:
-    fields = [
-        "title",
-        "description",
-        "impact",
-        "target",
-        "technical_analysis",
-        "poc_description",
-        "evidence",
-    ]
-    haystack = " ".join(str(report.get(field) or "") for field in fields).lower()
-    package_pattern = rf"(?<![\w@./-]){re.escape(package_name)}(?![\w@./-])"
-    if re.search(package_pattern, haystack) is None:
-        return False
-    if not ecosystem:
-        return True
-    ecosystem_pattern = rf"(?<![\w@./-]){re.escape(ecosystem)}(?![\w@./-])"
-    return re.search(ecosystem_pattern, haystack) is not None
-
-
-def _check_dependency_duplicate(
-    candidate: dict[str, Any],
-    existing_reports: list[dict[str, Any]],
-) -> dict[str, Any] | None:
-    candidate_identity = _dependency_identity(candidate)
-    if candidate_identity is None:
-        return None
-
-    cve, ecosystem, package_name = candidate_identity
-    found_legacy_same_cve = False
-    for report in existing_reports:
-        report_identity = _dependency_identity(report)
-        if report_identity is not None:
-            report_cve, report_ecosystem, report_package_name = report_identity
-            if (report_cve, report_package_name) != (cve, package_name):
-                continue
-            if _distinct_manifest_paths(candidate, report):
-                continue
-            if report_ecosystem == ecosystem:
-                return {
-                    "is_duplicate": True,
-                    "duplicate_id": str(report.get("id") or "")[:64],
-                    "confidence": 1.0,
-                    "reason": "Same dependency CVE/package identity",
-                }
-            if not report_ecosystem or not ecosystem:
-                return {
-                    "is_duplicate": True,
-                    "duplicate_id": str(report.get("id") or "")[:64],
-                    "confidence": 1.0,
-                    "reason": "Same dependency CVE/package identity with missing ecosystem",
-                }
-            continue
-
-        if _report_cve(report) != cve:
-            continue
-        found_legacy_same_cve = True
-        if _legacy_report_mentions_package(
-            report,
-            ecosystem=ecosystem,
-            package_name=package_name,
-        ):
-            return {
-                "is_duplicate": True,
-                "duplicate_id": str(report.get("id") or "")[:64],
-                "confidence": 1.0,
-                "reason": "Same dependency CVE/package identity in legacy report",
-            }
-
-    if found_legacy_same_cve:
-        return None
-
-    package_label = f"{ecosystem}/{package_name}" if ecosystem else package_name
-    return {
-        "is_duplicate": False,
-        "duplicate_id": "",
-        "confidence": 1.0,
-        "reason": f"No existing dependency report for {cve} in {package_label}",
-    }
-
-
-def _parse_dedupe_response(content: str) -> dict[str, Any]:
-    text = content.strip()
-    if text.startswith("```"):
-        text = text.strip("`")
-        if text.lower().startswith("json"):
-            text = text[4:]
-        text = text.strip()
-    start = text.find("{")
-    end = text.rfind("}")
-    if start == -1 or end == -1 or end <= start:
-        raise ValueError(f"No JSON object found in dedupe response: {content[:500]}")
-    parsed = json.loads(text[start : end + 1])
-
-    is_duplicate = parsed.get("is_duplicate")
-    if not isinstance(is_duplicate, bool):
-        raise TypeError("is_duplicate must be a boolean")
-    duplicate_id = parsed.get("duplicate_id") or ""
-    if is_duplicate and (not isinstance(duplicate_id, str) or not duplicate_id):
-        raise ValueError("A duplicate decision must name an existing report ID")
-    # Keep the ID verbatim: truncating or stripping it could turn an unknown ID
-    # into a different, existing one before the membership check below.
-    duplicate_id = str(duplicate_id)
-    reason = str(parsed.get("reason") or "")[:500]
-    try:
-        confidence = float(parsed.get("confidence", 0.0))
-    except (TypeError, ValueError):
-        confidence = 0.0
-
-    return {
-        "is_duplicate": is_duplicate,
-        "duplicate_id": duplicate_id,
-        "confidence": confidence,
-        "reason": reason,
-    }
-
-
-def _validate_duplicate_reference(
-    result: dict[str, Any], existing_reports: list[dict[str, Any]]
-) -> None:
-    if result["is_duplicate"] and not any(
-        report.get("id") == result["duplicate_id"] for report in existing_reports
-    ):
-        raise ValueError("Duplicate decision refers to an unknown report ID")
-
-
 def _extract_text(response: ModelResponse) -> str:
     parts: list[str] = []
     for item in response.output:
@@ -356,12 +159,14 @@ async def check_duplicate(
             "reason": "No existing reports to compare against",
         }
 
-    dependency_duplicate = _check_dependency_duplicate(candidate, existing_reports)
-    if dependency_duplicate is not None:
-        return dependency_duplicate
-
     started = time.monotonic()
     try:
+        comparison_data = format_document(
+            "report-compare", {"candidate": candidate, "existing_reports": existing_reports}
+        )
+        if "decision" in comparison_data:
+            return dict(comparison_data["decision"])
+
         settings = load_settings()
         dedupe = settings.dedupe
         model_name = (dedupe.model or "").strip() or settings.llm.model
@@ -372,10 +177,6 @@ async def check_duplicate(
                 "confidence": 0.0,
                 "reason": "No LLM model configured; skipping dedupe check",
             }
-
-        candidate_cleaned = _prepare_report_for_comparison(candidate)
-        existing_cleaned = [_prepare_report_for_comparison(r) for r in existing_reports]
-        comparison_data = {"candidate": candidate_cleaned, "existing_reports": existing_cleaned}
 
         user_msg = (
             f"Compare this candidate vulnerability against existing reports:\n\n"
@@ -415,8 +216,10 @@ async def check_duplicate(
                 "reason": "Empty response from LLM",
             }
 
-        result = _parse_dedupe_response(content)
-        _validate_duplicate_reference(result, existing_reports)
+        result = format_document(
+            "report-decision",
+            {"content": content, "ids": [item.get("id") for item in existing_reports]},
+        )
 
         logger.info(
             "Deduplication check: is_duplicate=%s, confidence=%.2f, elapsed=%.1fs, reason=%s",

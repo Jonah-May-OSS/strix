@@ -1,14 +1,12 @@
-"""SDK-native LLM usage aggregation for scan reports."""
+"""SDK bindings for the Rust report usage ledger."""
 
 from __future__ import annotations
 
 import json
 import logging
 import threading
-from typing import Any
-
-from agents.usage import Usage, deserialize_usage, serialize_usage
-from pydantic import BaseModel, TypeAdapter, ValidationError
+from typing import TYPE_CHECKING, Any
+from uuid import uuid4
 
 from strix.config.loader import load_settings
 from strix.interface.viewer.native import terminal_stats
@@ -16,10 +14,13 @@ from strix.report.pricing import pricing_models
 from strix.report.writer import reporter_path
 
 
+if TYPE_CHECKING:
+    from agents.usage import Usage
+
+
 logger = logging.getLogger(__name__)
 
 Prices = tuple[float | None, float | None, float | None]
-AgentCosts = dict[str, tuple[float, float]]
 
 
 def _configured_prices() -> tuple[str | None, Prices | None]:
@@ -30,53 +31,60 @@ def _configured_prices() -> tuple[str | None, Prices | None]:
     return (llm.model or "").strip() or None, prices
 
 
-def _account(operation: bytes, **fields: Any) -> dict[str, Any]:
-    payload = json.dumps(fields, allow_nan=False, separators=(",", ":")).encode()
-    # An unavailable worker must never turn an outstanding cost into a zero.
-    reply = terminal_stats(reporter_path(), operation + b"\t" + payload)
-    return dict(json.loads(reply))
-
-
-class ProviderUsage(BaseModel):
-    """Running totals for one upstream provider OpenRouter routed calls to."""
-
-    requests: int = 0
-    input_tokens: int = 0
-    cached_tokens: int = 0
-    cost: float = 0.0
-    # Calls that didn't find the agent's whole previous prompt cached, and the
-    # previous-prompt tokens they had to pay for again.
-    cache_misses: int = 0
-    missed_tokens: int = 0
-
-
-_PROVIDER_USAGE = TypeAdapter(dict[str, ProviderUsage])
+def _encode(value: object) -> bytes:
+    return json.dumps(value, allow_nan=False, separators=(",", ":")).encode()
 
 
 class LLMUsageLedger:
-    """Aggregate SDK ``Usage`` objects and attach best-effort cost estimates."""
+    """SDK adapter. Keep serialized receipts for recovery across reporter restarts."""
 
     def __init__(self) -> None:
-        self._provider_lock = threading.Lock()
-        self._version = 0
+        self._lock = threading.RLock()
         self.zero_cost = False
-        self._reset()
+        self._id = uuid4().hex
+        self._journal: list[bytes] = []
+        self._offset = 0
+        self._cached: tuple[tuple[Any, ...], float] | None = None
 
-    def _reset(self) -> None:
-        self._version += 1
-        self._allocation: tuple[tuple[Any, ...], float, AgentCosts] | None = None
-        self._total_usage = Usage()
-        self._agent_usage: dict[str, Usage] = {}
-        self._agent_metadata: dict[str, dict[str, str]] = {}
-        self._agent_estimated_cost: dict[str, float] = {}
-        self._observed_cost = 0.0
-        self._estimated_cost = 0.0
-        self._has_observed_cost = False
-        # Keyed by upstream provider name, e.g. "Z.AI" or "DeepInfra".
-        self._providers: dict[str, dict[str, Any]] = {}
-        self._provider_calls: list[dict[str, Any]] = []
-        # Each agent's last prompt size, which its next call should find cached.
-        self._last_input_tokens: dict[str, int] = {}
+    def _append(self, kind: str, **fields: Any) -> None:
+        event = _encode({"kind": kind, **fields})
+        with self._lock:
+            self._journal.append(event)
+            if len(self._journal) - self._offset >= 128:
+                self._request("cost")
+
+    def _request(self, mode: str, baseline: dict[str, Any] | None = None) -> Any:
+        with self._lock:
+            model, rates = _configured_prices()
+            key = (len(self._journal), self.zero_cost, model, rates)
+            if mode == "cost" and self._cached and self._cached[0] == key:
+                return self._cached[1]
+            binary = reporter_path()
+            offset = self._offset
+            while True:
+                header = _encode(
+                    {
+                        "mode": mode,
+                        "model": model,
+                        "rates": rates,
+                        "subscription": self.zero_cost,
+                        "id": self._id,
+                        "offset": offset,
+                        "baseline": baseline,
+                    }
+                )
+                request = b"ledger\t" + header + b"\t" + b"\t".join(self._journal[offset:])
+                reply = terminal_stats(binary, request)
+                if reply.strip() != b"replay":
+                    break
+                if offset == 0:
+                    raise OSError("Usage journal recovery failed")
+                offset = 0
+            value = json.loads(reply)
+            if mode != "delta":
+                self._cached = (key, float(value["cost"] if mode == "record" else value))
+            self._offset = len(self._journal)
+            return value
 
     def record(
         self,
@@ -88,35 +96,22 @@ class LLMUsageLedger:
     ) -> bool:
         if usage is None or not _usage_has_activity(usage):
             return False
+        from agents.usage import serialize_usage
 
-        normalized_agent_id = str(agent_id or "unknown")
-        self._total_usage.add(usage)
-        self._agent_usage.setdefault(normalized_agent_id, Usage()).add(usage)
-
-        metadata = self._agent_metadata.setdefault(normalized_agent_id, {})
-        if agent_name:
-            metadata["agent_name"] = agent_name
-        if model:
-            metadata["model"] = model
-
-        if not self.zero_cost:
-            estimated = _estimate_litellm_cost(usage, model)
-            if estimated:
-                self._estimated_cost += estimated
-                self._agent_estimated_cost[normalized_agent_id] = (
-                    self._agent_estimated_cost.get(normalized_agent_id, 0.0) + estimated
-                )
-
-        self._version += 1
+        estimate = None if self.zero_cost else _estimate_litellm_cost(usage, model)
+        self._append(
+            "add",
+            id=str(agent_id or "unknown"),
+            name=agent_name,
+            model=model,
+            usage=serialize_usage(usage),
+            estimate=estimate or 0.0,
+        )
         return True
 
     def record_observed_cost(self, cost: float) -> None:
-        if self.zero_cost:
-            return
-        if isinstance(cost, int | float) and cost > 0:
-            self._observed_cost += float(cost)
-            self._has_observed_cost = True
-            self._version += 1
+        if not self.zero_cost and isinstance(cost, int | float) and cost > 0:
+            self._append("observed", cost=float(cost))
 
     def record_provider(
         self,
@@ -128,152 +123,55 @@ class LLMUsageLedger:
         cost: float,
         cache_block_tokens: int,
     ) -> None:
-        with self._provider_lock:
-            self._provider_calls.append(
-                {
-                    "provider": provider,
-                    "input": input_tokens,
-                    "cached": cached_tokens,
-                    "previous": self._last_input_tokens.get(agent_id, 0) if agent_id else None,
-                    "block": cache_block_tokens,
-                    "cost": None if self.zero_cost else cost,
-                }
-            )
-            if agent_id:
-                self._last_input_tokens[agent_id] = input_tokens
-            if len(self._provider_calls) >= 128:
-                self._flush_providers()
-
-    def _flush_providers(self) -> None:
-        """Commit only a successful response. A replacement worker can retry the same batch."""
-        if self._provider_calls:
-            self._providers = _account(
-                b"providers", totals=self._providers, calls=self._provider_calls
-            )
-            self._provider_calls.clear()
-
-    def _costs(self) -> tuple[float, AgentCosts]:
-        model, rates = _configured_prices()
-        key = (self._version, self.zero_cost, model, rates)
-        saved = self._allocation
-        if saved is not None and saved[0] == key:
-            return saved[1], saved[2]
-        if not self._agent_usage and not self._observed_cost and not self._estimated_cost:
-            return 0.0, {}
-
-        ids = list(self._agent_usage)
-        rows = []
-        for aid in ids:
-            usage = self._agent_usage[aid]
-            rows.append(
-                {
-                    "configured": self._agent_metadata.get(aid, {}).get("model") == model,
-                    "estimate": self._agent_estimated_cost.get(aid, 0.0),
-                    "input": _int_or_zero(usage.input_tokens),
-                    "output": _int_or_zero(usage.output_tokens),
-                    "cached": _int_or_zero(getattr(usage.input_tokens_details, "cached_tokens", 0)),
-                    "total": _int_or_zero(usage.total_tokens),
-                }
-            )
-        result = _account(
-            b"usage",
-            agents=rows,
-            subscription=self.zero_cost,
-            rates=rates,
-            observed=self._observed_cost if self._has_observed_cost else None,
-            estimated=self._estimated_cost,
+        self._append(
+            "provider",
+            provider=provider,
+            input=input_tokens,
+            cached=cached_tokens,
+            agent=agent_id,
+            block=cache_block_tokens,
+            cost=None if self.zero_cost else cost,
         )
-        costs = {
-            aid: (cost, estimate)
-            for aid, (cost, estimate) in zip(ids, result["agents"], strict=True)
-        }
-        total = float(result["total"])
-        self._allocation = key, total, costs
-        return total, costs
 
     @property
     def total_cost(self) -> float:
-        return self._costs()[0]
+        return float(self._request("cost"))
 
     def to_record(self) -> dict[str, Any]:
-        record = serialize_usage(self._total_usage)
-        record["cost"], costs = self._costs()
-        record["observed_cost"] = self._observed_cost if self._has_observed_cost else None
-        with self._provider_lock:
-            self._flush_providers()
-            record["providers"] = {name: tally.copy() for name, tally in self._providers.items()}
-        record["agents"] = []
-        for agent_id in sorted(costs):
-            metadata = self._agent_metadata.get(agent_id, {})
-            cost, estimate = costs[agent_id]
-            record["agents"].append(
-                {
-                    **serialize_usage(self._agent_usage[agent_id]),
-                    "agent_id": agent_id,
-                    "agent_name": metadata.get("agent_name") or agent_id,
-                    "model": metadata.get("model"),
-                    "cost": cost,
-                    "estimated_cost": estimate,
-                }
-            )
-        return record
+        return dict(self._request("record"))
+
+    def since(self, baseline: dict[str, Any]) -> dict[str, Any]:
+        return dict(self._request("delta", baseline))
 
     def hydrate(self, raw_usage: Any) -> None:
-        self._reset()
-        if not isinstance(raw_usage, dict):
-            return
+        # Restore into a distinct journal. Only swap once the worker acknowledges it.
+        replacement = LLMUsageLedger()
+        replacement.zero_cost = self.zero_cost
+        if isinstance(raw_usage, dict) and raw_usage:
+            rows = []
+            for row in raw_usage.get("agents") or []:
+                if not isinstance(row, dict):
+                    continue
+                if "estimated_cost" not in row and raw_usage.get("observed_cost") is not None:
+                    model = row.get("model")
+                    priced = False
+                    if isinstance(model, str):
+                        from agents.usage import deserialize_usage
 
-        try:
-            providers = _PROVIDER_USAGE.validate_python(raw_usage.get("providers") or {})
-            self._providers = {key: tally.model_dump() for key, tally in providers.items()}
-        except ValidationError:
-            logger.exception("Failed to hydrate llm_usage providers from run.json")
-
-        try:
-            self._total_usage = deserialize_usage(raw_usage)
-        except Exception:
-            logger.exception("Failed to hydrate aggregate llm_usage from run.json")
-            self._total_usage = Usage()
-
-        persisted_cost = _float_or_zero(raw_usage.get("cost"))
-        self._observed_cost = persisted_cost
-        self._estimated_cost = persisted_cost
-        observed_cost = raw_usage.get("observed_cost")
-        if observed_cost is not None:
-            self._observed_cost = _float_or_zero(observed_cost)
-            self._has_observed_cost = True
-
-        for raw_agent in raw_usage.get("agents") or []:
-            if not isinstance(raw_agent, dict):
-                continue
-            agent_id = str(raw_agent.get("agent_id") or "").strip()
-            if not agent_id:
-                continue
-            try:
-                self._agent_usage[agent_id] = deserialize_usage(raw_agent)
-            except Exception:
-                logger.exception("Failed to hydrate llm_usage for agent %s", agent_id)
-                self._agent_usage[agent_id] = Usage()
-
-            metadata: dict[str, str] = {}
-            agent_name = raw_agent.get("agent_name")
-            model = raw_agent.get("model")
-            # An unpriced model's cost is its share of the observed cost, which is
-            # worked out again as that grows rather than kept at the saved amount.
-            if not self._has_observed_cost or _estimate_litellm_cost(
-                self._agent_usage[agent_id], model if isinstance(model, str) else None
-            ):
-                self._agent_estimated_cost[agent_id] = _float_or_zero(raw_agent.get("cost"))
-            # A record saved since the estimate was kept has it, and it replaces the
-            # amount worked out above from the agent's cost.
-            self._agent_estimated_cost[agent_id] = _float_or_zero(
-                raw_agent.get("estimated_cost", self._agent_estimated_cost.get(agent_id))
-            )
-            if isinstance(agent_name, str) and agent_name:
-                metadata["agent_name"] = agent_name
-            if isinstance(model, str) and model:
-                metadata["model"] = model
-            self._agent_metadata[agent_id] = metadata
+                        try:
+                            priced = bool(_estimate_litellm_cost(deserialize_usage(row), model))
+                        except (TypeError, ValueError, AttributeError):
+                            logger.warning("Invalid legacy usage row")
+                    rows.append({**row, "priced": priced})
+                else:
+                    rows.append(row)
+            replacement._append("restore", record={**raw_usage, "agents": rows})
+            replacement._request("cost")
+        with self._lock:
+            self._id = replacement._id
+            self._journal = replacement._journal
+            self._offset = replacement._offset
+            self._cached = replacement._cached
 
 
 def _usage_has_activity(usage: Usage) -> bool:
@@ -364,11 +262,3 @@ def _int_or_zero(value: Any) -> int:
         return max(0, int(value or 0))
     except (TypeError, ValueError):
         return 0
-
-
-def _float_or_zero(value: Any) -> float:
-    try:
-        result = float(value or 0.0)
-    except (TypeError, ValueError):
-        return 0.0
-    return result if result >= 0 else 0.0

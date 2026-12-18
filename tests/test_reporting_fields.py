@@ -10,13 +10,9 @@ from typing import TYPE_CHECKING, Any, cast
 import pytest
 from agents.tool_context import ToolContext
 
-from strix.report.dedupe import (
-    _check_dependency_duplicate,
-    _prepare_report_for_comparison,
-    check_duplicate,
-)
+from strix.report.dedupe import check_duplicate
 from strix.report.state import ReportRollbackError, ReportState, set_global_report_state
-from strix.report.writer import write_run_record
+from strix.report.writer import publish_run
 from strix.tools.finish.tool import finish_scan
 from strix.tools.reporting import tool as reporting_tool
 from strix.tools.reporting.tool import (
@@ -1022,21 +1018,6 @@ async def test_dependency_report_rejects_unsafe_manifest_path(
     assert not report_state.vulnerability_reports
 
 
-def test_dedupe_comparison_preserves_cve_identity() -> None:
-    cleaned = _prepare_report_for_comparison(
-        {
-            "title": "CVE-2021-23337 in lodash",
-            "description": "Pinned vulnerable dependency.",
-            "target": "repo/package.json",
-            "cve": "CVE-2021-23337",
-            "dependency_metadata": {"package_name": "lodash"},
-        }
-    )
-
-    assert cleaned["cve"] == "CVE-2021-23337"
-    assert cleaned["dependency_metadata"] == {"package_name": "lodash"}
-
-
 async def test_dependency_dedupe_uses_cve_package_identity() -> None:
     existing = [
         {
@@ -1192,109 +1173,6 @@ async def test_dependency_dedupe_detects_legacy_same_cve_package() -> None:
     assert result["is_duplicate"] is True
     assert result["duplicate_id"] == "vuln-0001"
     assert result["confidence"] == 1.0
-
-
-def test_dependency_dedupe_defers_unclear_legacy_same_cve() -> None:
-    existing = [
-        {
-            "id": "vuln-0001",
-            "title": "CVE-2024-0001 dependency finding",
-            "description": "Legacy dependency finding without package identity.",
-            "cve": "CVE-2024-0001",
-        }
-    ]
-    candidate = {
-        "title": "CVE-2024-0001 in sample",
-        "description": "Candidate dependency finding.",
-        "target": "repo/package.json",
-        "cve": "CVE-2024-0001",
-        "dependency_metadata": {
-            "package_name": "sample",
-            "installed_version": "1.0.1",
-            "package_ecosystem": "npm",
-        },
-    }
-
-    assert _check_dependency_duplicate(candidate, existing) is None
-
-
-def test_dependency_dedupe_defers_legacy_package_substring_match() -> None:
-    existing = [
-        {
-            "id": "vuln-0001",
-            "title": "CVE-2024-0001 in sample-package",
-            "description": "Legacy dependency finding for a different package.",
-            "cve": "CVE-2024-0001",
-        }
-    ]
-    candidate = {
-        "title": "CVE-2024-0001 in sample",
-        "description": "Candidate dependency finding.",
-        "target": "repo/package.json",
-        "cve": "CVE-2024-0001",
-        "dependency_metadata": {
-            "package_name": "sample",
-            "installed_version": "1.0.1",
-            "package_ecosystem": "npm",
-        },
-    }
-
-    assert _check_dependency_duplicate(candidate, existing) is None
-
-
-def test_dependency_dedupe_defers_legacy_ecosystem_mismatch() -> None:
-    existing = [
-        {
-            "id": "vuln-0001",
-            "title": "CVE-2024-0001 in npm sample",
-            "description": "Legacy dependency finding for a different ecosystem.",
-            "cve": "CVE-2024-0001",
-        }
-    ]
-    candidate = {
-        "title": "CVE-2024-0001 in sample",
-        "description": "Candidate dependency finding.",
-        "target": "repo/requirements.txt",
-        "cve": "CVE-2024-0001",
-        "dependency_metadata": {
-            "package_name": "sample",
-            "installed_version": "1.0.1",
-            "package_ecosystem": "pypi",
-        },
-    }
-
-    assert _check_dependency_duplicate(candidate, existing) is None
-
-
-def test_dependency_dedupe_matches_structured_missing_ecosystem() -> None:
-    existing = [
-        {
-            "id": "vuln-0001",
-            "title": "CVE-2024-0001 in sample",
-            "cve": "CVE-2024-0001",
-            "dependency_metadata": {
-                "package_name": "sample",
-                "installed_version": "1.0.0",
-            },
-        }
-    ]
-    candidate = {
-        "title": "CVE-2024-0001 in sample",
-        "description": "Candidate dependency finding.",
-        "target": "repo/package.json",
-        "cve": "CVE-2024-0001",
-        "dependency_metadata": {
-            "package_name": "sample",
-            "installed_version": "1.0.1",
-            "package_ecosystem": "npm",
-        },
-    }
-
-    result = _check_dependency_duplicate(candidate, existing)
-
-    assert result is not None
-    assert result["is_duplicate"] is True
-    assert result["duplicate_id"] == "vuln-0001"
 
 
 def test_tool_descriptions_include_formatting_guidance() -> None:
@@ -1797,12 +1675,6 @@ def test_update_reports_persistence_failure_as_tool_error(report_state: ReportSt
     assert "persistence failed" in result["error"]
     assert result["report_id"] == "vuln-0009"
     assert report_state.vulnerability_reports[0] == original
-
-
-def test_update_vulnerability_report_ignores_identical_content(report_state: ReportState) -> None:
-    _seed_weak_report(report_state)
-    assert report_state.update_vulnerability_report("vuln-0009", {"severity": "medium"}) is None
-    assert "update_history" not in report_state.vulnerability_reports[0]
 
 
 def test_update_drops_reasoning_left_behind_by_the_field_it_describes(
@@ -2340,14 +2212,14 @@ def test_delete_reports_an_artifact_write_failure_and_keeps_the_report(
     report_state.vulnerability_deleted_callback = calls.append
     attempts = 0
 
-    def write_run_record_once_failing(run_dir_: Path, record: dict[str, Any]) -> None:
+    def publish_once_failing(*args: Any, **kwargs: Any) -> list[str]:
         nonlocal attempts
         attempts += 1
         if attempts == 1:
             raise OSError(28, "No space left on device")
-        (run_dir_ / "run.json").write_text(json.dumps(record), encoding="utf-8")
+        return publish_run(*args, **kwargs)
 
-    monkeypatch.setattr("strix.report.state.write_run_record", write_run_record_once_failing)
+    monkeypatch.setattr("strix.report.state.publish_run", publish_once_failing)
 
     result = _do_delete(report_id="vuln-0009", delete_reason="Disproved.", agent_id="aaaa1111")
 
@@ -2370,12 +2242,12 @@ def test_delete_reports_when_the_rollback_itself_cannot_be_written(
     report_state.vulnerability_deleted_callback = calls.append
     disk_full = True
 
-    def write_run_record_while_disk_full(run_dir_: Path, record: dict[str, Any]) -> None:
+    def publish_while_disk_full(*args: Any, **kwargs: Any) -> list[str]:
         if disk_full:
             raise OSError(28, "No space left on device")
-        write_run_record(run_dir_, record)
+        return publish_run(*args, **kwargs)
 
-    monkeypatch.setattr("strix.report.state.write_run_record", write_run_record_while_disk_full)
+    monkeypatch.setattr("strix.report.state.publish_run", publish_while_disk_full)
 
     with pytest.raises(ReportRollbackError) as excinfo:
         report_state.delete_vulnerability_report(

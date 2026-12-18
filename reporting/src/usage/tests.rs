@@ -114,27 +114,29 @@ fn subscription_suppresses_costs_and_preserves_estimates() -> Result<()> {
 #[test]
 fn provider_misses_exclude_partial_blocks_and_shrinking_prompts() -> Result<()> {
     let calls = [
-        ("Z.AI", 1000, 0, 0),
-        ("Z.AI", 1200, 960, 1000),
-        ("DeepInfra", 1500, 200, 1200),
-        ("Z.AI", 800, 0, 0),
-        ("Z.AI", 600, 0, 1500),
+        ("Z.AI", 1000, 0, "a"),
+        ("Z.AI", 1200, 960, "a"),
+        ("DeepInfra", 1500, 200, "a"),
+        ("Z.AI", 800, 0, "b"),
+        ("Z.AI", 600, 0, "a"),
     ]
     .into_iter()
-    .map(|(name, input, cached, previous)| Call {
+    .map(|(name, input, cached, agent)| Call {
         provider: name.to_owned(),
         input,
         cached,
-        previous: Some(previous),
+        agent: Some(agent.to_owned()),
         block: 128,
         cost: Some(0.001),
     })
     .collect();
     let tally = Providers {
+        last: BTreeMap::new(),
         totals: BTreeMap::new(),
         calls,
     }
-    .accumulate()?;
+    .accumulate()?
+    .totals;
     assert_eq!(tally["DeepInfra"].cache_misses, 1);
     assert_eq!(tally["DeepInfra"].missed_tokens, 1000);
     assert_eq!(tally["Z.AI"].cache_misses, 0);
@@ -148,4 +150,24 @@ fn decimal_rounding_and_per_agent_rounding_match_saved_records() {
     assert_eq!(rounded(-0.1), 0.0);
     assert_eq!(rounded(0.00000000005), 0.0000000001);
     assert_eq!(rounded(0.123456789012), 0.123456789);
+}
+
+#[test]
+fn snapshot_carries_cache_context_across_batches_but_not_saved_runs() -> Result<()> {
+    let call = json!({"provider":"Together","input":1000,"cached":900,"cost":0.002,"block":128,"agent":"a"});
+    let first: Providers = serde_json::from_value(json!({"totals":{},"calls":[call]}))?;
+    let mut next = serde_json::to_value(first.accumulate()?)?;
+    assert!(next.get("calls").is_none());
+    next["calls"] = json!([{"provider":"Together","input":500,"cached":0,"cost":0.001,"block":128},
+        {"provider":"Other","input":1100,"cached":100,"block":128,"agent":"a"}]);
+    let totals = serde_json::to_value(serde_json::from_value::<Providers>(next)?.accumulate()?)?;
+    let restored = json!({"providers":saved_providers(totals["totals"].clone())});
+    assert_eq!(
+        restored["providers"]["Together"],
+        json!({"requests":2,"input_tokens":1500,"cached_tokens":900,
+        "cost":0.003,"cache_misses":0,"missed_tokens":0})
+    );
+    assert_eq!(restored["providers"]["Other"]["missed_tokens"], 900);
+    assert!(restored.get("last").is_none());
+    Ok(())
 }

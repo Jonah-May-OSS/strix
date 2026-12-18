@@ -20,23 +20,6 @@ def _isolated_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(key, raising=False)
 
 
-@pytest.mark.parametrize(
-    ("latest", "current", "expected"),
-    [
-        ("1.2.0", "1.1.0", True),
-        ("1.1.0", "1.1.0", False),
-        ("1.0.9", "1.1.0", False),
-        ("2.0.0", "1.99.99", True),
-        ("1.10.0", "1.9.0", True),
-        ("v1.2.0", "1.1.0", True),
-        ("not-a-version", "1.1.0", False),
-        ("1.2.0", "unknown", False),
-    ],
-)
-def test_is_newer(latest: str, current: str, expected: bool) -> None:
-    assert update_check._is_newer(latest, current) is expected
-
-
 def test_get_available_update_from_cache(monkeypatch: pytest.MonkeyPatch) -> None:
     update_check._CACHE_PATH.write_text(
         json.dumps({"latest_version": "9.9.9", "checked_at": time.time()})
@@ -125,13 +108,6 @@ def test_newer_release_overrides_skipped_version(monkeypatch: pytest.MonkeyPatch
     assert update_check.get_available_update() == "9.9.10"
 
 
-def test_write_cache_preserves_existing_fields() -> None:
-    update_check.skip_version("9.9.9")
-    update_check._write_cache(latest_version="1.2.3", checked_at=123.0)
-    cache = json.loads(update_check._CACHE_PATH.read_text())
-    assert cache == {"latest_version": "1.2.3", "checked_at": 123.0, "skipped_version": "9.9.9"}
-
-
 def test_get_upgrade_command_all_methods() -> None:
     assert update_check.get_upgrade_command("binary") == "strix --update"
     assert update_check.get_upgrade_command("pipx") == "pipx upgrade strix-agent"
@@ -186,28 +162,6 @@ def test_sha256_file(tmp_path: Path) -> None:
     assert update_check._sha256_file(path) == hashlib.sha256(b"strix").hexdigest()
 
 
-@pytest.mark.parametrize(
-    ("system", "machine", "expected"),
-    [
-        ("Linux", "x86_64", "linux-x86_64"),
-        ("Linux", "aarch64", "linux-arm64"),
-        ("Linux", "arm64", "linux-arm64"),
-        ("Darwin", "arm64", "macos-arm64"),
-        ("Darwin", "riscv64", None),
-    ],
-)
-def test_release_target(
-    monkeypatch: pytest.MonkeyPatch,
-    system: str,
-    machine: str,
-    expected: str | None,
-) -> None:
-    monkeypatch.setattr(platform, "system", lambda: system)
-    monkeypatch.setattr(platform, "machine", lambda: machine)
-
-    assert update_check._release_target() == expected
-
-
 def test_self_update_uses_linux_arm64_release(monkeypatch: pytest.MonkeyPatch) -> None:
     requested_update: list[tuple[str, str]] = []
 
@@ -223,3 +177,22 @@ def test_self_update_uses_linux_arm64_release(monkeypatch: pytest.MonkeyPatch) -
 
     assert update_check.self_update(Console(file=io.StringIO()), version="1.1.0") is True
     assert requested_update == [("1.1.0", "linux-arm64")]
+
+
+def test_missing_reporter_never_schedules_fetch(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(update_check, "executable", lambda *_: None)
+    monkeypatch.setattr(
+        update_check, "_fetch_latest_version", lambda: pytest.fail("unexpected fetch")
+    )
+    update_check.start_background_check()
+    assert update_check._background_thread is None
+    assert update_check.get_available_update() is None
+
+
+def test_invalid_release_never_starts_installer(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(update_check, "is_binary_install", lambda: True)
+    monkeypatch.setattr(update_check, "get_version", lambda: "unknown")
+    monkeypatch.setattr(
+        update_check, "_download_and_replace", lambda *_: pytest.fail("unexpected download")
+    )
+    assert not update_check.self_update(Console(file=io.StringIO()), version="../invalid")

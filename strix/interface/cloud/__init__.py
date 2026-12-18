@@ -14,13 +14,8 @@ import sys
 from rich.console import Console
 from rich.markup import escape
 
-from strix.interface.cloud import http
 from strix.interface.cloud.render import json_mode
-from strix.interface.cloud.runner import resolve, run
-from strix.interface.cloud.session import run_session
 from strix.interface.cloud.spec import DEFAULT_VERBS, GROUP_HELP, SPEC
-from strix.interface.cloud.workspaces import run_workspace_use
-from strix.interface.platform_cli import run_login
 from strix.interface.terminal_text import sanitize_terminal_text
 
 
@@ -86,10 +81,15 @@ def _run_cloud(argv: list[str]) -> int:  # noqa: PLR0911, PLR0912
     if group in ("login", "logout", "whoami"):
         return _run_session(console, group, rest)
     if group == "session":
+        from strix.interface.cloud.session import run_session  # noqa: PLC0415
+
         return run_session(rest)
     if group == "credits":
         group, rest = "billing", ["credits", *rest]
     if group == "workspaces" and rest and rest[0] == "use":
+        from strix.interface.cloud import http  # noqa: PLC0415
+        from strix.interface.cloud.workspaces import run_workspace_use  # noqa: PLC0415
+
         try:
             return run_workspace_use(rest[1:])
         except http.CloudError as exc:
@@ -106,6 +106,9 @@ def _run_cloud(argv: list[str]) -> int:  # noqa: PLR0911, PLR0912
         console.print(f"[red]Unknown command:[/] {escape(sanitize_terminal_text(group))}")
         _print_usage(console)
         return 2
+    # Offline rendering and top-level help do not need the HTTP client.
+    from strix.interface.cloud.runner import resolve, run  # noqa: PLC0415
+
     group_help = _is_help_request(rest)
     resolved = None if group_help else resolve(group, rest)
     if resolved is None:
@@ -119,6 +122,8 @@ def _run_cloud(argv: list[str]) -> int:  # noqa: PLR0911, PLR0912
 
 
 def _run_session(_console: Console, group: str, rest: list[str]) -> int:
+    from strix.interface.platform_cli import run_login  # noqa: PLC0415
+
     if rest and rest[0] == "help":
         rest = ["--help", *rest[1:]]
     session_argv = {

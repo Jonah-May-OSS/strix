@@ -144,7 +144,6 @@ hiddenimports = [
     'strix.interface.viewer',
     'strix.interface.viewer.native',
     'strix.interface.viewer.server',
-    'strix.interface.viewer.transcript',
 
     'cryptography',
     'strix.runtime',
@@ -154,7 +153,7 @@ hiddenimports = [
     'strix.runtime.session_manager',
     'strix.telemetry',
     'strix.telemetry.logging',
-    'strix.telemetry.posthog',
+    'strix.telemetry.events',
     'strix.tools',
     'strix.tools.agents_graph.tools',
     'strix.tools.finish.tool',

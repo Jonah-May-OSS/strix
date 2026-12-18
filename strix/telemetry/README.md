@@ -1,37 +1,29 @@
-### Overview
+# Optional CLI telemetry
 
-To help make Strix better for everyone, we collect anonymized data that helps us understand how to better improve our AI security agent for our users, guide the addition of new features, and fix common errors and bugs. This feedback loop is crucial for improving Strix's capabilities and user experience.
+Set STRIX_TELEMETRY=0 before starting Strix to opt out. Telemetry defaults to enabled.
+Opting out also skips creation of the first-run marker in ~/.strix/.seen.
 
-We use [PostHog](https://posthog.com), an open-source analytics platform, for data collection and analysis, along with [Scarf](https://scarf.sh). Our telemetry implementation is fully transparent - you can review the source code ([posthog.py](https://github.com/usestrix/strix/blob/main/strix/telemetry/posthog.py), [scarf.py](https://github.com/usestrix/strix/blob/main/strix/telemetry/scarf.py)) to see exactly what we track.
+The [Python adapter](events.py) reads local settings and projects process state into events.
+The [Rust reporter](../../reporting/src/analytics.rs) filters fields and sends them to PostHog
+and Scarf over HTTPS. A random session ID links events within a process. The services
+receive network metadata such as the source IP. Scarf receives fields in the URL query.
 
-### Telemetry Policy
+* Start events include model, authentication mode, scan mode and type, first-run status,
+  interactivity and whether instructions were provided.
+* Finding events include severity, CWE and a CVE flag.
+* End events include elapsed time, exit reason, severity counts, skill names and process
+  usage including provider totals, tokens and costs. Resumed runs exclude earlier usage.
+* Errors include phase, category and exception class names. Exception messages stay local.
+* PostHog also receives viewer interaction labels and email workflow steps. Email addresses,
+  feedback text and steering instructions stay out of analytics.
 
-Privacy is our priority. All collected data is anonymized by default. Each session gets a random UUID that is not persisted or tied to you. Your code, scan targets, vulnerability details, and findings always remain private and are never collected.
+Events may include OS, architecture, Python and Strix versions. Custom model and skill
+names can appear in telemetry. Avoid putting secrets or identifying information in them.
 
-### What We Track
+The isolated reporter skips delivery when unavailable or when a configured HTTPS proxy
+or Requests CA bundle would be bypassed. It disables redirects, prefers hybrid TLS and
+requires hybrid key exchange when STRIX_REQUIRE_PQC=1. Delivery failures are nonfatal.
 
-We collect only very **basic** usage data including:
-
-**Session Errors:** Duration, the failure category, the scan phase, and the exception class name (not messages or stack traces)\
-**System Context:** OS type, architecture, Strix version\
-**Scan Context:** Scan mode (quick/standard/deep), scan type (whitebox/blackbox)\
-**Model Usage:** Which LLM model is being used and whether it runs via an API key or a model subscription (not prompts or responses)\
-**Feature Usage:** Which built-in skills were used during a scan (reported once, at scan end)\
-**Aggregate Metrics:** Vulnerability counts by severity and weakness category (CWE)
-
-### What We **Never** Collect
-
-- Usernames, or any identifying information
-- Scan targets, file paths, target URLs, or domains
-- Vulnerability details, descriptions, or code
-- LLM requests and responses
-
-### How to Opt Out
-
-Telemetry in Strix is entirely **optional**:
-
-```bash
-export STRIX_TELEMETRY=0
-```
-
-You can set this environment variable before running Strix to disable **all** telemetry.
+The standalone viewer reads the telemetry preference at launch. Its Rust worker
+queues at most 16 pending events. Events can be dropped when the queue is full
+or when the viewer exits. Viewing a report never waits for analytics delivery.

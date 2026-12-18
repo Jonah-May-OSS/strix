@@ -387,3 +387,99 @@ Measured the installed entry point with `view --no-open` on Windows using a synt
 | Combined RSS when URL appeared | 65.65 MiB | 39.42 MiB |
 
 The timing includes the startup path and its imports. It excludes browser rendering and subsequent API requests. RSS sums the Python and child working sets reported by psutil and can double-count shared pages. It is a snapshot, not peak memory. The new path skips loading the main CLI and, with telemetry explicitly disabled, avoids telemetry dependencies. These numbers do not isolate language performance or describe startup with telemetry enabled.
+
+### Authenticated transcript replay
+
+Compared 0c2c1376 and the private snapshot worker on Windows with their respective release binaries. A local HTTP client opened a browser session on loopback and requested a synthetic SQLite transcript of 1,000 messages plus 20 private history entries. We verified the returned counts and HTTP status for full and conditional requests. Results are medians of three alternating fresh runs per version, with 21 warm calls per operation after one warmup.
+
+| Measurement | Previous viewer | Private snapshot |
+| --- | ---: | ---: |
+| Full response | 8.686 ms | 8.203 ms |
+| Unchanged response | 3.286 ms | 2.763 ms |
+| Combined RSS after transcript requests | 47.78 MiB | 42.09 MiB |
+| Combined RSS after also reading /api/run | 47.81 MiB | 49.12 MiB |
+
+Transcript-only requests now need one worker. Reading run metadata also starts the shared report reader, so the memory benefit depends on which endpoints are used. RSS sums the Python and child working sets via psutil at those points, can double-count shared pages and excludes peak memory.
+
+## Authenticated standalone viewer
+
+On Windows, the standalone HTTP server in Rust was compared to the Python server at `f4ed510a` with its matching release binary. The same Python interpreter launched `strix view --no-open` from a temporary directory with telemetry disabled, a fresh home and a single completed example run. Five alternating pairs were measured after one warm-up pair. The client exchanged the printed URL for the session cookie and checked the returned run name. The polling measurement used 60 authenticated GET requests to `/api/run` per launch after warm-up.
+
+| Median | Python HTTP host | Rust HTTP host |
+| --- | ---: | ---: |
+| Process start to private URL | 293.0 ms | 97.6 ms |
+| Combined working set at URL | 39.34 MiB | 20.60 MiB |
+| Combined working set after polling | 39.73 MiB | 20.60 MiB |
+| Loopback GET | 3.06 ms | 0.62 ms |
+
+Working set sums the launcher and its children, so shared pages can count twice. The client reused its HTTP connection when supported. These results cover a small saved run and exclude browser rendering, remote relay traffic, live scans and the embedded TUI.
+
+## Report state, accounting and publication
+
+Compared the Python host and its matching release reporter at `f4ed510a` with the native accounting and publication branch on Windows using Python 3.14. Each version ran in a fresh interpreter with a temporary home and telemetry disabled. Working set sums the host and reporter children at the indicated checkpoint. Shared pages can be counted twice and these samples are not peak measurements.
+
+| Median | Earlier build | Native ledger and publisher |
+| --- | ---: | ---: |
+| Import report state and hydrate a small saved run | 1,939 ms | 309 ms |
+| Working set after hydration | 129.86 MiB | 51.23 MiB |
+| 2,000 accounting updates and cost reads | 342.56 ms | 288.97 ms |
+| Working set after updates | 127.72 MiB | 117.54 MiB |
+| Full usage record | 10.45 ms | 4.99 ms |
+| Repeat publication of 100 findings | 55.06 ms | 43.99 ms |
+| Working set after publication | 144.20 MiB | 136.89 MiB |
+
+The hydration probe ran five alternating pairs. Timing began immediately before importing `ReportState` and ended after loading a one-agent record with a saved estimate and checking its token count. It excludes interpreter creation. The current path defers model SDK imports until SDK events or a legacy pricing lookup needs them. The HTTP client is loaded only when needed. This explains much of the reduction for saved records.
+
+The accounting probe ran three alternating pairs. Run `python benchmarks/rust-report/accounting.py` with psutil, the project dependencies, `STRIX_TELEMETRY=0` and an absolute `STRIX_REPORT_BIN`. The script imports the SDK, records 2,000 synthetic usage events across 16 IDs, includes one observed charge and provider entry per event, and checks the running cost. It times five warm full snapshots and seven warm publication calls after the initial write. It checks the persisted counts and files. The first Markdown generation is excluded from warm publication timings. No model calls or remote services were used.
+
+## Cached update notification
+
+On Windows, seven alternating fresh Python processes per build read a temporary
+update-check.json containing 9.9.9 and checked that get_available_update() returned
+it for a simulated 1.0.0 installation. The first warm-up pair was excluded.
+The baseline loaded the update and telemetry modules from 74c4f139 with the
+same interpreter and dependencies. Telemetry was disabled. No remote lookup
+or installation ran.
+
+| Median | Python modules | Native policy with deferred imports |
+| --- | ---: | ---: |
+| Process launch through exit | 688 ms | 279 ms |
+| Sampled CPU time | 453 ms | 203 ms |
+| Highest sampled combined working set | 60.05 MiB | 37.44 MiB |
+| Host working set after lookup | 54.77 MiB | 32.18 MiB |
+
+The parent sampled the process tree with psutil at approximately 2 ms intervals.
+Short-lived children can be missed and shared pages can be counted twice.
+These numbers include interpreter initialization, imports and shutdown.
+Deferring the HTTP client, settings and template imports contributes to the
+difference. This measures an isolated cold lookup, not a full Strix launch.
+
+## Cloud table rendering
+
+Run `python benchmarks/rust-report/cloud_display.py` with the project on
+`PYTHONPATH`, psutil, `STRIX_TELEMETRY=0` and the matching release
+`STRIX_REPORT_BIN`. The probe renders 30 synthetic findings to a Rich console
+in memory and checks the table and pagination. It makes no service requests.
+
+Five alternating Windows process pairs compared the rendering modules at
+`65d83539` with the native layout worker and deferred imports in the same
+Python environment. An external stopwatch timed each Python invocation.
+
+| Median | Earlier Python rendering | Native layout with Rich output |
+| --- | ---: | ---: |
+| Whole probe including startup and shutdown | 781 ms | 357 ms |
+| First table after imports | 8.28 ms | 19.71 ms |
+| Subsequent table | 5.16 ms | 5.99 ms |
+| Combined working set after rendering | 53.25 MiB | 37.09 MiB |
+
+Deferring the HTTP, session and command modules reduced the offline process
+footprint by 30%. A real request still loads its transport. Isolated table
+rendering took longer, particularly the first call that starts the worker.
+The whole probe includes imports and eleven renders. Each subsequent timing
+is the median of ten renders. Working set includes the Python host and all
+children, so shared pages may count twice.
+
+The display worker selects columns, checks which selectors need a separate
+line and caps detail fields from metadata. For nested previews, Rust selects
+fields by index and Rich renders the corresponding values in the host.
+Private settings and file writes use their own short-lived processes.

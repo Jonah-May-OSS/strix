@@ -84,9 +84,14 @@ The terminal and web viewer share a read-only Rust transcript reader. The termin
 
 | Component | Responsibility |
 | --- | --- |
-| [Rust](reporting/src/) | Saved reports, issue payloads, shell completions, the inline picker and saved transcript replay |
+| [Rust](reporting/src/) | Viewer sessions, reporting and accounting, cloud report summaries, settings persistence, link validation, telemetry delivery, update metadata, completions and saved transcript replay |
 | [Python](strix/) | Application lifecycle, authentication, run state and integration with native tools |
 | [Go](strix/interface/tui/) | Full-screen terminal interface |
+
+Build the reporter from the same checkout as the Python package. The app uses
+it for private settings and authentication file writes as well as reporting.
+Only point `STRIX_REPORT_BIN` at a trusted executable. The app passes private data
+through standard input and keeps it out of process arguments.
 
 After building the native binary and setting `STRIX_REPORT_BIN`, run the checks below.
 

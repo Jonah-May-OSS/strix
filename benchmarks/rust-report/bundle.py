@@ -13,7 +13,7 @@ from pathlib import Path
 
 
 ROOT = Path("benchmarks/rust-report/target")
-WRITER = """
+BASELINE_WRITER = """
 import json, sys
 from pathlib import Path
 from strix.report.writer import write_vulnerabilities
@@ -30,8 +30,16 @@ if not (baseline / "strix").is_dir():
     raise SystemExit("Extract the Python baseline as described in the benchmark README")
 sys.path.insert(0, str(baseline))
 """
-    + WRITER
+    + BASELINE_WRITER
 )
+WRITER = """
+import json, sys
+from pathlib import Path
+from strix.report.writer import publish_run
+source, dest = map(Path, sys.argv[1:])
+dest.mkdir()
+assert not publish_run(dest, {}, json.loads(source.read_bytes()), set())
+"""
 
 
 def check(left: Path, right: Path) -> None:

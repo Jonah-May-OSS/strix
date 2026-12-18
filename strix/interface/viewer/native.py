@@ -6,6 +6,7 @@ import atexit
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -31,7 +32,9 @@ def _environment() -> dict[str, str]:
     }
 
 
-def run_native(command: list[str], data: bytes | None = None) -> bytes:
+def run_native(
+    command: list[str], data: bytes | None = None, *, timeout: float | None = None
+) -> bytes:
     # Pass an explicit request on stdin. Never inherit other service credentials.
     return subprocess.run(  # noqa: S603 - trusted absolute path, no shell
         command,
@@ -40,7 +43,7 @@ def run_native(command: list[str], data: bytes | None = None) -> bytes:
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
         env=_environment(),
-        timeout=30 if data is None else 120,
+        timeout=timeout if timeout is not None else (30 if data is None else 120),
         check=True,
     ).stdout
 
@@ -209,12 +212,18 @@ class _ReportPipe:
                 self._stop()
             if self.process is None:
                 self.binary = binary
+                env = _environment()
+                if self.command == "run-records":
+                    # Resolve locally, never accept a program name from a saved run.
+                    git = shutil.which("git")
+                    if git and Path(git).is_absolute():
+                        env["STRIX_LOCAL_GIT"] = git
                 self.process = subprocess.Popen(  # noqa: S603 - trusted native reporter
                     [str(binary), self.command],
                     stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL,
-                    env=_environment(),
+                    env=env,
                 )
                 self.timer = _Deadline(self.process)
             child = self.process
@@ -257,14 +266,27 @@ class ReportReader:
     def snapshot(self, root: Path, kind: str, previous: str | None) -> tuple[str, bytes | None]:
         return self._read(root, previous, kind=kind)
 
+    def running(self, root: Path) -> bool:
+        """Keep controls read-only if the saved state cannot be verified."""
+        try:
+            _, data = self.snapshot(root, "runtime", None)
+        except (OSError, ValueError):
+            return False
+        return data == b'{"running":true}'
+
     def _read(self, root: Path, previous: str | None, **query: object) -> tuple[str, bytes | None]:
         """Return the Rust validator and serialized body without decoding the report."""
         if self.binary is None:
             raise FileNotFoundError("Install strix-report or configure STRIX_REPORT_BIN")
-        request = json.dumps(
-            {"root": str(root.absolute()), "conditional": True, "previous": previous, **query}
-        )
-        frame = self.pipe.exchange(self.binary, request.encode())
+        if query.get("kind") == "transcript":
+            from strix.interface.tui.approval_history import transcript_frame  # noqa: PLC0415
+
+            frame = transcript_frame(root, previous)
+        else:
+            request = json.dumps(
+                {"root": str(root.absolute()), "conditional": True, "previous": previous, **query}
+            )
+            frame = self.pipe.exchange(self.binary, request.encode())
         tag, separator, body = frame.removesuffix(b"\n").partition(b"\t")
         if not separator or not re.fullmatch(rb'"[0-9a-f]{16}"', tag):
             self.close()

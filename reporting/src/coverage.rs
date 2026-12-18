@@ -51,13 +51,60 @@ fn completeness(run: &Value, agents: &[Value], reason: &Value) -> Value {
     json!({"complete":caveats.is_empty(),"scan_status":status,"exit_reason":reason,"caveats":caveats})
 }
 
+// Older callers send an already assembled gaps array. Never count those rows twice.
+fn report_gaps(input: &Value, agents: &[Value], entries: &[Value]) -> Result<Vec<Value>> {
+    let Some(skills) = input.get("skill_gaps") else {
+        return input["gaps"]
+            .as_array()
+            .cloned()
+            .ok_or_else(|| "expected gaps array".into());
+    };
+    let mut recorded = BTreeSet::new();
+    let mut gaps = Vec::new();
+    for entry in entries {
+        if let Some(id) = entry["agent_id"].as_str().filter(|s| !s.is_empty()) {
+            recorded.insert(id.to_owned());
+        } else if entry["agent_id"].is_number() && entry["agent_id"] != 0 {
+            recorded.insert(entry["agent_id"].to_string());
+        }
+        if entry["outcome"] == "needs_follow_up" {
+            let detail = entry["evidence"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Left open without a stated reason.");
+            gaps.push(json!({
+                "kind":"needs_follow_up", "detail":detail,
+                "surface":entry.get("surface").cloned().unwrap_or(json!("")),
+                "risk_area":entry.get("risk_area").cloned().unwrap_or(json!(""))
+            }));
+        }
+    }
+    gaps.extend_from_slice(skills.as_array().ok_or("expected skill gaps array")?);
+    for agent in agents {
+        if (agents.len() > 1 && agent["is_root"] == true)
+            || agent["agent_id"]
+                .as_str()
+                .is_some_and(|id| recorded.contains(id))
+        {
+            continue;
+        }
+        let name = agent["agent_name"].as_str().unwrap_or("unknown");
+        let status = agent["status"].as_str().unwrap_or("unknown");
+        gaps.push(json!({
+            "kind":"agent_recorded_no_coverage", "agent_name":name,
+            "detail":format!("{name} ran (status: {status}) without recording any coverage. Whatever it examined is absent from this record.")
+        }));
+    }
+    Ok(gaps)
+}
+
 pub fn document(input: &Value) -> Result<Value> {
     let run = &input["run"];
     let agents = input["agents"].as_array().ok_or("expected agents array")?;
     let entries = input["entries"]
         .as_array()
         .ok_or("expected entries array")?;
-    let gaps = input["gaps"].as_array().ok_or("expected gaps array")?;
+    let gaps = report_gaps(input, agents, entries)?;
     let findings = input["findings"].as_u64().ok_or("expected finding count")?;
     let skills: BTreeSet<_> = agents
         .iter()
@@ -137,6 +184,64 @@ mod tests {
         let status = &document(&input)?["completeness"];
         assert_eq!(status["complete"], false);
         assert_eq!(status["caveats"].as_array().unwrap().len(), 3);
+        Ok(())
+    }
+
+    #[test]
+    fn open_items_precede_skill_and_missing_record_gaps() -> Result<()> {
+        let mut input = json!({
+            "agents":[{"agent_id":"root","is_root":true,"agent_name":"Root Agent"},
+                {"agent_id":"1","agent_name":"Reviewer"},{"agent_id":"2","agent_name":"Second","status":"completed"}],
+            "entries":[{"agent_id":1,"outcome":"needs_follow_up","evidence":"Awaiting confirmation.","surface":"account","risk_area":"access"},
+                {"agent_id":"1","outcome":"needs_follow_up","evidence":""}],
+            "skill_gaps":[{"kind":"skill"}],"findings":0
+        });
+        let doc = document(&input)?;
+        assert_eq!(doc["summary"]["gaps"], 4);
+        assert_eq!(
+            doc["gaps"][0],
+            json!({"kind":"needs_follow_up","detail":"Awaiting confirmation.","surface":"account","risk_area":"access"})
+        );
+        assert_eq!(
+            doc["gaps"][1]["detail"],
+            "Left open without a stated reason."
+        );
+        assert_eq!(doc["gaps"][2]["kind"], "skill");
+        assert_eq!(doc["gaps"][3]["kind"], "agent_recorded_no_coverage");
+        assert_eq!(doc["gaps"][3]["agent_name"], "Second");
+        input["agents"].as_array_mut().unwrap().pop();
+        input["skill_gaps"] = json!([]);
+        input["entries"] = json!([{"agent_id":"1","outcome":"reported"}]);
+        assert_eq!(document(&input)?["gaps"], json!([]));
+        input["agents"].as_array_mut().unwrap().pop();
+        input["entries"] = json!([]);
+        assert_eq!(document(&input)?["gaps"][0]["agent_name"], "Root Agent");
+        Ok(())
+    }
+
+    #[test]
+    fn completed_and_partial_records_explain_their_status() -> Result<()> {
+        let mut input = json!({"run":{"status":"completed"},"findings":0,"exit_reason":"finished_by_tool",
+            "agents":[{"agent_name":"Reviewer","status":"completed","agent_id":"1"}],
+            "entries":[{"agent_name":"Reviewer","agent_id":"1","outcome":"no_issue_found"}],"skill_gaps":[]});
+        let doc = document(&input)?;
+        assert_eq!(doc["summary"]["surfaces_reviewed"], 1);
+        assert_eq!(doc["entries"][0]["outcome_label"], "No issue identified");
+        assert_eq!(doc["entries"][0]["recorded_by"], "Reviewer");
+        assert_eq!(doc["completeness"]["caveats"], json!([]));
+        for (pointer, value, expected) in [
+            ("/exit_reason", "budget_exhausted", "budget_exhausted"),
+            ("/agents/0/status", "crashed", "Reviewer"),
+            ("/run/status", "failed", "failed"),
+        ] {
+            let field = input.pointer_mut(pointer).unwrap();
+            let old = field.take();
+            *field = json!(value);
+            let status = &document(&input)?["completeness"];
+            assert_eq!(status["complete"], false);
+            assert!(status["caveats"][0].as_str().unwrap().contains(expected));
+            *input.pointer_mut(pointer).unwrap() = old;
+        }
         Ok(())
     }
 }

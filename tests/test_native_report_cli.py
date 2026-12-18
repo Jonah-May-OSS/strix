@@ -7,13 +7,14 @@ import json
 import os
 import subprocess
 import sys
+import webbrowser
 from pathlib import Path
-from unittest.mock import Mock
+from urllib.parse import urlsplit
 
 import pytest
 
 from strix.interface.entrypoint import run_view
-from strix.interface.viewer import native, server
+from strix.interface.viewer import native
 
 
 pytestmark = pytest.mark.skipif(not os.getenv("STRIX_REPORT_BIN"), reason="needs native reporter")
@@ -105,6 +106,10 @@ def test_packaged_binary_precedes_sibling(tmp_path: Path, monkeypatch: pytest.Mo
 def test_run_record_worker_is_not_a_public_report_command() -> None:
     assert cli("report", "run-records", data=b"read\t{}\n").returncode == 2
     assert cli("report", "private-history", data=b"{}\n").returncode == 2
+    assert cli("report", "display-policy", data=b"{}\n").returncode == 2
+    assert cli("report", "local-policy", data=b"{}\n").returncode == 2
+    assert cli("report", "update-metadata", data=b"{}\n").returncode == 2
+    assert cli("report", "analytics-submit", data=b"{}\n").returncode == 2
     assert cli("report", "cli-identity", data=b"{}\n").returncode == 2
 
 
@@ -182,12 +187,54 @@ def test_native_view_handoff_and_shutdown(tmp_path: Path, monkeypatch: pytest.Mo
     root = tmp_path / "strix_runs" / "example"
     root.mkdir(parents=True)
     (root / "run.json").write_text('{"status":"completed","end_time":"now"}')
-    httpd = Mock()
-    start = Mock(return_value=(httpd, "http://127.0.0.1:8000", "local-test"))
-    monkeypatch.setattr(server, "bundle_is_built", lambda: True)
-    monkeypatch.setattr(server, "serve", start)
-    monkeypatch.setattr(server.time, "sleep", Mock(side_effect=KeyboardInterrupt))
-    assert run_view(["--port", "8000", "--no-open"]) == 0
-    start.assert_called_once_with(root, host="127.0.0.1", port=8000, open_browser=False)
-    httpd.shutdown.assert_called_once()
-    httpd.server_close.assert_called_once()
+    opened = []
+
+    def interrupt(url: str) -> bool:
+        opened.append(urlsplit(url))
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(webbrowser, "open", interrupt)
+    assert run_view(["example"]) == 0
+    assert len(opened) == 1
+    assert opened[0].hostname == "127.0.0.1"
+    assert opened[0].query.startswith("token=")
+    assert cli("report", "viewer-serve").returncode == 2
+
+
+def test_saved_report_state_does_not_load_model_or_network_clients(tmp_path: Path) -> None:
+    run = tmp_path / "test"
+    run.mkdir()
+    record = {
+        "run_name": "test",
+        "llm_usage": {
+            "requests": 1,
+            "cost": 1.2,
+            "input_tokens": 45,
+            "agents": [{"agent_id": "a", "input_tokens": 45, "estimated_cost": 1.2}],
+        },
+    }
+    (run / "run.json").write_text(json.dumps(record), encoding="utf8")
+    script = """
+import sys
+from pathlib import Path
+for blocked in ["agents","litellm","openai","requests","httpx","strix.telemetry"]:
+    sys.modules[blocked]=None
+from strix.report.state import ReportState
+state=ReportState("test")
+state._run_dir=Path(sys.argv[1])
+state.hydrate_from_run_dir()
+assert state.get_total_llm_usage()["input_tokens"]==45
+assert state.get_total_llm_cost()==1.2
+assert state.get_process_llm_usage()["requests"]==0
+"""
+    subprocess.run(  # noqa: S603 - isolated local fixture
+        [sys.executable, "-c", script, str(run)],
+        check=True,
+        timeout=20,
+        env={
+            **{k: v for k, v in os.environ.items() if not k.endswith("_COST_PER_MTOK")},
+            "STRIX_LLM": "local/unpriced",
+            "HOME": str(tmp_path),
+            "USERPROFILE": str(tmp_path),
+        },
+    )

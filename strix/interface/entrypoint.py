@@ -30,6 +30,7 @@ def run_report(argv: list[str]) -> int:
         "terminal-projection",
         "deliver",
         "viewer-launch",
+        "viewer-serve",
         "viewer-pages",
         "viewer-data",
         "viewer-relay",
@@ -37,6 +38,10 @@ def run_report(argv: list[str]) -> int:
         "publish-artifact",
         "run-records",
         "private-history",
+        "display-policy",
+        "local-policy",
+        "update-metadata",
+        "analytics-submit",
         "cli-identity",
     }:
         sys.stderr.write("This operation requires the authenticated viewer.\n")
@@ -59,28 +64,9 @@ def force_utf8_streams() -> None:
 
 
 def run_view(argv: list[str]) -> int:
-    """Hand the native launch decision to the session-owning HTTP server."""
-    from strix.interface.viewer.native import executable, run_native  # noqa: PLC0415
+    from strix.interface.viewer.session import start  # noqa: PLC0415
 
-    binary = executable("strix-report", "STRIX_REPORT_BIN")
-    if binary is None:
-        sys.stderr.write("Install strix-report or set STRIX_REPORT_BIN to its absolute path.\n")
-        return 1
-    try:
-        plan = json.loads(run_native([str(binary), "viewer-launch"], json.dumps(argv).encode()))
-    except (OSError, subprocess.SubprocessError, ValueError):
-        sys.stderr.write(
-            "Cannot read this run. Check run.json and the strix-report installation.\n"
-        )
-        return 1
-    if "exit" in plan:
-        code = int(plan["exit"])
-        print(plan["message"], file=sys.stderr if code else sys.stdout)
-        return code
-
-    from strix.interface.viewer.server import host_view  # noqa: PLC0415
-
-    return host_view(plan)
+    return start(argv)
 
 
 def main() -> None:

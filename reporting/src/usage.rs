@@ -1,7 +1,9 @@
-//! Stateless usage accounting. The application retains SDK objects and the
-//! committed provider totals, so a worker restart cannot reset a ledger.
+//! Native accounting with recoverable per-process state.
+pub(crate) mod ledger;
+pub(crate) mod receipt;
 use crate::Result;
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
 #[derive(Deserialize)]
@@ -130,6 +132,7 @@ impl Snapshot {
 }
 
 #[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
 pub(super) struct Provider {
     requests: u64,
     input_tokens: u64,
@@ -144,20 +147,23 @@ struct Call {
     provider: String,
     input: u64,
     cached: u64,
-    previous: Option<u64>,
+    agent: Option<String>,
     block: u64,
     cost: Option<f64>,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize, Serialize)]
 pub(super) struct Providers {
+    #[serde(default)]
+    last: BTreeMap<String, u64>,
     totals: BTreeMap<String, Provider>,
+    #[serde(skip_serializing)]
     calls: Vec<Call>,
 }
 
 impl Providers {
-    pub(super) fn accumulate(mut self) -> Result<BTreeMap<String, Provider>> {
-        for call in self.calls {
+    pub(super) fn accumulate(mut self) -> Result<Self> {
+        for call in self.calls.drain(..) {
             let tally = self.totals.entry(call.provider).or_default();
             tally.requests = tally.requests.checked_add(1).ok_or("request overflow")?;
             tally.input_tokens = tally
@@ -168,7 +174,8 @@ impl Providers {
                 .cached_tokens
                 .checked_add(call.cached)
                 .ok_or("cache overflow")?;
-            if let Some(previous) = call.previous {
+            if let Some(agent) = call.agent.filter(|s| !s.is_empty()) {
+                let previous = self.last.insert(agent, call.input).unwrap_or_default();
                 // Shrinking prompts indicate compaction. Partial cache blocks
                 // can be billed again without indicating a cache miss.
                 let missed = previous.saturating_sub(call.cached);
@@ -188,8 +195,45 @@ impl Providers {
                 }
             }
         }
-        Ok(self.totals)
+        Ok(self)
     }
+}
+
+fn amount(v: &Value) -> f64 {
+    v.as_f64()
+        .or_else(|| v.as_str()?.trim().parse().ok())
+        .filter(|n| n.is_finite() && *n >= 0.0)
+        .unwrap_or_default()
+}
+
+// Older files can contain numeric strings or omit counters added later.
+fn saved_providers(mut raw: Value) -> Option<BTreeMap<String, Provider>> {
+    for row in raw.as_object_mut()?.values_mut() {
+        for key in [
+            "requests",
+            "input_tokens",
+            "cached_tokens",
+            "cache_misses",
+            "missed_tokens",
+            "cost",
+        ] {
+            let Some(v) = row.get_mut(key) else { continue };
+            if let Some(s) = v.as_str() {
+                *v = if key == "cost" {
+                    json!(s.trim().parse::<f64>().ok()?)
+                } else {
+                    json!(s.trim().parse::<u64>().ok()?)
+                };
+            } else if key != "cost" && v.is_f64() {
+                let n = v.as_f64()?;
+                if n.fract() != 0.0 || !(0.0..u64::MAX as f64).contains(&n) {
+                    return None;
+                }
+                *v = json!(n as u64);
+            }
+        }
+    }
+    serde_json::from_value(raw).ok()
 }
 
 #[cfg(test)]

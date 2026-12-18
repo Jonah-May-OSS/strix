@@ -1,4 +1,8 @@
 //! Private application storage for run.json and spreadsheet-safe report rows.
+mod comparison;
+mod findings;
+mod provenance;
+mod publication;
 use crate::{bundle, coverage, export, publish, render, sarif, Result};
 use serde::de::IgnoredAny;
 use std::{
@@ -175,6 +179,22 @@ fn handle(request: &str) -> io::Result<String> {
     let (op, input) = request.split_once('\t').ok_or(invalid)?;
     match op {
         "read" => read(&path(input)?),
+        "report-compare" | "report-decision" => {
+            comparison::request(op, input).map_err(|e| io::Error::other(e.to_string()))
+        }
+        "finding-read" | "finding-create" | "finding-next" | "finding-revise"
+        | "finding-deletion" => {
+            findings::request(op, input).map_err(|e| io::Error::other(e.to_string()))
+        }
+        "publish-run" => publication::save(input).map_err(|e| io::Error::other(e.to_string())),
+        "repo-context" => {
+            let git = std::env::var_os("STRIX_LOCAL_GIT").map(PathBuf::from);
+            let targets = serde_json::from_str(input)?;
+            Ok(serde_json::to_string(&provenance::context(
+                &targets,
+                git.as_deref(),
+            ))?)
+        }
         "write" => {
             let (target, record) = input.split_once('\t').ok_or(invalid)?;
             replace(&path(target)?, record)?;

@@ -13,14 +13,11 @@ Design notes:
 
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import mimetypes
-import os
 import secrets
 import threading
-import time
 import webbrowser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -28,10 +25,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 
-from strix.core.paths import run_dir_for, run_record_path
+from strix.core.paths import run_record_path
 from strix.interface.viewer import native
 from strix.interface.viewer.native import ReportReader, deliver_report
-from strix.interface.viewer.transcript import native_transcript, runtime_status
 
 
 if TYPE_CHECKING:
@@ -248,7 +244,7 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
             if path == "/api/findings":
                 self._findings_page(run_dir, query)
             elif path == "/api/transcript":
-                self._transcript(run_dir)
+                self._native_snapshot(run_dir, "transcript")
             elif path in {"/api/run", "/api/report"}:
                 kind = (
                     "viewer"
@@ -263,8 +259,7 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
                     run_dir.resolve() == state.run_dir.resolve()
                     and state.approval_state is not None
                     and state.approval_decide is not None
-                    and runtime_status(run_dir)
-                    not in {"completed", "stopped", "failed", "interrupted"}
+                    and state.reader.running(run_dir)
                 )
                 payload = state.approval_state() if live and state.approval_state else {}
                 self._send_json(
@@ -304,54 +299,11 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
                     self._unchanged(tag)
                     return
             except (OSError, ValueError):
-                self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "report unavailable"})
+                error = "transcript unavailable" if kind == "transcript" else "report unavailable"
+                self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": error})
                 return
             self._json_headers(HTTPStatus.OK, len(body), tag)
             self.wfile.write(body)
-
-        def _transcript(self, run_dir: Path) -> None:
-            from strix.interface.tui.approval_history import history_json, history_version
-
-            previous = self.headers.get("If-None-Match", "")
-            try:
-                version = history_version(run_dir)
-                suffix = f'-{version}"'
-                prior = previous.removesuffix(suffix) + '"' if previous.endswith(suffix) else None
-                if os.getenv("STRIX_TRANSCRIPT_BIN") or state.reader.binary is None:
-                    native = native_transcript(run_dir)
-                    if native is None:
-                        self._send_json(
-                            HTTPStatus.SERVICE_UNAVAILABLE, {"error": "transcript unavailable"}
-                        )
-                        return
-                    validator = '"' + hashlib.sha256(native).hexdigest() + '"'
-                else:
-                    validator, native = state.reader.snapshot(run_dir, "transcript", prior)
-            except (OSError, ValueError):
-                self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "transcript unavailable"})
-                return
-            tag = validator[:-1] + suffix
-            if previous == tag:
-                self._unchanged(tag)
-                return
-            if (
-                native is None
-                or not native.startswith(b'{"agents":[')
-                or not native.endswith(b"]}")
-            ):
-                self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "transcript unavailable"})
-                return
-            # Attach the private overlay only after session checks, outside the report pipe.
-            try:
-                history = history_json(run_dir)
-                stable = version == history_version(run_dir)
-            except OSError:
-                self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "history unavailable"})
-                return
-            tail = b',"approval_history":' + history + b"}"
-            self._json_headers(HTTPStatus.OK, len(native) - 1 + len(tail), tag if stable else None)
-            self.wfile.write(memoryview(native)[:-1])
-            self.wfile.write(tail)
 
         def _unchanged(self, tag: str) -> None:
             self.send_response(HTTPStatus.NOT_MODIFIED)
@@ -500,9 +452,9 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
             ):
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid_decision"})
                 return
-            if body.get("run") not in (None, state.run_dir.name) or runtime_status(
+            if body.get("run") not in (None, state.run_dir.name) or not state.reader.running(
                 state.run_dir
-            ) in {"completed", "stopped", "failed", "interrupted"}:
+            ):
                 self._send_json(HTTPStatus.CONFLICT, {"error": "approvals_unavailable"})
                 return
             if not state.approval_decide(approval_id, approved):
@@ -667,12 +619,11 @@ def serve(
     build the operator link that authorizes the browser.
 
     Binds an ephemeral port by default. If a fixed ``port`` is requested but in
-    use, falls back to an ephemeral port. Reused by both the ``strix view``
-    command and the in-TUI launcher; callers own the server's lifetime.
+    use, falls back to an ephemeral port. The TUI owns this server's lifetime.
 
     ``steer_handler`` is supplied only by the in-TUI launcher, which runs inside
-    the live scan process and can forward a message to a running agent. Left
-    ``None`` (standalone ``strix view``), steering is reported unavailable.
+    the live scan process and can forward a message to a running agent. Without
+    a handler, steering is reported unavailable.
     """
     assets_dir = bundle_dir()
     state = _ViewerState(
@@ -710,46 +661,6 @@ def serve(
         _open_browser(authorized_url(url, state.session_token))
 
     return httpd, url, state.session_token
-
-
-def host_view(plan: dict[str, Any]) -> int:
-    """Keep the session URL, browser and server lifetime in the trusted host."""
-    from rich.console import Console
-    from rich.markup import escape
-
-    console = Console()
-    if not bundle_is_built():
-        console.print(
-            "[bold red]Viewer UI is not built.[/]\n"
-            "Build it with: [cyan]cd strix/interface/viewer/frontend && npm ci && npm run build[/]"
-        )
-        return 1
-    httpd, url, token = serve(
-        run_dir_for(plan["run"]),
-        host=plan["host"],
-        port=plan["port"],
-        open_browser=plan["open_browser"],
-    )
-    try:
-        # Avoid importing network and settings dependencies on an explicit opt-out.
-        if os.getenv("STRIX_TELEMETRY", "").strip().lower() not in {"0", "false", "no", "off"}:
-            from strix.telemetry import posthog
-
-            posthog.viewer_opened(source="cli", live=plan["live"])
-        console.print(
-            f"\nServing [bold white]{escape(plan['banner'])}[/] ({plan['state_label']}) at:"
-        )
-        console.print(f"  [#60a5fa]{escape(authorized_url(url, token))}[/]", soft_wrap=True)
-        console.print("[dim]Keep this link private. It authorizes access to the viewer.[/]")
-        console.print("[dim]Press Ctrl-C to stop the viewer.[/]\n")
-        while True:
-            time.sleep(1)
-    except KeyboardInterrupt:
-        console.print("\n[dim]Viewer stopped.[/]")
-    finally:
-        httpd.shutdown()
-        httpd.server_close()
-    return 0
 
 
 def _open_browser(url: str) -> None:

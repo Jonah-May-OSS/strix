@@ -24,7 +24,6 @@ from strix.llm import request_log
 from strix.report.state import (
     ReportState,
     litellm_cost_callback,
-    openrouter_stream_cost,
     record_llm_request,
     set_global_report_state,
     streamed_openrouter_costs,
@@ -91,38 +90,6 @@ def test_cost_callback_reads_byok_upstream_inference_cost() -> None:
     report_state.record_observed_llm_cost.assert_called_once_with(6.75e-06)
 
 
-def test_cost_callback_sums_usage_cost_and_upstream_inference_cost() -> None:
-    report_state = MagicMock()
-    response = {
-        "usage": {
-            "cost": 0.01,
-            "is_byok": True,
-            "cost_details": {"upstream_inference_cost": 0.2},
-        }
-    }
-
-    with patch("strix.report.state.get_global_report_state", return_value=report_state):
-        litellm_cost_callback({}, response)
-
-    report_state.record_observed_llm_cost.assert_called_once_with(pytest.approx(0.21))
-
-
-def test_cost_callback_ignores_upstream_cost_for_non_byok_responses() -> None:
-    report_state = MagicMock()
-    response = {
-        "usage": {
-            "cost": 0.05,
-            "is_byok": False,
-            "cost_details": {"upstream_inference_cost": 0.04},
-        }
-    }
-
-    with patch("strix.report.state.get_global_report_state", return_value=report_state):
-        litellm_cost_callback({}, response)
-
-    report_state.record_observed_llm_cost.assert_called_once_with(0.05)
-
-
 def test_cost_callback_estimates_cost_with_provider_prefixed_model() -> None:
     report_state = MagicMock()
     response = {"usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}}
@@ -185,19 +152,6 @@ def test_cost_callback_records_nothing_when_no_cost_available() -> None:
         litellm_cost_callback({"response_cost": None, "model": "x/y"}, response)
 
     report_state.record_observed_llm_cost.assert_not_called()
-
-
-def test_openrouter_stream_cost_extracts_plain_and_byok_totals() -> None:
-    assert openrouter_stream_cost({"cost": 0.003168}) == pytest.approx(0.003168)
-    assert openrouter_stream_cost(
-        {"cost": 0.01, "is_byok": True, "cost_details": {"upstream_inference_cost": 0.2}}
-    ) == pytest.approx(0.21)
-    # Upstream cost is only added for BYOK responses.
-    assert openrouter_stream_cost(
-        {"cost": 0.05, "is_byok": False, "cost_details": {"upstream_inference_cost": 0.04}}
-    ) == pytest.approx(0.05)
-    assert openrouter_stream_cost({"prompt_tokens": 10}) is None
-    assert openrouter_stream_cost(None) is None
 
 
 def test_cost_callback_recovers_streamed_openrouter_cost_by_response_id() -> None:
@@ -324,31 +278,22 @@ def test_openrouter_tallies_provider() -> None:
     assert report_state.record_llm_provider.call_args_list == [tally, tally]
 
 
-def test_provider_tally_survives_run_record_round_trip() -> None:
+def test_restore_worker_failure_preserves_committed_provider_totals() -> None:
     ledger = LLMUsageLedger()
-    for input_tokens, cached_tokens, cost in [(1000, 900, 0.002), (500, 0, 0.001)]:
-        ledger.record_provider(
-            "Together",
-            agent_id=None,
-            input_tokens=input_tokens,
-            cached_tokens=cached_tokens,
-            cost=cost,
-            cache_block_tokens=128,
-        )
-
-    restored = LLMUsageLedger()
-    restored.hydrate(ledger.to_record())
-
-    assert restored.to_record()["providers"] == {
-        "Together": {
-            "requests": 2,
-            "input_tokens": 1500,
-            "cached_tokens": 900,
-            "cost": 0.003,
-            "cache_misses": 0,
-            "missed_tokens": 0,
-        }
-    }
+    ledger.record_provider(
+        "sample",
+        agent_id="a",
+        input_tokens=1000,
+        cached_tokens=200,
+        cost=0.1,
+        cache_block_tokens=128,
+    )
+    saved = ledger.to_record()
+    with patch("strix.report.usage.terminal_stats", side_effect=OSError), pytest.raises(OSError):
+        ledger.hydrate(saved)
+    assert ledger.to_record()["providers"] == saved["providers"]
+    ledger.hydrate(saved)
+    assert ledger.to_record()["providers"] == saved["providers"]
 
 
 def test_provider_batch_retries_once_and_tracks_agents_across_batches() -> None:

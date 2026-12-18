@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import sqlite3
+import sys
 from http.client import HTTPConnection
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
@@ -14,7 +15,7 @@ import pytest
 
 from strix.interface.tui import approval_history
 from strix.interface.tui.live_view import TuiLiveView
-from strix.interface.viewer import server, transcript
+from strix.interface.viewer import native, server
 
 
 if TYPE_CHECKING:
@@ -25,22 +26,24 @@ def test_requires_trusted_absolute_binary(tmp_path: Path, monkeypatch: pytest.Mo
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("STRIX_TRANSCRIPT_BIN", "local")
     (tmp_path / "local").touch()
-    assert transcript.native_transcript(tmp_path) is None
+    with pytest.raises(OSError):
+        native.ReportReader().snapshot(tmp_path, "transcript", None)
 
 
 def test_failed_reader_returns_no_payload(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     broken = tmp_path / "broken"
     broken.write_bytes(b"not an executable")
     monkeypatch.setenv("STRIX_TRANSCRIPT_BIN", str(broken))
-    assert transcript.native_transcript(tmp_path) is None
+    with pytest.raises(OSError):
+        native.ReportReader().snapshot(tmp_path, "transcript", None)
 
 
 def test_native_response(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("STRIX_TRANSCRIPT_BIN", "override")
+    monkeypatch.setenv("STRIX_TRANSCRIPT_BIN", sys.executable)
     monkeypatch.setattr(approval_history, "HISTORY_DIR", tmp_path / "private")
     approval_history.record_approval_history(tmp_path, "demo", "Reviewed")
     monkeypatch.setattr(
-        server, "native_transcript", lambda _: b'{"agents":[],"events":[{"id":"demo"}]}'
+        approval_history, "run_native", lambda _: b'{"agents":[],"events":[{"id":"demo"}]}'
     )
     httpd, url, token = server.serve(tmp_path, open_browser=False)
     conn = HTTPConnection("127.0.0.1", urlsplit(url).port, timeout=5)
@@ -72,8 +75,8 @@ def test_native_response(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
 
 
 @pytest.mark.skipif(
-    not (os.getenv("STRIX_TRANSCRIPT_BIN") or os.getenv("STRIX_REPORT_BIN")),
-    reason="set STRIX_REPORT_BIN or STRIX_TRANSCRIPT_BIN",
+    not os.getenv("STRIX_REPORT_BIN"),
+    reason="requires Rust reporter",
 )
 def test_native_transcript_with_open_wal(tmp_path: Path) -> None:
     state = tmp_path / ".state"
@@ -131,9 +134,10 @@ def test_native_transcript_with_open_wal(tmp_path: Path) -> None:
             [(a, json.dumps(r)) for a, r in rows] + [("z", "invalid")],
         )
         conn.commit()
-        native = transcript.native_transcript(tmp_path)
-        assert native
-        actual = json.loads(native)
+        _, body = native.ReportReader().snapshot(tmp_path, "transcript", None)
+        assert body
+        actual = json.loads(body)
+        assert actual["approval_history"] == []
         assert [a["id"] for a in actual["agents"]] == ["z", "a"]
         events = actual["events"]
         assert [e["id"] for e in events] == [
@@ -151,8 +155,6 @@ def test_native_transcript_with_open_wal(tmp_path: Path) -> None:
         assert events[2]["data"]["status"] == "failed"
         assert events[3]["data"]["result"]["type"] == "image"
         assert events[5]["data"]["result"] == "text"
-        if not os.getenv("STRIX_REPORT_BIN"):
-            return
         view = TuiLiveView()
         view.hydrate_from_run_dir(tmp_path)
         expected = {"agents": list(view.agents.values()), "events": view.events}
@@ -183,3 +185,17 @@ def test_private_history_reads_legacy_log_after_restart(
     assert rows[0] == old
     assert rows[1]["agent_id"] == "second"
     assert not run.exists()
+
+
+def test_status_requires_readable_running_record(tmp_path: Path) -> None:
+    reader = native.ReportReader()
+    record = tmp_path / "run.json"
+    try:
+        assert not reader.running(tmp_path)
+        for value in ("{", "{}", '{"status":"failed"}', '{"status":"completed"}'):
+            record.write_text(value)
+            assert not reader.running(tmp_path)
+        record.write_text('{"status":"running"}')
+        assert reader.running(tmp_path)
+    finally:
+        reader.close()

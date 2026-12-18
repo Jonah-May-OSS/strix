@@ -2812,7 +2812,7 @@ def test_token_human_list_shows_lifecycle_status(
                 "repos/usestrix__strix/auth.md",
                 "doc-id",
                 "Repository profile: Profile",
-                "1 policy apply",
+                "1 policy applies",
             ),
             ("org-secret", "profile-secret", "policy-secret", "nested field"),
         ),
@@ -3380,7 +3380,7 @@ def test_trace_human_view_summarizes_events_and_preserves_selector(
     assert "scans trace-event scan-id EVENT_ID" in output
     normalized_output = " ".join(output.replace("`", "").split())
     assert "same trace command with --cursor next-secret" in normalized_output
-    assert "keep its --agent-id, --tool-name, and --limit options" in normalized_output
+    assert "Keep its --agent-id, --tool-name, and --limit options" in normalized_output
     assert "Older trace events remain available." in normalized_output
 
 
@@ -3516,9 +3516,14 @@ def test_human_detail_preserves_long_prose_beyond_table_cell_limit(
 
 
 def test_human_detail_bounds_extreme_scalar_values() -> None:
-    assert render._detail_cell("x" * 2500).endswith("… [truncated; use --json]")
-    assert len(render._detail_cell("x" * 2500)) == 2000
-    assert render._detail_cell("first\nsecond") == "first\nsecond"
+    stream = io.StringIO()
+    console = Console(file=stream, width=3000, color_system=None, force_terminal=False)
+    render.emit(console, {"description": "x" * 2500, "notes": "first\nsecond"}, as_json=False)
+    output = stream.getvalue()
+    suffix = "… [truncated; use --json]"
+    assert "x" * (2000 - len(suffix)) + suffix in output
+    assert "x" * (2001 - len(suffix)) not in output
+    assert "first" in output and "second" in output and "first\\x0asecond" not in output
 
 
 def test_large_vulnerability_detail_prioritizes_evidence_and_remediation() -> None:
