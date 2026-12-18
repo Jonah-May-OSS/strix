@@ -73,7 +73,7 @@ dev = [
 asyncio_mode = "auto"
 
 [tool.uv]
-# Rebuild editable installs when the native report package changes.
+# Rebuild editable installs when either native package changes.
 cache-keys = [
   { file = "pyproject.toml" },
   { file = "scripts/tui_sidecar_hook.py" },
@@ -81,6 +81,10 @@ cache-keys = [
   { file = "strix/report/Cargo.lock" },
   { file = "strix/report/build.rs" },
   { file = "strix/report/src/**/*.rs" },
+  { file = "strix/telemetry/Cargo.toml" },
+  { file = "strix/telemetry/Cargo.lock" },
+  { file = "strix/telemetry/build.rs" },
+  { file = "strix/telemetry/src/**/*.rs" },
 ]
 # Supply-chain cooldown: resolve only distributions that have been on the index for
 # at least 5 days, so a poisoned release (litellm 1.107.0, 2026-10-21) is never
@@ -96,6 +100,7 @@ packages = ["strix"]
 # Both viewers serve the SPA embedded in strix-report.
 exclude = [
   "strix/report/**",
+  "strix/telemetry/**",
   "strix/interface/viewer/static/**",
   "strix/interface/viewer/frontend",
   "strix/interface/viewer/frontend/**",
@@ -299,21 +304,12 @@ ignore = [
 # session_manager call; importing under TYPE_CHECKING would defer
 # resolution past where mypy needs it.
 "strix/core/runner.py" = ["TC003", "PLR0912", "PLR0915", "PLC0415"]
-# ReportState carries scan artifact/report fields and
-# a runtime ``Callable`` annotation on ``vulnerability_found_callback``.
-"strix/report/state.py" = ["TC003", "PLR0912", "PLR0915", "E501", "PERF401", "PLC0415"]
-"strix/report/usage.py" = ["PLC0415"]
 # LiteLLM and the Docker SDK are imported on first use, not at module scope:
 # both cost seconds to import and neither is needed until a model call is made
 # (or, for Docker, unless the Docker runtime backend is in use).
 "strix/core/execution.py" = ["PLC0415"]
-"strix/report/pricing.py" = ["PLC0415"]
 "strix/llm/compaction.py" = ["PLC0415"]
 "strix/llm/context_budget.py" = ["PLC0415"]
-# Lazy import of strix.config.models avoids a circular dependency between the
-# report pipeline and the config layer.
-"strix/report/dedupe.py" = ["PLC0415"]
-"strix/telemetry/logging.py" = ["PLC0415"]
 "strix/config/models.py" = ["PLC0415"]
 # LiteLLM is imported lazily: the request log is wired at startup on every
 # route, including the native OpenAI ones that never load LiteLLM.

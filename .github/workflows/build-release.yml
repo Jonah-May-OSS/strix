@@ -66,21 +66,23 @@ jobs:
             echo "CARGO_TARGET_$(echo "$target" | tr 'a-z-' 'A-Z_')_LINKER=musl-gcc"
           } >> "$GITHUB_ENV"
 
-      - name: Compile the CPython extension against glibc 2.17
+      - name: Compile the CPython extensions against glibc 2.17
         if: runner.os == 'Linux'
-        working-directory: strix/report
+        working-directory: strix
         run: |
           # The runner supplies the compiler and locked crate sources.
-          mkdir -p "$RUNNER_TEMP/binding/.cargo"
-          cargo vendor --locked "$RUNNER_TEMP/binding/vendor" > "$RUNNER_TEMP/binding/.cargo/config.toml"
-          docker run --rm --network none --user "$(id -u):$(id -g)" \
-            -v "$(rustc --print sysroot):/opt/rust:ro" -v "$PWD:/crate:ro" \
-            -v "$RUNNER_TEMP/binding:$RUNNER_TEMP/binding" -w /crate \
-            -e CARGO_HOME="$RUNNER_TEMP/binding/.cargo" -e CARGO_TARGET_DIR="$RUNNER_TEMP/binding/target" \
-            -e PYO3_PYTHON=/opt/python/cp312-cp312/bin/python -e PYO3_BUILD_EXTENSION_MODULE=1 \
-            -e RUSTC=/opt/rust/bin/rustc "quay.io/pypa/manylinux2014_$(uname -m)" \
-            /opt/rust/bin/cargo build --frozen --release
-          echo "STRIX_REPORT_EXTENSION=$RUNNER_TEMP/binding/target/release/libreport.so" >> "$GITHUB_ENV"
+          for package in report telemetry; do
+            mkdir -p "$RUNNER_TEMP/binding-$package/.cargo"
+            cargo vendor --manifest-path "$package/Cargo.toml" --locked "$RUNNER_TEMP/binding-$package/vendor" > "$RUNNER_TEMP/binding-$package/.cargo/config.toml"
+            docker run --rm --network none --user "$(id -u):$(id -g)" \
+              -v "$(rustc --print sysroot):/opt/rust:ro" -v "$PWD/$package:/crate:ro" \
+              -v "$RUNNER_TEMP/binding-$package:$RUNNER_TEMP/binding-$package" -w /crate \
+              -e CARGO_HOME="$RUNNER_TEMP/binding-$package/.cargo" -e CARGO_TARGET_DIR="$RUNNER_TEMP/binding-$package/target" \
+              -e PYO3_PYTHON=/opt/python/cp312-cp312/bin/python -e PYO3_BUILD_EXTENSION_MODULE=1 \
+              -e RUSTC=/opt/rust/bin/rustc "quay.io/pypa/manylinux2014_$(uname -m)" \
+              /opt/rust/bin/cargo build --frozen --release
+            echo "STRIX_${package^^}_EXTENSION=$RUNNER_TEMP/binding-$package/target/release/lib$package.so" >> "$GITHUB_ENV"
+          done
 
       - name: Build
         shell: bash
@@ -89,7 +91,7 @@ jobs:
         run: |
           uv sync --frozen
           uv build --wheel
-          uv run python -c 'import glob, os, sys, zipfile; wheels = glob.glob("dist/*.whl"); assert len(wheels) == 1, wheels; archive = zipfile.ZipFile(wheels[0]); tui = "strix/bin/strix-tui.exe" if sys.platform == "win32" else "strix/bin/strix-tui"; assert tui in archive.namelist(); assert [n for n in archive.namelist() if n.startswith("strix/report/")] == ["strix/report/__init__.pyd" if sys.platform == "win32" else "strix/report/__init__.abi3.so"]; metadata = archive.read(next(name for name in archive.namelist() if name.endswith(".dist-info/WHEEL"))).decode(); assert "Root-Is-Purelib: false" in metadata; assert "Tag: cp312-abi3-" + os.environ["STRIX_WHEEL_PLATFORM_TAG"] in metadata'
+          uv run python -c 'import glob, os, sys, zipfile; wheels = glob.glob("dist/*.whl"); assert len(wheels) == 1, wheels; archive = zipfile.ZipFile(wheels[0]); tui = "strix/bin/strix-tui.exe" if sys.platform == "win32" else "strix/bin/strix-tui"; assert tui in archive.namelist(); assert all([n for n in archive.namelist() if n.startswith(f"strix/{pkg}/")] == [f"strix/{pkg}/" + ("__init__.pyd" if sys.platform == "win32" else "__init__.abi3.so")] for pkg in ("report", "telemetry")); metadata = archive.read(next(name for name in archive.namelist() if name.endswith(".dist-info/WHEEL"))).decode(); assert "Root-Is-Purelib: false" in metadata; assert "Tag: cp312-abi3-" + os.environ["STRIX_WHEEL_PLATFORM_TAG"] in metadata'
 
           uv run pyinstaller strix.spec --noconfirm
 

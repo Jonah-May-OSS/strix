@@ -2,20 +2,24 @@
 
 from __future__ import annotations
 
+import io
 import json
 import urllib.error
 import urllib.request
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
+from unittest.mock import Mock
 from urllib.parse import urlsplit
 
+import pytest
+
+from strix.interface.viewer import session
 from strix.interface.viewer.server import serve
 
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
     from pathlib import Path
-
-    import pytest
 
 
 def _make_run(base: Path, name: str, *, status: str, end_time: str | None) -> Path:
@@ -643,3 +647,34 @@ def test_viewer_serve_export() -> None:
     from strix.interface.viewer import serve as public_serve  # noqa: PLC0415
 
     assert public_serve is serve
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_standalone_viewer_passes_only_startup_context(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    enabled: bool,
+) -> None:
+    send = Mock()
+    monkeypatch.setattr("strix.telemetry.events.run_native", send)
+    monkeypatch.setattr(
+        "strix.config.load_settings",
+        lambda: SimpleNamespace(telemetry=SimpleNamespace(enabled=True)),
+    )
+    for key in ("HTTPS_PROXY", "ALL_PROXY", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE"):
+        monkeypatch.delenv(key, raising=False)
+        monkeypatch.delenv(key.lower(), raising=False)
+    monkeypatch.setenv("STRIX_REQUIRE_PQC", "1")
+    monkeypatch.setenv("STRIX_TELEMETRY", "1" if enabled else "0")
+    output = io.BytesIO(b'{"message":"test","url":"local","open_browser":false,"live":false}\n')
+    request = io.BytesIO()
+    child = SimpleNamespace(stdout=output, stdin=request, wait=lambda: 0)
+    assert session._host(child, []) == 0
+    config = json.loads(request.getvalue())
+    if enabled:
+        assert set(config["analytics"]) == {"enabled", "strict", "session", "properties"}
+        assert config["analytics"]["strict"]
+        assert set(config["analytics"]["properties"]) == {"os", "arch", "python", "strix_version"}
+    else:
+        assert config["analytics"] is None
+    send.assert_not_called()

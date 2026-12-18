@@ -8,6 +8,7 @@ on:
       - strix.spec
       - reporting/**
       - strix/report/**
+      - strix/telemetry/**
       - strix/interface/viewer/static/**
       - scripts/**
       - strix/interface/tui/**
@@ -22,6 +23,7 @@ on:
       - strix.spec
       - reporting/**
       - strix/report/**
+      - strix/telemetry/**
       - strix/interface/viewer/static/**
       - scripts/**
       - strix/interface/tui/**
