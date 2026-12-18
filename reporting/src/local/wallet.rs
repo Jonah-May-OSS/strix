@@ -59,7 +59,6 @@ fn valid(doc: &Value) -> bool {
 fn diagnostic(text: &str) -> String {
     // Mask credentials before escaping controls so a tab after "Bearer"
     // cannot hide the separator. Bound output by characters, including ellipsis.
-    use std::fmt::Write;
     const LIMIT: usize = 2000;
     let mut result = String::new();
     let mut rest = text;
@@ -86,11 +85,7 @@ fn diagnostic(text: &str) -> String {
         {
             mask_next = true;
         }
-        if c.is_control() {
-            write!(result, "\\x{:02x}", c as u32).unwrap();
-        } else {
-            result.push(c);
-        }
+        super::push_visible(&mut result, c);
         rest = &rest[c.len_utf8()..];
     }
     if let Some((pos, _)) = result

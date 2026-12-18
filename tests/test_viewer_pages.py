@@ -117,6 +117,43 @@ def test_etags_follow_access_checks(tmp_path: Path, monkeypatch: pytest.MonkeyPa
         httpd.server_close()
 
 
+def test_document_pipe_only_receives_selectors_and_recovers_after_bad_requests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reader = native.ReportReader()
+    exchange = reader.pipe.exchange
+    frames = []
+
+    def capture(binary: Path, request: bytes) -> bytes:
+        assert b"private" not in request
+        frames.append(request)
+        return exchange(binary, request)
+
+    monkeypatch.setattr(reader.pipe, "exchange", capture)
+    put(tmp_path, [{"id": "fixture"}])
+    try:
+        query = {
+            "page": ["1"],
+            "selected": ["fixture"],
+            "token": ["private"],
+            "unknown": ["private"],
+        }
+        tag, body = reader.document(tmp_path, "/api/findings", query, None)
+        assert body and json.loads(body)["items"][0]["id"] == "fixture"
+        for path, page, status in [
+            ("/api/runtime", "1", 404),
+            ("/api/history", "1", 404),
+            ("/api/findings", "-1", 400),
+        ]:
+            with pytest.raises(native.DocumentError) as caught:
+                reader.document(tmp_path, path, {"page": [page]}, tag)
+            assert caught.value.status == status
+        assert reader.document(tmp_path, "/api/findings", query, tag) == (tag, None)
+        assert len(frames) == 5
+    finally:
+        reader.close()
+
+
 def test_shared_reader_invalidates_only_changed_snapshots(tmp_path: Path) -> None:
     reader = native.ReportReader()
     try:

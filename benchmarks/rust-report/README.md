@@ -18,10 +18,13 @@ export LITELLM_LOCAL_MODEL_COST_MAP=True
 cargo build --locked --release --manifest-path reporting/Cargo.toml
 mkdir -p "$b/target"
 cp reporting/target/release/strix-report "$b/target/report-bench"
+export STRIX_REPORT_BIN="$PWD/$b/target/report-bench"
 cc -O2 -Wall -Wextra "$b/measure.c" -o "$b/target/measure"
 cargo build --locked --release --manifest-path reporting/Cargo.toml --example report-bench
 driver=reporting/target/release/examples/report-bench
 "$driver" fixtures
+"$driver" display > "$b/target/display.json"
+"$driver" accounting > "$b/target/accounting.json"
 "$driver" pages > "$b/target/pages.csv"
 "$driver" bundle > "$b/target/bundle.csv"
 "$driver" pdf > "$b/target/pdf.csv"
@@ -436,7 +439,21 @@ Compared the Python host and its matching release reporter at `f4ed510a` with th
 
 The hydration probe ran five alternating pairs. Timing began immediately before importing `ReportState` and ended after loading a one-agent record with a saved estimate and checking its token count. It excludes interpreter creation. The current path defers model SDK imports until SDK events or a legacy pricing lookup needs them. The HTTP client is loaded only when needed. This explains much of the reduction for saved records.
 
-The accounting probe ran three alternating pairs. Run `python benchmarks/rust-report/accounting.py` with psutil, the project dependencies, `STRIX_TELEMETRY=0` and an absolute `STRIX_REPORT_BIN`. The script imports the SDK, records 2,000 synthetic usage events across 16 IDs, includes one observed charge and provider entry per event, and checks the running cost. It times five warm full snapshots and seven warm publication calls after the initial write. It checks the persisted counts and files. The first Markdown generation is excluded from warm publication timings. No model calls or remote services were used.
+The accounting probe ran three alternating pairs. Run `"$driver" accounting` after the setup above. Rust creates a temporary home, supplies the synthetic records, validates the files and calculates medians. The Python probe imports the SDK, records 2,000 synthetic usage events across 16 IDs, includes one observed charge and provider entry per event, and checks the running cost. It times five warm full snapshots and seven warm publication calls after the initial write. It checks the persisted counts and files. The first Markdown generation is excluded from warm publication timings. No model calls or remote services were used.
+
+### Restoring saved usage
+
+The driver also records a separate full reload from disk. Each of six calls loads the saved run and all 100 findings, restores the ledger and checks the complete findings and usage records plus the zero process delta. The `reload_ms` field reports the median of the five warm calls. The `reloaded_mib` field samples the combined working set after validation, while the original and restored states are both resident.
+
+The accounting probe restores the same 2,000-request record six times in each fresh process. It verifies the complete public record and the zero process delta, then reports the median of the five warm calls. The table shows medians of three processes per version on Linux under WSL, with the previous adapter and matching reporter measured first. The earlier adapter required a separate record read. Both timings include obtaining the public record.
+
+| Measurement | Previous journal | Rust checkpoint |
+| --- | ---: | ---: |
+| Warm restore and record read | 12.51 ms | 4.77 ms |
+| Retained journal payload | 705,359 bytes | 92,884 bytes |
+| Combined resident memory after restore | 140.29 MiB | 133.56 MiB |
+
+Journal bytes count serialized payloads only. Resident memory is a sample of the host and its children after the last restore. It includes the SDK and previous publication work. It does not measure peak memory. Rebuild both the release reporter and benchmark driver before running the accounting probe.
 
 ## Cached update notification
 
@@ -462,9 +479,7 @@ difference. This measures an isolated cold lookup, not a full Strix launch.
 
 ## Cloud table rendering
 
-Run `python benchmarks/rust-report/cloud_display.py` with the project on
-`PYTHONPATH`, psutil, `STRIX_TELEMETRY=0` and the matching release
-`STRIX_REPORT_BIN`. The probe renders 30 synthetic findings to a Rich console
+Run `"$driver" display` after the setup above. The benchmark group includes psutil. Both probes use the copied reporter by default or the absolute path set in `STRIX_REPORT_BIN`. The probe renders 30 synthetic findings to a Rich console
 in memory and checks the table and pagination. It makes no service requests.
 
 Five alternating Windows process pairs compared the rendering modules at

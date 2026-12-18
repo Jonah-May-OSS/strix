@@ -64,7 +64,6 @@ def test_isolated_native_request(calls: list[dict[str, Any]]) -> None:
         "vendor/model", "quick", is_whitebox=True, interactive=False, has_instructions=False
     )
     scarf.error("failure", ValueError("private"))
-    posthog.viewer_email_event("other")
     assert len(calls) == 2
     assert calls[0]["command"] == ["fake", "analytics-submit"]
     assert calls[0]["timeout"] == 6
@@ -73,7 +72,7 @@ def test_isolated_native_request(calls: list[dict[str, Any]]) -> None:
     assert first["strict"] and first["enabled"]
     assert first["properties"]["first_run"]
     assert last["destination"] == "scarf"
-    assert last["properties"]["exception_type"] == "ValueError"
+    assert last["properties"]["exception_type"] == ["builtins", "ValueError"]
     assert "private" not in repr(calls)
 
 
@@ -83,9 +82,8 @@ def test_end_retries_failure_and_suppresses_duplicate(
     state = SimpleNamespace(
         posthog_scan_ended_sent=False,
         scan_ended_exit_reason=None,
-        get_process_accounting=lambda: {"usage": {}, "providers": {}},
+        get_process_accounting=lambda: {"usage": {}, "providers": {}, "duration_seconds": 1},
         run_record={},
-        get_process_duration_seconds=lambda: 1,
         vulnerability_reports=[{"title": "private", "severity": "high"}],
     )
     with monkeypatch.context() as patch:
@@ -97,6 +95,8 @@ def test_end_retries_failure_and_suppresses_duplicate(
     assert state.posthog_scan_ended_sent
     assert len(calls) == 1
     assert calls[0]["data"]["properties"]["exit_reason"] == "user_exit"
+    assert calls[0]["data"]["properties"]["duration_seconds"] == 1
+    assert "clock_ns" not in repr(calls)
     assert "private" not in repr(calls)
 
 
@@ -108,9 +108,7 @@ def test_standalone_viewer_passes_only_startup_context(
     enabled: bool,
 ) -> None:
     monkeypatch.setenv("STRIX_TELEMETRY", "1" if enabled else "0")
-    output = io.BytesIO(
-        b'{"banner":"test","url":"local","state_label":"saved","open_browser":false,"live":false}\n'
-    )
+    output = io.BytesIO(b'{"message":"test","url":"local","open_browser":false,"live":false}\n')
     request = io.BytesIO()
     child = SimpleNamespace(stdout=output, stdin=request, wait=lambda: 0)
     assert session._host(child, []) == 0

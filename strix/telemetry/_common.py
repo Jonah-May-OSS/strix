@@ -62,12 +62,6 @@ def get_scan_phase() -> str:
     return _scan_phase
 
 
-def _exception_name(exc: BaseException) -> str:
-    cls = type(exc)
-    package = cls.__module__.split(".")[0]
-    return cls.__name__ if package == "builtins" else f"{package}.{cls.__name__}"
-
-
 def _unwrap_group(exc: BaseException) -> BaseException:
     if not isinstance(exc, BaseExceptionGroup):
         return exc
@@ -75,13 +69,13 @@ def _unwrap_group(exc: BaseException) -> BaseException:
     return group.exceptions[0] if group.exceptions else group
 
 
-def exception_props(exc: BaseException) -> dict[str, str]:
+def exception_props(exc: BaseException) -> dict[str, tuple[str, str]]:
     """Class names only. Messages, arguments, and tracebacks never leave the machine."""
     exc = _unwrap_group(exc)
-    props = {"exception_type": _exception_name(exc)}
+    props = {"exception_type": (type(exc).__module__, type(exc).__name__)}
     cause = exc.__cause__
     if cause is None and not exc.__suppress_context__:
         cause = exc.__context__
     if cause is not None:
-        props["exception_cause"] = _exception_name(cause)
+        props["exception_cause"] = (type(cause).__module__, type(cause).__name__)
     return props

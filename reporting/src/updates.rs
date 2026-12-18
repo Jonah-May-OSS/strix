@@ -26,6 +26,13 @@ enum Request {
         current: String,
         respect_skip: bool,
     },
+    Notice {
+        cache: PathBuf,
+        current: String,
+        binary: bool,
+        prefix: String,
+        interactive: bool,
+    },
     Skip {
         cache: PathBuf,
         version: String,
@@ -42,8 +49,13 @@ enum Request {
     },
 }
 
+fn clean_version(raw: &str) -> &str {
+    let raw = raw.trim();
+    raw.strip_prefix('v').unwrap_or(raw)
+}
+
 fn parse(raw: &str) -> Option<Vec<u64>> {
-    let raw = raw.trim().strip_prefix('v').unwrap_or(raw.trim());
+    let raw = clean_version(raw);
     if raw.len() > 128 {
         return None;
     }
@@ -97,20 +109,22 @@ fn load(path: &Path) -> Result<Value> {
 fn status(data: &Value, current: &str, respect_skip: bool, now: f64) -> Value {
     let latest = data["latest_version"]
         .as_str()
-        .filter(|s| parse(s).is_some());
+        .filter(|s| parse(s).is_some())
+        .map(clean_version);
     let fresh = latest.is_some()
         && data["checked_at"]
             .as_f64()
             .is_some_and(|t| (0.0..DAY).contains(&(now - t)));
     let available = latest.filter(|s| {
-        newer(s, current) && (!respect_skip || data["skipped_version"].as_str() != Some(*s))
+        newer(s, current)
+            && (!respect_skip || data["skipped_version"].as_str().map(clean_version) != Some(*s))
     });
     json!({"fresh":fresh,"available":available})
 }
 
-fn installation(binary: bool, prefix: &str) -> Value {
+fn method_for(binary: bool, prefix: &str) -> &'static str {
     let normalized = prefix.replace('\\', "/");
-    let method = if binary {
+    if binary {
         "binary"
     } else if normalized.contains("/pipx/") || normalized.ends_with("/pipx") {
         "pipx"
@@ -118,19 +132,73 @@ fn installation(binary: bool, prefix: &str) -> Value {
         "uv"
     } else {
         "pip"
+    }
+}
+
+fn command(method: &str) -> &'static str {
+    match method {
+        "binary" => "strix --update",
+        "pipx" => "pipx upgrade strix-agent",
+        "uv" => "uv tool upgrade strix-agent",
+        _ => "pip install --upgrade strix-agent",
+    }
+}
+
+fn installation(binary: bool, prefix: &str) -> Value {
+    let commands: serde_json::Map<_, _> = ["binary", "pipx", "uv", "pip"]
+        .into_iter()
+        .map(|name| (name.to_owned(), json!(command(name))))
+        .collect();
+    json!({"method":method_for(binary,prefix),"commands":commands})
+}
+
+// Build the entire notice from a single cache snapshot. Only validated
+// version numbers and fixed command strings can enter the terminal markup.
+fn notice(
+    data: &Value,
+    current: &str,
+    binary: bool,
+    prefix: &str,
+    interactive: bool,
+    now: f64,
+) -> Value {
+    let state = status(data, current, true, now);
+    let Some(latest) = state["available"].as_str() else {
+        return json!({});
     };
-    json!({"method":method,"commands":{
-        "binary":"strix --update",
-        "pipx":"pipx upgrade strix-agent",
-        "uv":"uv tool upgrade strix-agent",
-        "pip":"pip install --upgrade strix-agent"
-    }})
+    let current = clean_version(current);
+    let method = method_for(binary, prefix);
+    let title = format!("[#eab308]A new version of strix is available:[/] [dim]{current}[/] [dim]→[/] [bold #22c55e]{latest}[/]");
+    if interactive {
+        json!({
+            "version":latest, "method":method,
+            "lines":["", title, "[dim]  y — update now    n — not now (ask again next run)    s — skip this version[/]"],
+            "prompt":"Update strix?", "choices":["y","n","s"], "default":"n"
+        })
+    } else {
+        let command = command(method);
+        json!({"lines":[format!("{title}  [dim]·[/]  [#60a5fa]{command}[/]"), ""]})
+    }
 }
 
 fn handle(request: Request, now: f64) -> Result<Value> {
     let skip = matches!(request, Request::Skip { .. });
     match request {
         Request::Installation { binary, prefix } => Ok(installation(binary, &prefix)),
+        Request::Notice {
+            cache,
+            current,
+            binary,
+            prefix,
+            interactive,
+        } => Ok(notice(
+            &load(&cache)?,
+            &current,
+            binary,
+            &prefix,
+            interactive,
+            now,
+        )),
         Request::Status {
             cache,
             current,
@@ -159,7 +227,7 @@ fn handle(request: Request, now: f64) -> Result<Value> {
             if parse(&version).is_none() {
                 return Err("invalid release".into());
             }
-            let clean = version.trim().trim_start_matches('v');
+            let clean = clean_version(&version);
             Ok(
                 json!({"version":clean,"newer":current=="unknown"||newer(clean,&current),
                       "target":target(&system,&machine)}),

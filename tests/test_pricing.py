@@ -13,6 +13,7 @@ from strix.config import loader
 from strix.config.settings import LlmSettings
 from strix.interface.viewer import native
 from strix.report import pricing
+from strix.report import usage as usage_module
 from strix.report.pricing import pricing_models
 from strix.report.usage import LLMUsageLedger
 
@@ -246,3 +247,50 @@ def test_receipt_keeps_unrelated_data_out_of_worker() -> None:
         result = pricing.provider_receipt(usage, {"input": "private"}, hidden)
     assert result == (0.0625, 9876, 0)
     assert b"private" not in sent.call_args.args[1]
+
+
+def test_sdk_quotes_are_batched_and_never_repeated_on_replay(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(usage_module, "pricing_models", lambda *_a, **_kw: ("test/model",))
+    usage = Usage()
+    for count in [10, 11, 12]:
+        usage.add(_usage(count, 3, 4))
+    ledger = LLMUsageLedger()
+    with (
+        patch.object(usage_module, "terminal_stats", wraps=native.terminal_stats) as exchange,
+        patch("litellm.completion_cost", side_effect=[0.125, float("nan"), 0.25]) as quote,
+    ):
+        ledger.record(agent_id="a", usage=usage, model="test/model")
+        assert exchange.call_count == 1
+        assert exchange.call_args.args[1].startswith(b"estimate\t")
+        rows = [call.kwargs["completion_response"]["usage"] for call in quote.call_args_list]
+        assert [row["total_tokens"] for row in rows] == [13, 14, 15]
+        assert all(row["prompt_tokens_details"]["cached_tokens"] == 4 for row in rows)
+        assert ledger.total_cost == 0.375
+        native._stats_pipe.close()
+        assert ledger.to_record()["cost"] == 0.375
+        assert quote.call_count == 3
+
+
+def test_unpriced_usage_needs_no_pricing_payload(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(usage_module, "pricing_models", lambda *_a, **_kw: ())
+    ledger = LLMUsageLedger()
+    with patch.object(usage_module, "terminal_stats") as exchange:
+        ledger.record(agent_id="a", usage=_usage(10), model="unknown")
+        exchange.assert_not_called()
+
+
+def test_preparation_retries_before_quoting_or_journaling(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(usage_module, "pricing_models", lambda *_a, **_kw: ("test/model",))
+    ledger = LLMUsageLedger()
+    with (
+        patch.object(
+            usage_module, "terminal_stats", side_effect=[OSError(), b'[{"total_tokens":10}]']
+        ),
+        patch("litellm.completion_cost", return_value=0.25) as quote,
+    ):
+        ledger.record(agent_id="a", usage=_usage(10), model="test/model")
+        quote.assert_called_once()
+    assert ledger.total_cost == 0.25
+    assert ledger.to_record()["requests"] == 1

@@ -71,34 +71,6 @@ def report_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ReportState
     return state
 
 
-def test_record_mcp_connection_status_persists_and_dedupes(
-    report_state: ReportState, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The roster lands on the run record so run.json carries it for the viewer,
-    and an unchanged re-write is a no-op (it does not re-save)."""
-    roster = [{"name": "local_fs", "provider": None, "tool_count": 3, "dead": False}]
-    report_state.record_mcp_connection_status(roster)
-    assert report_state.run_record["mcp_connection_status"] == roster
-
-    saves = 0
-    original_save = report_state.save_run_data
-
-    def _counting_save(*args: Any, **kwargs: Any) -> None:
-        nonlocal saves
-        saves += 1
-        original_save(*args, **kwargs)
-
-    monkeypatch.setattr(report_state, "save_run_data", _counting_save)
-    report_state.record_mcp_connection_status(roster)
-    assert saves == 0, "an identical roster must not trigger another save"
-
-    report_state.record_mcp_connection_status(
-        [{"name": "local_fs", "provider": None, "tool_count": 3, "dead": True}]
-    )
-    assert saves == 1
-    assert report_state.run_record["mcp_connection_status"][0]["dead"] is True
-
-
 async def test_create_report_persists_new_fields(report_state: ReportState) -> None:
     result = await _do_create(
         title="Reflected XSS in search",
@@ -1468,7 +1440,6 @@ def _seed_weak_report(report_state: ReportState) -> None:
             "agent_id": "aaaa1111",
         }
     )
-    report_state._saved_vuln_ids.add("vuln-0009")
 
 
 async def test_duplicate_verdict_rejects_without_touching_the_existing_report(
@@ -2078,7 +2049,6 @@ def test_update_refuses_code_locations_it_cannot_use(report_state: ReportState) 
 def _seed_saved_report(report_state: ReportState) -> Path:
     """The weak report, written to disk the way a filed finding is."""
     _seed_weak_report(report_state)
-    report_state._saved_vuln_ids.clear()
     report_state.save_run_data()
     run_dir = report_state._run_dir
     assert run_dir is not None
@@ -2127,25 +2097,11 @@ def test_delete_withdraws_a_disproved_report_and_its_artifacts(
     assert history[0]["deleted_at"]
 
 
-def test_delete_never_reissues_the_withdrawn_id(report_state: ReportState) -> None:
-    """The next finding must not inherit a deleted report's id, file or history."""
-    _seed_saved_report(report_state)
-    assert report_state.delete_vulnerability_report(
-        "vuln-0009", delete_reason="Disproved.", deleted_by_agent_id="aaaa1111"
-    )
-
-    new_id = report_state.add_vulnerability_report(title="A real finding", severity="high")
-
-    assert new_id == "vuln-0010"
-    assert [r["id"] for r in report_state.vulnerability_reports] == ["vuln-0010"]
-
-
 def _assert_report_still_filed(
     report_state: ReportState, run_dir: Path, original: dict[str, Any]
 ) -> None:
     """The report is in memory and in every artifact exactly as it was filed."""
     assert report_state.vulnerability_reports == [original]
-    assert "vuln-0009" in report_state._saved_vuln_ids
     assert (run_dir / "vulnerabilities" / "vuln-0009.md").exists()
     indexed = json.loads((run_dir / "vulnerabilities.json").read_text(encoding="utf-8"))
     assert [r["id"] for r in indexed] == ["vuln-0009"]
@@ -2153,7 +2109,6 @@ def _assert_report_still_filed(
     run = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
     assert "deleted_vulnerability_reports" not in run
     assert "deleted_vulnerability_reports" not in report_state.run_record
-    assert report_state._next_report_id() == "vuln-0010"
 
 
 def test_any_agent_in_the_run_may_delete_a_report(report_state: ReportState) -> None:
@@ -2257,7 +2212,6 @@ def test_delete_reports_when_the_rollback_itself_cannot_be_written(
     assert isinstance(excinfo.value.cause, OSError)
     assert calls == []
     assert report_state.vulnerability_reports == [original]
-    assert "vuln-0009" in report_state._saved_vuln_ids
     assert "deleted_vulnerability_reports" not in report_state.run_record
 
     result = _do_delete(report_id="vuln-0009", delete_reason="Disproved.", agent_id="aaaa1111")

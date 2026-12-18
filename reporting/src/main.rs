@@ -444,10 +444,52 @@ fn render_command(options: Options) -> Result<()> {
     }
 }
 
+fn public_command(name: Option<&str>) -> bool {
+    matches!(
+        name,
+        None | Some(
+            "help"
+                | "-h"
+                | "--help"
+                | "-V"
+                | "--version"
+                | "summary"
+                | "json"
+                | "markdown"
+                | "csv"
+                | "sarif"
+                | "html"
+                | "pdf"
+                | "list"
+                | "search"
+                | "view"
+                | "transcript"
+                | "export"
+                | "ticket"
+                | "github"
+                | "jira"
+                | "format-terminal"
+                | "format-coverage"
+                | "format-sections"
+                | "format-executive"
+                | "format-sarif"
+        )
+    )
+}
+
 fn main() -> std::process::ExitCode {
     let mut args: Vec<_> = env::args().skip(1).collect();
     if args == ["shell-completions"] && !io::stdin().is_terminal() {
         return completions::run();
+    }
+    // The installed CLI always supplies this prefix. Validate before any
+    // worker dispatch, even for piped stdin or an explicit nested prefix.
+    if args.first().is_some_and(|arg| arg == "public-report") {
+        args.remove(0);
+        if !public_command(args.first().map(String::as_str)) {
+            eprintln!("Unknown or private report operation. Run strix report --help.");
+            return std::process::ExitCode::from(2);
+        }
     }
     let result = if args.first().is_some_and(|arg| arg == "ticket") {
         args.remove(0);

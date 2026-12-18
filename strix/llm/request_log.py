@@ -8,8 +8,8 @@ one (Anthropic ``request-id``, OpenAI ``x-request-id``), which is what a
 provider's support team asks for when a call was blocked or misbehaved.
 
 The typed fields are the common ground every provider shares (status, ids,
-timing, sizes, tokens, cost). Everything else a provider or SDK reports about
-the attempt travels free-form: the response headers, and a ``details`` object
+timing, sizes, tokens, cost). Additional metadata includes filtered
+response headers and a ``details`` object
 with the request parameters, the full usage object, the SDK's hidden
 parameters and the error body. Every string, list and object is bounded. Raw
 request and response bodies are never captured: prompts and completions are
@@ -35,6 +35,7 @@ from contextvars import ContextVar, Token
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, date, datetime
 from functools import lru_cache
+from itertools import islice
 from typing import TYPE_CHECKING, Any, Literal, cast
 from urllib.parse import urlsplit
 
@@ -302,87 +303,107 @@ def request_id_from_reply(headers: Mapping[str, Any] | None, text: str | None = 
 
 FINISH_REASON_MAX_CHARS = 128
 
-DETAILS_MAX_BYTES = 16 * 1024
-DETAILS_MAX_DEPTH = 6
-DETAILS_MAX_ITEMS = 32
-DETAILS_MAX_STRING = 256
-
 
 def headers_from_response(headers: Mapping[str, Any] | None) -> dict[str, str] | None:
-    """The provider's response headers, name-normalized and value-capped."""
+    """Response metadata with credential fields removed and values capped."""
     plan, values = _response_fields(headers)
     if not plan:
         return None
     return {name: values[index][: plan["width"]] for name, index in plan["fields"]} or None
 
 
-def _bounded_value(value: object, depth: int) -> object:  # noqa: PLR0911
-    if value is None or isinstance(value, bool | int | float):
-        return value
-    if isinstance(value, str):
-        return value[:DETAILS_MAX_STRING]
-    if isinstance(value, datetime | date):
-        return value.isoformat()
-    if depth >= DETAILS_MAX_DEPTH:
-        return "…"
-    if isinstance(value, BaseModel):
-        return _bounded_value(value.model_dump(exclude_none=True), depth)
-    if dataclasses.is_dataclass(value) and not isinstance(value, type):
-        return _bounded_value(dataclasses.asdict(value), depth)
-    if isinstance(value, Mapping):
-        out: dict[str, object] = {}
-        for raw_key, item in cast("Mapping[object, object]", value).items():
-            key = str(raw_key)
-            cleaned = _bounded_value(item, depth + 1)
-            if cleaned is None or cleaned in ({}, []):
+@lru_cache(maxsize=1)
+def _detail_policy() -> dict[str, Any]:
+    return dict(local_policy("diagnostic_policy"))
+
+
+class _DetailSlots:
+    """Hold SDK values locally. Only anonymous structure and encoded lengths leave this object."""
+
+    def __init__(self) -> None:
+        limits = _detail_policy()
+        self.width = int(limits["chars"])
+        self.depth = int(limits["depth"])
+        self.items = int(limits["items"])
+        self.remaining = int(limits["nodes"])
+        self.private = tuple(limits["private"])
+        self.slots: list[Any] = []
+
+    def slot(self, value: object) -> tuple[int, int]:
+        size = len(json.dumps(value, ensure_ascii=False, allow_nan=False).encode())
+        self.slots.append(value)
+        return len(self.slots) - 1, size
+
+    def shape(self, value: object, depth: int = 0) -> object:  # noqa: PLR0911
+        self.remaining -= 1
+        if self.remaining < 0:
+            raise ValueError("diagnostic tree too large")
+        if value is None:
+            return "null"
+        if isinstance(value, bool | int | float):
+            return {"scalar": self.slot(value)}
+        if isinstance(value, str):
+            return {"scalar": self.slot(value[: self.width])}
+        if isinstance(value, date):
+            return {"scalar": self.slot(value.isoformat())}
+        if depth >= self.depth:
+            return {"scalar": self.slot("…")}
+        if isinstance(value, BaseModel):
+            value = value.model_dump(exclude_none=True)
+        elif dataclasses.is_dataclass(value) and not isinstance(value, type):
+            value = {f.name: getattr(value, f.name) for f in dataclasses.fields(value)}
+        if isinstance(value, Mapping):
+            return self.mapping(cast("Mapping[object, object]", value), depth)
+        if isinstance(value, Sequence | set | frozenset):
+            items = islice(cast("Sequence[object]", value), self.items)
+            return {"list": [self.shape(item, depth + 1) for item in items]}
+        return {"scalar": self.slot(str(value)[: self.width])}
+
+    def mapping(self, value: Mapping[object, object], depth: int) -> object:
+        fields = {}
+        populated = 0
+        for raw, item in islice(value.items(), self.remaining):
+            key = str(raw)
+            if key == "_dropped" or key.strip().lower().translate(_SEPARATORS).endswith(
+                self.private
+            ):
                 continue
-            out[key[:DETAILS_MAX_STRING]] = cleaned
-            if len(out) >= DETAILS_MAX_ITEMS:
+            if item is None:
+                continue
+            key = key[: self.width]
+            # Only scalar fields are guaranteed to survive native pruning.
+            if key not in fields and isinstance(item, str | int | float | date):
+                populated += 1
+            fields[key] = item
+            if populated >= self.items:
                 break
-        return out
-    if isinstance(value, Sequence | set | frozenset):
-        items = list(cast("Sequence[object]", value))[:DETAILS_MAX_ITEMS]
-        return [_bounded_value(item, depth + 1) for item in items]
-    return str(value)[:DETAILS_MAX_STRING]
+
+        return {"map": [(*self.slot(k), self.shape(v, depth + 1)) for k, v in fields.items()]}
+
+    def restore(self, plan: Any) -> Any:
+        if plan is None:
+            return None
+        if isinstance(plan, int):
+            return self.slots[plan]
+        if isinstance(plan, list):
+            return [self.restore(item) for item in plan]
+        result = {self.slots[key]: self.restore(child) for key, child in plan["fields"]}
+        if plan["dropped"]:
+            result["_dropped"] = [self.slots[key] for key in plan["dropped"]]
+        return result
+
+
+_SEPARATORS = str.maketrans("", "", "-_. ")
 
 
 def bound_details(value: object) -> dict[str, Any] | None:
-    """A bounded copy of ``value`` (a mapping), or None.
-
-    Strings are capped; nesting, item counts and total size are bounded. When
-    the copy is still too large the biggest top-level entries go first and
-    their names are listed under ``_dropped``.
-    """
-    cleaned = _bounded_value(value, 0)
-    if not isinstance(cleaned, dict):
-        return None
-    details = cast("dict[str, Any]", cleaned)
-    details = {k: v for k, v in details.items() if v not in (None, {}, [])}
-    if not details:
-        return None
-    size = json_size(details) or 0
-    if size <= DETAILS_MAX_BYTES:
-        return details
-    # The native budget accounts for escaped names, JSON punctuation and the
-    # dropped-key list. Only byte counts cross the process boundary.
-    keys = list(details)
-    sizes = [
-        (
-            len(json.dumps(key, ensure_ascii=False).encode()),
-            len(json.dumps(details[key], ensure_ascii=False, separators=(",", ":")).encode()),
-        )
-        for key in keys
-    ]
+    """Apply the Rust projection without transmitting provider data or field names."""
     try:
-        plan = local_policy("diagnostic_budget", sizes=sizes, limit=DETAILS_MAX_BYTES)
-    except OSError:
+        slots = _DetailSlots()
+        plan = local_policy("diagnostic_details", root=slots.shape(value))
+        return cast("dict[str, Any] | None", slots.restore(plan))
+    except (OSError, ValueError, OverflowError, RecursionError):
         return None
-    dropped = [keys[index] for index in plan["removed"]]
-    for key in dropped:
-        del details[key]
-    if plan["named"]:
-        details["_dropped"] = dropped[: plan["named"]]
-    return details or None
 
 
 def merge_details(*parts: tuple[str, object]) -> dict[str, Any] | None:

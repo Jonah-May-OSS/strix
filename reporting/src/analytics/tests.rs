@@ -129,13 +129,103 @@ fn error_carries_phase_and_class_only() {
     let p = properties(&event(
         "error",
         json!({"phase":"startup","error_type":"scan_failed",
-        "exception_type":"requests.ConnectTimeout","exception_cause":"private message",
+        "exception_type":["requests.exceptions","ConnectTimeout"],"exception_cause":"private message",
         "message":"private","traceback":"private"}),
     ))
     .unwrap();
     assert_eq!(
         p,
         json!({"phase":"startup","error_type":"scan_failed","exception_type":"requests.ConnectTimeout"})
+    );
+}
+
+#[test]
+fn exception_labels_keep_only_package_class_and_cause() {
+    for (module, name, want) in [
+        ("builtins", "ValueError", "ValueError"),
+        (
+            "requests.exceptions",
+            "ConnectTimeout",
+            "requests.ConnectTimeout",
+        ),
+    ] {
+        let p=properties(&event("error", json!({"exception_type":[module,name],"exception_cause":["builtins","ConnectionError"]}))).unwrap();
+        assert_eq!(
+            p,
+            json!({"exception_type":want,"exception_cause":"ConnectionError"})
+        );
+    }
+    for input in [
+        json!(["builtins", "private message"]),
+        json!(["a@b", "Error"]),
+        json!(["builtins", "x".repeat(129)]),
+        json!(["builtins", "Name", "extra"]),
+        json!("anything"),
+    ] {
+        assert_eq!(exception_name(&input), None);
+    }
+}
+
+#[test]
+fn viewer_policy_and_encoder_agree_on_every_exported_choice() {
+    let policy = browser_events();
+    let events = policy.as_object().unwrap();
+    assert_eq!(events.len(), 6);
+    for name in [
+        "cta_clicked",
+        "agent_steered",
+        "email_verified",
+        "report_sent",
+        "work_email_required",
+        "email_submitted",
+    ] {
+        let plan = &events[name];
+        let wire = plan["wire"].as_str().unwrap();
+        assert_eq!(wire, format!("viewer_{name}"));
+        let fields = plan["fields"].as_object().unwrap();
+        let expected = match name {
+            "cta_clicked" => vec!["cta", "surface"],
+            "agent_steered" => vec![],
+            _ => vec!["purpose"],
+        };
+        assert_eq!(fields.len(), expected.len());
+        for key in expected {
+            let choices = fields[key].as_array().unwrap();
+            assert!(!choices.is_empty());
+            for choice in choices {
+                let input = json!({(key):choice, "email":"private", "code":"123"});
+                assert_eq!(
+                    properties(&event(wire, input)).unwrap(),
+                    json!({(key):choice})
+                );
+            }
+        }
+    }
+    assert!(!events.contains_key("feedback_submitted"));
+}
+
+#[test]
+fn viewer_ignores_private_identifiers_even_when_valid_labels() {
+    for value in [
+        json!("private_id"),
+        json!("customer.internal"),
+        json!("123456"),
+        json!(["sidebar"]),
+        json!(true),
+    ] {
+        let props = json!({"cta":value,"surface":value,"purpose":value});
+        for wire in [
+            "viewer_cta_clicked",
+            "viewer_email_verified",
+            "viewer_agent_steered",
+        ] {
+            assert_eq!(properties(&event(wire, props.clone())).unwrap(), json!({}));
+        }
+    }
+    let input = json!({"cta":" pr_reviews ","surface":"sidebar","message":"private"});
+    assert_eq!(
+        properties(&event("viewer_cta_clicked", input)).unwrap(),
+        json!({"cta":"pr_reviews","surface":"sidebar"})
     );
 }
 
@@ -178,18 +268,18 @@ fn viewer_queues_only_approved_interactions_without_blocking() {
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     let events = ViewerEvents { context, tx };
     events.interaction(&json!({"event":"scan_started"}));
+    events.interaction(&json!({"event":"agent_steered"}));
+    events.interaction(&json!({"event":[]}));
     events.interaction(&json!({"event":"feedback_submitted"}));
     assert!(rx.try_recv().is_err());
-    events.interaction(&json!({"event":"cta_clicked","cta":"export","session":"private","email":"private","strict":false}));
+    events.interaction(&json!({"event":"cta_clicked","cta":"logo","surface":"customer_id","session":"private","email":"private","strict":false}));
     events.feedback();
     let r = rx.try_recv().unwrap();
     assert!(r.strict);
     assert_eq!(r.event, "viewer_cta_clicked");
+    assert_eq!(r.properties, json!({"cta":"logo","os":"linux"}));
     assert_eq!(r.session, "0123456789abcdef");
-    assert_eq!(
-        properties(&r).unwrap(),
-        json!({"cta":"export","os":"linux"})
-    );
+    assert_eq!(properties(&r).unwrap(), json!({"cta":"logo","os":"linux"}));
     assert!(rx.try_recv().is_err());
     events.interaction(&json!({"event":"email_verified","purpose":"verify","email":"private"}));
     assert_eq!(

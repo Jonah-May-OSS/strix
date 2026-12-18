@@ -36,7 +36,7 @@ pub fn write(input: &Path, dest: &Path) -> Result<()> {
     if reader.fill_buf()?.starts_with(&[0xef, 0xbb, 0xbf]) {
         reader.consume(3);
     }
-    produce(reader, Some(input), dest, None)
+    produce(reader, Some(input), dest, Markdown::Export)
 }
 
 /// The private pipe carries one line of previously published IDs, then the
@@ -45,14 +45,66 @@ pub fn stage(mut input: impl BufRead, dest: &Path) -> Result<()> {
     let mut first = String::new();
     input.read_line(&mut first)?;
     let saved: HashSet<String> = serde_json::from_str(&first)?;
-    produce(input, None, dest, Some(saved))
+    produce(input, None, dest, Markdown::Except(saved))
+}
+
+pub(crate) fn stage_changes(input: impl BufRead, dest: &Path, root: Option<&Path>) -> Result<()> {
+    let plan = match root {
+        Some(root) => Markdown::Compare(root),
+        None => Markdown::Except(HashSet::new()),
+    };
+    produce(input, None, dest, plan)
+}
+
+enum Markdown<'a> {
+    Export,
+    Except(HashSet<String>),
+    Compare(&'a Path),
+}
+
+impl Markdown<'_> {
+    fn stage(&self, dest: &Path, name: &str, id: &str, row: &Value) -> Result<()> {
+        if matches!(self, Self::Except(ids) if ids.contains(id)) {
+            return Ok(());
+        }
+        let md = render::markdown(row)?;
+        if let Self::Compare(root) = self {
+            if matches_file(&root.join(name), md.as_bytes())? {
+                return Ok(());
+            }
+        }
+        let mut file = output(&dest.join(name))?;
+        file.write_all(md.as_bytes())?;
+        Ok(file.flush()?)
+    }
+}
+
+// Check the generated file itself across worker restarts and partial saves.
+fn matches_file(path: &Path, expected: &[u8]) -> io::Result<bool> {
+    use std::io::Read;
+    let mut file = match source(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    let mut buffer = [0u8; 8192];
+    for chunk in expected.chunks(buffer.len()) {
+        let slice = &mut buffer[..chunk.len()];
+        match file.read_exact(slice) {
+            Ok(()) if slice == chunk => (),
+            Ok(()) => return Ok(false),
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(false),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(file.read(&mut buffer[..1])? == 0)
 }
 
 fn produce(
     reader: impl BufRead,
     input: Option<&Path>,
     dest: &Path,
-    saved: Option<HashSet<String>>,
+    markdown: Markdown<'_>,
 ) -> Result<()> {
     let dir = &mut fs::DirBuilder::new();
     #[cfg(unix)]
@@ -85,7 +137,7 @@ fn produce(
         de.deserialize_seq(Bundle {
             dest,
             saved_sarif,
-            saved,
+            markdown,
         })?;
         de.end()?;
         Ok(())
@@ -100,10 +152,10 @@ fn produce(
 struct Bundle<'a> {
     dest: &'a Path,
     saved_sarif: bool,
-    saved: Option<HashSet<String>>,
+    markdown: Markdown<'a>,
 }
 
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     let upper = id.to_ascii_uppercase();
     (1..=160).contains(&id.len())
         && id
@@ -131,7 +183,9 @@ impl<'de> Visitor<'de> for Bundle<'_> {
             ("html", "findings.html"),
             ("sarif", "findings.sarif"),
         ] {
-            if (self.saved.is_some() && mode != "json") || (self.saved_sarif && mode == "sarif") {
+            if (!matches!(self.markdown, Markdown::Export) && mode != "json")
+                || (self.saved_sarif && mode == "sarif")
+            {
                 continue;
             }
             let mut out = output(&self.dest.join(name)).map_err(A::Error::custom)?;
@@ -144,13 +198,9 @@ impl<'de> Visitor<'de> for Bundle<'_> {
                 return Err(A::Error::custom("unsafe or duplicate finding ID"));
             }
             let name = format!("vulnerabilities/{id}.md");
-            if !self.saved.as_ref().is_some_and(|s| s.contains(id)) {
-                let mut file = output(&self.dest.join(&name)).map_err(A::Error::custom)?;
-                let md = render::markdown(&row).map_err(A::Error::custom)?;
-                file.write_all(md.as_bytes())
-                    .and_then(|_| file.flush())
-                    .map_err(A::Error::custom)?;
-            }
+            self.markdown
+                .stage(self.dest, &name, id, &row)
+                .map_err(A::Error::custom)?;
             let severity = row["severity"].as_str().unwrap_or_default();
             let level = rows::bucket(Some(severity));
             counts[level] += 1;

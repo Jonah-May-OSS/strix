@@ -1,6 +1,8 @@
 //! Offline benchmark driver. Run from the checkout root.
 #[path = "report-bench/artifacts.rs"]
 mod artifacts;
+#[path = "report-bench/probes.rs"]
+mod probes;
 use serde::Serialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -321,8 +323,12 @@ fn main() -> Result {
         Some("pages") => artifacts::pages(),
         Some("bundle") => artifacts::bundles(),
         Some("pdf") => artifacts::pdfs(),
+        Some("display") => probes::run(false),
+        Some("accounting") => probes::run(true),
         Some("compare") => compare(),
-        _ => Err("expected fixtures, stage, pages, bundle, pdf or compare".into()),
+        _ => Err(
+            "expected fixtures, stage, pages, bundle, pdf, display, accounting or compare".into(),
+        ),
     }
 }
 

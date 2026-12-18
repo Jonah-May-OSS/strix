@@ -1,11 +1,8 @@
 //! Local projections for human-readable cloud reports. No service access.
-use serde::{
-    de::{MapAccess, Visitor},
-    Deserialize, Deserializer,
-};
+use serde::Deserialize;
 use serde_json::{json, Value};
 
-#[derive(Deserialize, Clone, Copy)]
+#[derive(Deserialize, serde::Serialize, Clone, Copy)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum View {
     Review,
@@ -20,6 +17,44 @@ pub(super) enum View {
     Member,
     Token,
     Integration,
+}
+
+// A projection describes the data needed for a computed column. Missing keys
+// are excluded. An empty object is deliberately different from a scalar.
+impl View {
+    pub(super) fn fields(self) -> Value {
+        let counts = json!({"total":true,"unresolved":{"total":true}});
+        let scope = json!([{"type":true,"value":true}]);
+        match self {
+            Self::Review => json!({"repository_full_name":true,"repository":true,
+                "pr_number":true,"pr_title":true,"pr_state":true,"head_branch":true,
+                "base_branch":true,"findings":counts,"findings_count":true,"open_findings_count":true}),
+            Self::PullFinding => {
+                json!({"repository_full_name":true,"pr_number":true,"pr_title":true})
+            }
+            Self::Location => json!({"endpoint":true,"method":true,"target":true}),
+            Self::History => json!({"previous_snoozed_until":true,"new_snoozed_until":true}),
+            Self::Package => json!({"package_name":true,"package_version":true}),
+            Self::Repositories => json!({"repository":{"id":true,"full_name":true,"name":true},
+                "summary":{"component_count":true,"finding_count":true,"severity_counts":{
+                    "critical":true,"high":true,"medium":true,"low":true,"info":true,"unknown":true},
+                    "malicious_count":true,"suspicious_count":true,"vulnerable_count":true,
+                    "policy":{"enabled":true,"mode":true,"pr_checks_enabled":true}},
+                "latest_supply_chain_scan":{"status":true,"created_at":true}}),
+            Self::Trace => json!({"finding":{"title":true,"severity":true},
+                "args":"shape","content":"shape","result":"shape"}),
+            Self::Scan => json!({"title":true,"name":true,"id":true,"scan_id":true,
+                "urls":[true],"repositories":[{"full_name":true,"name":true,"url":true,"branch":true}],
+                "internal_targets":[true],"has_code_upload":true,"findings":{"total":true}}),
+            Self::Schedule => {
+                json!({"supply_chain":true,"domain_ids":"length","repository_ids":"length",
+                "internal_targets":[true],"connector_id":"present","isPaused":true,"cron":true,"cron_expression":true})
+            }
+            Self::Member => json!({"scopes":scope}),
+            Self::Token => json!({"rbac_scopes":scope,"revoked_at":true,"expires_at":true}),
+            Self::Integration => json!({"account_login":true,"account_email":true}),
+        }
+    }
 }
 
 fn text(v: &Value) -> &str {
@@ -147,17 +182,15 @@ fn trace(r: &Value) -> Value {
         ("args", "arguments"),
         ("content", "message"),
     ] {
-        let shape = match &r[key] {
-            Value::Null => continue,
-            Value::Object(m) => format!("{} field(s)", m.len()),
-            Value::Array(a) => format!("{} item(s)", a.len()),
-            Value::String(s) => format!("text ({} character(s))", s.chars().count()),
-            Value::Bool(b) => format!("bool ({} character(s))", b.to_string().len()),
-            Value::Number(n) => format!(
-                "{} ({} character(s))",
-                if n.is_f64() { "float" } else { "int" },
-                n.to_string().len()
-            ),
+        let Some(size) = r[key][1].as_u64() else {
+            continue;
+        };
+        let shape = match r[key][0].as_str() {
+            Some("dict") => format!("{size} field(s)"),
+            Some("list") => format!("{size} item(s)"),
+            Some("str") => format!("text ({size} character(s))"),
+            Some(kind @ ("int" | "float" | "bool")) => format!("{kind} ({size} character(s))"),
+            _ => continue,
         };
         return json!({"summary":format!("{label}: {shape}")});
     }
@@ -259,16 +292,16 @@ fn project(view: View, r: &Value) -> Option<Value> {
     Some(row)
 }
 
-pub(super) fn frequency(records: &[Value]) -> Value {
+pub(super) const ACTIVITY_KEYS: [&str; 5] = ["count", "scans", "scan_count", "total", "value"];
+pub(super) const METRIC_DEPTH: usize = 4;
+
+pub(super) fn frequency(records: &[bool]) -> Value {
     let mut indexes = records
         .iter()
+        .copied()
         .enumerate()
         .rev()
-        .filter(|(_, r)| {
-            ["count", "scans", "scan_count", "total", "value"]
-                .iter()
-                .any(|k| r[*k].as_f64().is_some_and(|n| n > 0.0))
-        })
+        .filter(|(_, active)| *active)
         .take(30)
         .map(|(i, _)| i)
         .collect::<Vec<_>>();
@@ -278,59 +311,75 @@ pub(super) fn frequency(records: &[Value]) -> Value {
     } else {
         indexes.extend(records.len().saturating_sub(14)..records.len());
     }
-    json!({"active":active,"indexes":indexes})
+    let qualifier = if active { "non-zero" } else { "most recent" };
+    let footer = (!records.is_empty()).then(|| {
+        format!(
+            "Showing {} {qualifier} point(s) from {} total. Use --json for the full series.",
+            indexes.len(),
+            records.len()
+        )
+    });
+    json!({"indexes":indexes,"footer":footer})
 }
 
-// Preserve source order without changing serde_json's map order across other formats.
+// Keep scalar values in the Rich host. Slot references also preserve input
+// order and exact numeric precision without re-encoding arbitrary numbers.
 #[derive(Deserialize)]
-#[serde(untagged)]
+#[serde(rename_all = "snake_case")]
 pub(super) enum Metrics {
-    Group(#[serde(deserialize_with = "ordered")] Vec<(String, Metrics)>),
-    Leaf(Value),
+    Group(Vec<(String, Metrics)>),
+    Items(usize),
+    Points(usize),
+    Scalar(usize),
+    List { slot: usize, size: usize },
 }
-fn ordered<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<(String, Metrics)>, D::Error> {
-    struct Entries;
-    impl<'de> Visitor<'de> for Entries {
-        type Value = Vec<(String, Metrics)>;
-        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("metric group")
-        }
-        fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
-            let mut entries = Vec::new();
-            while let Some(entry) = map.next_entry()? {
-                entries.push(entry);
-            }
-            Ok(entries)
-        }
-    }
-    d.deserialize_map(Entries)
-}
+
 impl Metrics {
-    fn visit(&self, path: &mut Vec<String>, rows: &mut Vec<Value>, limit: usize) -> usize {
-        let value = match self {
-            Self::Group(entries) if path.len() < 4 => {
-                let mut count = 0;
-                for (key, value) in entries {
-                    path.push(super::format::label(key));
-                    count += value.visit(path, rows, limit);
-                    path.pop();
-                }
-                return count;
+    fn visit(&self, path: &mut Vec<String>, rows: &mut Vec<Value>) -> usize {
+        if let Self::Group(entries) = self {
+            let mut count = 0;
+            for (key, child) in entries {
+                path.push(super::format::label(key));
+                count += child.visit(path, rows);
+                path.pop();
             }
-            _ if rows.len() >= limit => return 1,
-            Self::Group(entries) => json!(format!("{} item(s)", entries.len())),
-            Self::Leaf(Value::Array(a)) if a.iter().any(|v| v.is_object() || v.is_array()) => {
-                json!(format!("{} data point(s)", a.len()))
-            }
-            Self::Leaf(v) => v.clone(),
+            return count;
+        }
+        if rows.len() >= super::layout::MAX_DETAILS {
+            return 1;
+        }
+        let parts = match self {
+            Self::Items(n) => json!([format!("{n} item(s)")]),
+            Self::Points(n) => json!([format!("{n} data point(s)")]),
+            Self::Scalar(index) => json!([index]),
+            Self::List { size, .. } => super::format::Nested::List { size: *size }.plan(),
+            Self::Group(_) => unreachable!(),
         };
-        rows.push(json!([path, value]));
+        let label = if path.is_empty() {
+            "value".to_owned()
+        } else {
+            path.join(" / ")
+        };
+        let source = if let Self::List { slot, .. } = self {
+            Some(*slot)
+        } else {
+            None
+        };
+        rows.push(json!([label, source, parts]));
         1
     }
-    pub(super) fn summary(&self, limit: usize) -> Value {
+    pub(super) fn summary(&self) -> Value {
         let mut rows = Vec::new();
-        let total = self.visit(&mut vec![], &mut rows, limit);
-        json!({"total":total,"rows":rows})
+        let total = self.visit(&mut vec![], &mut rows);
+        let footer = if total > rows.len() {
+            format!(
+                "Showing {} of {total} summary metrics. Use --json for all data.",
+                rows.len()
+            )
+        } else {
+            "Use --json for the complete analytics record.".into()
+        };
+        json!({"footer":footer,"rows":rows,"cell":super::format::CELL_WIDTH})
     }
 }
 
@@ -384,7 +433,7 @@ fn schedule(r: &Value) -> Value {
         targets.push("supply chain".to_owned());
     }
     for (k, noun) in [("domain_ids", "domain"), ("repository_ids", "repo")] {
-        let n = list(&r[k]).len();
+        let n = r[k].as_u64().unwrap_or_default();
         if n > 0 {
             targets.push(format!("{n} {noun}{}", if n == 1 { "" } else { "s" }));
         }
@@ -397,7 +446,7 @@ fn schedule(r: &Value) -> Value {
         }
         targets.push(name);
     }
-    if !text(&r["connector_id"]).is_empty() {
+    if r["connector_id"] == true {
         targets.push("network connector".into());
     }
     if targets.is_empty() {

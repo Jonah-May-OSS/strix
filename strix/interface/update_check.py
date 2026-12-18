@@ -136,25 +136,33 @@ def start_background_check() -> None:
     _background_thread.start()
 
 
-def get_available_update(*, respect_skip: bool = True) -> str | None:
+def _cached_update(operation: str, **fields: object) -> dict[str, Any]:
     if _is_disabled():
-        return None
+        return {}
     if _background_thread is not None:
         _background_thread.join(timeout=0.2)
-    latest = _cache("status", current=get_version(), respect_skip=respect_skip).get("available")
+    return _cache(operation, current=get_version(), **fields)
+
+
+def get_available_update(*, respect_skip: bool = True) -> str | None:
+    latest = _cached_update("status", respect_skip=respect_skip).get("available")
     return latest if isinstance(latest, str) else None
 
 
-def notify_update(console: Console) -> None:
-    latest = get_available_update()
-    if not latest:
-        return
-    console.print(
-        f"[#eab308]A new version of strix is available:[/] "
-        f"[dim]{get_version()}[/] [dim]→[/] [bold #22c55e]{latest}[/]"
-        f"  [dim]·[/]  [#60a5fa]{get_upgrade_command()}[/]"
+def _show_notice(console: Console, *, interactive: bool) -> dict[str, Any]:
+    plan = _cached_update(
+        "notice",
+        binary=is_binary_install(),
+        prefix=sys.prefix,
+        interactive=interactive,
     )
-    console.print()
+    for line in plan.get("lines", []):
+        console.print(line)
+    return plan
+
+
+def notify_update(console: Console) -> None:
+    _show_notice(console, interactive=False)
 
 
 def run_package_upgrade(console: Console, method: str) -> bool:
@@ -181,27 +189,23 @@ def prompt_update_if_available(console: Console) -> bool:
 
     Returns True if strix was updated (caller should re-exec / exit).
     """
-    latest = get_available_update()
-    if not latest or not sys.stdin.isatty() or not sys.stdout.isatty():
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
         return False
-    console.print()
-    console.print(
-        f"[#eab308]A new version of strix is available:[/] "
-        f"[dim]{get_version()}[/] [dim]→[/] [bold #22c55e]{latest}[/]"
+    plan = _show_notice(console, interactive=True)
+    if not plan:
+        return False
+    choice = Prompt.ask(
+        plan["prompt"], choices=plan["choices"], default=plan["default"], console=console
     )
-    console.print(
-        "[dim]  y — update now    n — not now (ask again next run)    s — skip this version[/]"
-    )
-    choice = Prompt.ask("Update strix?", choices=["y", "n", "s"], default="n")
     console.print()
     if choice == "s":
-        skip_version(latest)
+        skip_version(plan["version"])
         return False
     if choice != "y":
         return False
-    method = get_install_method()
+    method = plan["method"]
     if method == "binary":
-        return self_update(console, version=latest)
+        return self_update(console, version=plan["version"])
     return run_package_upgrade(console, method)
 
 

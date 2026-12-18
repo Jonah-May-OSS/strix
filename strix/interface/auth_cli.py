@@ -20,6 +20,7 @@ from rich.panel import Panel
 from rich.text import Text
 
 from strix.config import codex, load_settings
+from strix.interface.terminal_text import sanitize_terminal_text, terminal_markup
 from strix.utils.local_policy import local_policy
 
 
@@ -60,7 +61,7 @@ def run_auth(argv: list[str]) -> int:
     if handler is not None:
         return handler()
 
-    console.print(f"[red]Unknown auth command:[/] {subcommand}\n")
+    console.print(f"[red]Unknown auth command:[/] {terminal_markup(subcommand)}\n")
     console.print(_USAGE)
     return 2
 
@@ -85,7 +86,7 @@ def _login(console: Console, argv: list[str]) -> int:
 
     if args.provider.lower() not in _ACCEPTED_PROVIDERS:
         console.print(
-            f"[red]Unsupported provider:[/] {args.provider}. "
+            f"[red]Unsupported provider:[/] {terminal_markup(args.provider)}. "
             f"Only '{LOGIN_PROVIDER}' (ChatGPT subscription) is supported."
         )
         return 2
@@ -126,7 +127,7 @@ def _run_oauth_flow(
     server = None if manual else _try_start_callback_server()
 
     console.print("Open this URL in your browser to authorize:")
-    console.print(f"[cyan]{authorize_url}[/]")
+    console.print(Text(sanitize_terminal_text(authorize_url), style="cyan"))
     console.print()
     if not manual:
         try:
@@ -248,9 +249,10 @@ def _status(console: Console) -> int:
         return 1
     settings = load_settings()
     console.print("[green]Signed in[/] with a ChatGPT subscription.")
-    console.print(f"  Account: [bold]{record.get('account_id')}[/]")
+    console.print(f"  Account: [bold]{terminal_markup(record.get('account_id'))}[/]")
     if codex.subscription_model(settings.llm.model):
-        console.print(f"  Runs use the subscription (STRIX_LLM=[bold]{settings.llm.model}[/]).")
+        model = terminal_markup(settings.llm.model)
+        console.print(f"  Runs use the subscription (STRIX_LLM=[bold]{model}[/]).")
     else:
         console.print(
             "  [yellow]Note:[/] set [cyan]STRIX_LLM[/] to e.g. [cyan]chatgpt/gpt-5.4[/] "
@@ -269,7 +271,7 @@ def _fail(console: Console, exc: codex.CodexAuthError) -> int:
     error_text = Text()
     error_text.append("SIGN-IN FAILED", style="bold red")
     error_text.append("\n\n", style="white")
-    error_text.append(f"{exc}", style="white")
+    error_text.append(sanitize_terminal_text(exc), style="white")
     console.print()
     console.print(
         Panel(

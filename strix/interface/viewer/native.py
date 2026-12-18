@@ -84,6 +84,10 @@ class RelayError(Exception):
         super().__init__(code)
 
 
+class InvalidFormError(RelayError):
+    """The native worker rejected the form before any network request."""
+
+
 def relay_url() -> str:
     from strix.config.loader import load_settings  # noqa: PLC0415
 
@@ -99,8 +103,10 @@ def _relay(args: list[str], payload: dict[str, Any]) -> dict[str, Any]:
     url = relay_url()
     if mode not in {"0", "1"} or not url.startswith("https://"):
         raise RelayError("strict_tls_unavailable" if mode != "0" else "unavailable")
-    request = json.dumps({**payload, "app_url": url, "strict": mode == "1"}).encode()
     try:
+        request = json.dumps(
+            {**payload, "app_url": url, "strict": mode == "1"}, ensure_ascii=False
+        ).encode()
         raw = run_native([str(binary), *args], request)
         result = json.loads(raw)
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
@@ -117,28 +123,24 @@ def _relay(args: list[str], payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def viewer_relay(**action: str) -> dict[str, Any]:
+    verify = action["kind"] == "verify"
+    if verify:
+        action["auth_path"] = str(AUTH_PATH)
     try:
         result = _relay(["viewer-relay"], {"action": action})
     except FileNotFoundError as exc:
         raise RelayError("unavailable") from exc
+    invalid = result.get("invalid_form")
+    if invalid in ("invalid_email", "invalid_message", "invalid_code"):
+        raise InvalidFormError(invalid)
     if result.get("ok") is not True:
         raise RelayError("unavailable")
-    return result
-
-
-def otp_start(email: str) -> None:
-    viewer_relay(kind="start", email=email)
-
-
-def otp_verify(email: str, code: str) -> str:
-    result = viewer_relay(kind="verify", email=email, code=code, auth_path=str(AUTH_PATH))
-    if not isinstance(result.get("email"), str) or not result["email"]:
+    if not verify:
+        return {"ok": True}
+    email = result.get("email")
+    if not isinstance(email, str) or not email:
         raise RelayError("unavailable")
-    return str(result["email"])
-
-
-def feedback_submit(email: str, message: str) -> None:
-    viewer_relay(kind="feedback", email=email, message=message)
+    return {"verified": True, "email": email}
 
 
 def deliver_report(run_dir: Path) -> tuple[str, str]:
@@ -272,6 +274,14 @@ class _ReportPipe:
             return line
 
 
+class DocumentError(ValueError):
+    """The saved document request was rejected before reading a file."""
+
+    def __init__(self, status: int) -> None:
+        self.status = status
+        super().__init__("invalid page" if status == 400 else "unknown endpoint")
+
+
 class ReportReader:
     """Serialize read-only queries over one private pipe and reuse the Rust index."""
 
@@ -308,6 +318,21 @@ class ReportReader:
     def snapshot(self, root: Path, kind: str, previous: str | None) -> tuple[str, bytes | None]:
         return self._read(root, previous, kind=kind)
 
+    def document(
+        self, root: Path, path: str, query: dict[str, list[str]], previous: str | None
+    ) -> tuple[str, bytes | None]:
+        """Forward only document selectors, never cookies, tokens or URL query text."""
+        if self.binary is None:
+            raise FileNotFoundError("Install the matching strix-report")
+        selectors = {key: query[key][0] for key in ("page", "selected", "viewer") if query.get(key)}
+        request = json.dumps(
+            {"root": str(root.absolute()), "path": path, "previous": previous, **selectors}
+        )
+        frame = self.pipe.exchange(self.binary, b"browser\t" + request.encode())
+        if frame in (b"error\t400\n", b"error\t404\n"):
+            raise DocumentError(int(frame.split(b"\t")[1]))
+        return self._decode(frame, previous, path == "/api/vulnerabilities")
+
     def running(self, root: Path) -> bool:
         """Keep controls read-only if the saved state cannot be verified."""
         try:
@@ -329,6 +354,9 @@ class ReportReader:
                 {"root": str(root.absolute()), "conditional": True, "previous": previous, **query}
             )
             frame = self.pipe.exchange(self.binary, request.encode())
+        return self._decode(frame, previous, query.get("kind") == "vulnerabilities")
+
+    def _decode(self, frame: bytes, previous: str | None, array: bool) -> tuple[str, bytes | None]:
         tag, separator, body = frame.removesuffix(b"\n").partition(b"\t")
         if not separator or not re.fullmatch(rb'"[0-9a-f]{16}"', tag):
             self.close()
@@ -336,7 +364,7 @@ class ReportReader:
         validator = tag.decode("ascii")
         if not body and previous == validator:
             return validator, None
-        ends = (b"[", b"]") if query.get("kind") == "vulnerabilities" else (b"{", b"}")
+        ends = (b"[", b"]") if array else (b"{", b"}")
         if not body.startswith(ends[0]) or not body.endswith(ends[1]):
             self.close()
             raise ValueError("Invalid report response")

@@ -19,8 +19,13 @@ def _prices(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(usage_module, "_configured_prices", lambda: (None, None))
     monkeypatch.setattr(
         usage_module,
-        "_estimate_litellm_cost",
-        lambda usage, model: _RATES.get(model or "", 0.0) * usage.total_tokens or None,
+        "pricing_models",
+        lambda model, **_kw: (model,) if model in _RATES else (),
+    )
+    monkeypatch.setattr(
+        usage_module,
+        "sdk_quote",
+        lambda payload, models: _RATES[models[0]] * payload["total_tokens"],
     )
 
 
@@ -34,39 +39,6 @@ def _ledger(agents: dict[str, tuple[str, int]]) -> LLMUsageLedger:
 
 def _costs(ledger: LLMUsageLedger) -> dict[str, float]:
     return {agent["agent_id"]: agent["cost"] for agent in ledger.to_record()["agents"]}
-
-
-def test_a_resumed_scan_keeps_splitting_by_model_price() -> None:
-    ledger = _ledger({"low": ("openai/cheap", 1000), "high": ("openai/pricey", 1000)})
-    ledger.record_observed_cost(2.0)
-    resumed = LLMUsageLedger()
-    resumed.hydrate(ledger.to_record())
-
-    assert _costs(resumed) == pytest.approx(_costs(ledger))
-
-    for each in (ledger, resumed):
-        each.record(
-            agent_id="low",
-            usage=Usage(requests=1, input_tokens=8000, total_tokens=8000),
-            model="openai/cheap",
-        )
-        each.record_observed_cost(1.6)
-
-    # Estimates are now $0.90 each, so the $3.60 reported is split evenly.
-    assert _costs(resumed) == pytest.approx(_costs(ledger))
-    assert _costs(resumed) == {"low": pytest.approx(1.8), "high": pytest.approx(1.8)}
-
-
-def test_a_record_saved_without_estimates_still_loads() -> None:
-    ledger = _ledger({"low": ("openai/cheap", 1000), "high": ("openai/pricey", 1000)})
-    record = ledger.to_record()
-    for agent in record["agents"]:
-        del agent["estimated_cost"]
-    resumed = LLMUsageLedger()
-
-    resumed.hydrate(record)
-
-    assert _costs(resumed) == pytest.approx(_costs(ledger))
 
 
 def test_allocation_cache_tracks_rates_subscription_and_new_usage(
@@ -142,3 +114,61 @@ def test_mixed_ledger_snapshots_match_sdk_counts_and_entries() -> None:
     resumed = LLMUsageLedger()
     resumed.hydrate(result)
     assert resumed.to_record() == result
+
+
+def test_import_discards_unused_metadata_and_survives_replay(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original = _ledger({"a": ("openai/cheap", 1000), "b": ("openai/pricey", 1000)})
+    original.record_observed_cost(3.0)
+    saved = original.to_record()
+    saved["extra"] = "private" * 1000
+    saved["agents"][0]["extra"] = "private"
+    for row in saved["agents"]:
+        del row["estimated_cost"]
+        row["priced"] = False
+    restored = LLMUsageLedger()
+    record = restored.hydrate(saved)
+    expected = original.to_record()
+    for row in expected["agents"]:
+        # A legacy report retains only each share of the observed bill.
+        row["estimated_cost"] = row["cost"]
+    assert record == expected
+    assert all(b"private" not in entry for entry in restored._journal)
+    native._stats_pipe.close()
+    assert restored.to_record() == record
+    assert restored.process_totals()["usage"]["cost"] == 0.0
+    with monkeypatch.context() as m:
+        m.setattr(usage_module, "terminal_stats", lambda *_: b"ready\tpartial\t{}")
+        with pytest.raises(OSError):
+            restored.hydrate({})
+    assert restored.to_record() == record
+
+
+def test_replay_keeps_original_cost_boundary_when_rates_change(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    saved = _ledger({"a": ("openai/cheap", 1000)}).to_record()
+    ledger = LLMUsageLedger()
+    assert ledger.hydrate(saved)["cost"] == pytest.approx(0.1)
+    monkeypatch.setattr(
+        usage_module, "_configured_prices", lambda: ("openai/cheap", (200, None, None))
+    )
+    native._stats_pipe.close()
+    assert ledger.total_cost == pytest.approx(0.2)
+    assert ledger.process_totals()["usage"]["cost"] == pytest.approx(0.1)
+
+
+def test_process_duration_survives_replay_without_entering_reports(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    saved = _ledger({"a": ("openai/cheap", 1000)}).to_record()
+    clock = iter([1_000_000_000, 2_250_000_000, 4_500_000_000])
+    monkeypatch.setattr(usage_module, "monotonic_ns", lambda: next(clock))
+    ledger = LLMUsageLedger()
+    ledger.hydrate(saved)
+    assert ledger.process_totals()["duration_seconds"] == 1.25
+    native._stats_pipe.close()
+    assert ledger.process_totals()["duration_seconds"] == 3.5
+    assert ledger.to_record() == saved
+    assert all(b"clock_ns" not in entry for entry in ledger._journal)

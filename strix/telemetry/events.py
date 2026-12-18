@@ -128,7 +128,7 @@ class Analytics:
                 {
                     "auth_mode": report_state.run_record.get("auth_mode") or "api_key",
                     "exit_reason": report_state.scan_ended_exit_reason,
-                    "duration_seconds": report_state.get_process_duration_seconds(),
+                    "duration_seconds": accounting["duration_seconds"],
                     "severities": [
                         row.get("severity", "info") for row in report_state.vulnerability_reports
                     ],
@@ -156,18 +156,17 @@ class ViewerAnalytics(Analytics):
     def viewer_opened(self, source: str, live: bool) -> None:
         self._send("viewer_opened", {"source": source, "live": live})
 
-    def viewer_cta_clicked(self, cta: str, surface: str | None = None) -> None:
-        self._send("viewer_cta_clicked", {"cta": cta, "surface": surface})
-
-    def viewer_email_event(self, step: str, purpose: str | None = None) -> None:
-        if step in {"email_submitted", "email_verified", "report_sent", "work_email_required"}:
-            self._send(f"viewer_{step}", {"purpose": purpose})
+    def viewer_interaction(self, plan: dict[str, Any], body: dict[str, Any]) -> None:
+        """Only pass choices from the native viewer policy to the analytics pipe."""
+        fields = {
+            key: value.strip()
+            for key, choices in plan["fields"].items()
+            if isinstance((value := body.get(key)), str) and value.strip() in choices
+        }
+        self._send(plan["wire"], fields)
 
     def viewer_feedback_submitted(self) -> None:
         self._send("viewer_feedback_submitted", {})
-
-    def viewer_agent_steered(self) -> None:
-        self._send("viewer_agent_steered", {})
 
 
 posthog = ViewerAnalytics("posthog")

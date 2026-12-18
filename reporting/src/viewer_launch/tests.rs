@@ -83,7 +83,7 @@ fn newest_or_named_run_with_launch_settings_and_without_record_contents() -> Res
     assert_eq!(named["port"], 8000);
     assert_eq!(named["live"], false);
     assert_eq!(named["open_browser"], false);
-    assert_eq!(named["state_label"], "[#22c55e]finished[/]");
+    assert_eq!(named["state_label"], "finished");
     assert!(!named.to_string().contains("sensitive"));
     runs.add("-partial", json!({"status":"failed"}), 1234)?;
     assert_eq!(runs.plan(&["--", "-partial"])?["live"], true);

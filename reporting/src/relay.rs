@@ -118,13 +118,13 @@ fn deliver(
     Ok(json!({"error":error}))
 }
 
-fn read_request<T: serde::de::DeserializeOwned>() -> Result<T> {
+fn read_request<T: serde::de::DeserializeOwned>(limit: u64) -> Result<T> {
     if io::stdin().is_terminal() || io::stdout().is_terminal() {
         return Err("private viewer pipes required".into());
     }
     let mut data = Vec::new();
-    io::stdin().take(65537).read_to_end(&mut data)?;
-    if data.len() > 65536 {
+    io::stdin().take(limit + 1).read_to_end(&mut data)?;
+    if data.len() as u64 > limit {
         return Err("oversized viewer request".into());
     }
     serde_json::from_slice(&data).map_err(|_| "invalid viewer request".into())
@@ -132,10 +132,10 @@ fn read_request<T: serde::de::DeserializeOwned>() -> Result<T> {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ViewerRequest {
+struct ViewerRequest<T = Action> {
     app_url: String,
     strict: bool,
-    action: Action,
+    action: T,
 }
 
 #[derive(Deserialize)]
@@ -191,8 +191,21 @@ fn viewer_call(
     Ok(json!({"error":error}))
 }
 
+fn embedded_call(input: ViewerRequest<Value>, send: impl FnOnce(ViewerRequest) -> Value) -> Value {
+    match crate::viewer_launch::embedded(input.action) {
+        Ok(action) => send(ViewerRequest {
+            app_url: input.app_url,
+            strict: input.strict,
+            action,
+        }),
+        Err("unavailable") => json!({"error":"unavailable"}),
+        Err(code) => json!({"invalid_form":code}),
+    }
+}
+
 pub fn viewer() -> Result<()> {
-    let reply = submit(read_request()?);
+    // Allow space for trusted settings around a bounded 64 KiB UTF-8 form.
+    let reply = embedded_call(read_request(128 * 1024)?, submit);
     serde_json::to_writer(io::stdout().lock(), &reply)?;
     Ok(())
 }
@@ -233,7 +246,7 @@ pub(super) fn send_report(root: &Path, app_url: String, strict: bool, auth_path:
 }
 
 pub fn run(root: &Path) -> Result<()> {
-    let request = read_request()?;
+    let request = read_request(65536)?;
     let response =
         deliver(root, request, post).unwrap_or_else(|_| json!({"error":"pdf_generation_failed"}));
     serde_json::to_writer(io::stdout().lock(), &response)?;
@@ -249,6 +262,74 @@ mod tests {
             json!({"app_url":"https://example.invalid/base/","strict":true,"action":action}),
         )
         .unwrap()
+    }
+
+    fn embedded_fixture(action: Value) -> ViewerRequest<Value> {
+        ViewerRequest {
+            app_url: "https://example.invalid".into(),
+            strict: true,
+            action,
+        }
+    }
+
+    #[test]
+    fn embedded_invalid_forms_never_contact_the_service() {
+        for (action, expected) in [
+            (json!({"kind":"start","email":[]}), "invalid_email"),
+            (
+                json!({"kind":"verify","auth_path":"host","email":"user","code":"  "}),
+                "invalid_code",
+            ),
+            (
+                json!({"kind":"feedback","email":"x","message":null}),
+                "invalid_message",
+            ),
+        ] {
+            let reply = embedded_call(embedded_fixture(action), |_| panic!("unexpected send"));
+            assert_eq!(reply, json!({"invalid_form":expected}));
+        }
+        for action in [
+            json!({"kind":"verify","email":"x","code":"123"}),
+            json!({"kind":"feedback","email":"x","message":"hi","auth_path":"client"}),
+            json!({"kind":"start","email":"x","url":"private"}),
+            json!({"kind":"unknown"}),
+            json!(null),
+        ] {
+            let reply = embedded_call(embedded_fixture(action), |_| panic!("unexpected send"));
+            assert_eq!(reply, json!({"error":"unavailable"}));
+        }
+    }
+
+    #[test]
+    fn embedded_forms_are_normalized_before_one_delivery() {
+        for (action, expected) in [
+            (json!({"kind":"start","email":" x "}), json!({"email":"x"})),
+            (
+                json!({"kind":"verify","email":" x ","code":" 123 ","auth_path":"host"}),
+                json!({"email":"x","code":"123"}),
+            ),
+            (
+                json!({"kind":"feedback","email":" x ","message":"🔒".repeat(6000)}),
+                json!({"email":"x","message":"🔒".repeat(5000)}),
+            ),
+        ] {
+            let reply = embedded_call(embedded_fixture(action), |input| {
+                viewer_call(input, |_, strict, body| {
+                    assert!(strict);
+                    assert_eq!(serde_json::from_slice::<Value>(body)?, expected);
+                    Ok((403, vec![]))
+                })
+                .unwrap()
+            });
+            assert_eq!(
+                reply["error"],
+                if expected.get("code").is_some() {
+                    "invalid_code"
+                } else {
+                    "unavailable"
+                }
+            );
+        }
     }
 
     #[test]

@@ -81,18 +81,6 @@ def test_ticket_matches_rust_preview(tmp_path: Path, options: list[str]) -> None
     assert changed.returncode and b"mismatch" in changed.stderr
 
 
-def test_viewer_relay_rejects_invalid_input_without_exposing_private_fields() -> None:
-    binary = os.environ["STRIX_REPORT_BIN"]
-    action = {"kind": "feedback", "email": "example@example.invalid", "message": "private sample"}
-    payload = {"app_url": "http://example.invalid", "strict": True, "action": action}
-    command = [binary, "viewer-relay"]
-    result = native.run_native(command, json.dumps(payload).encode())
-    assert json.loads(result) == {"error": "unavailable"}
-    for invalid in (b"{}", b"x" * 65537, json.dumps({**payload, "extra": True}).encode()):
-        with pytest.raises(subprocess.CalledProcessError):
-            native.run_native(command, invalid)
-
-
 def test_packaged_binary_precedes_sibling(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("STRIX_REPORT_BIN", raising=False)
     monkeypatch.setattr(native, "__file__", str(tmp_path / "strix/interface/viewer/native.py"))
@@ -103,16 +91,13 @@ def test_packaged_binary_precedes_sibling(tmp_path: Path, monkeypatch: pytest.Mo
     assert native.executable("strix-report", "STRIX_REPORT_BIN") == binary
 
 
-def test_run_record_worker_is_not_a_public_report_command() -> None:
-    assert cli("report", "run-records", data=b"read\t{}\n").returncode == 2
-    assert cli("report", "private-history", data=b"{}\n").returncode == 2
-    assert cli("report", "display-policy", data=b"{}\n").returncode == 2
-    assert cli("report", "local-policy", data=b"{}\n").returncode == 2
-    assert cli("report", "wallet-bridge", data=b"{}\n").returncode == 2
-    assert cli("report", "update-download", data=b"{}\n").returncode == 2
-    assert cli("report", "update-metadata", data=b"{}\n").returncode == 2
-    assert cli("report", "analytics-submit", data=b"{}\n").returncode == 2
-    assert cli("report", "cli-identity", data=b"{}\n").returncode == 2
+def test_report_dispatch_uses_public_namespace(monkeypatch: pytest.MonkeyPatch) -> None:
+    from strix.interface import entrypoint  # noqa: PLC0415
+
+    calls: list[list[str]] = []
+    monkeypatch.setattr(entrypoint, "_run_native", lambda args: calls.append(args) or 0)
+    assert entrypoint.run_report(["list", "example"]) == 0
+    assert calls == [["public-report", "list", "example"]]
 
 
 def test_reuse_native_index(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

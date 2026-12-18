@@ -23,32 +23,7 @@ def _run_native(argv: list[str], *, data: bytes | None = None) -> int:
 
 
 def run_report(argv: list[str]) -> int:
-    if argv and argv[0] in {
-        "shell-completions",
-        "history-picker",
-        "tui-history",
-        "terminal-projection",
-        "deliver",
-        "viewer-launch",
-        "viewer-serve",
-        "viewer-pages",
-        "viewer-data",
-        "viewer-relay",
-        "viewer-auth",
-        "publish-artifact",
-        "run-records",
-        "private-history",
-        "display-policy",
-        "local-policy",
-        "wallet-bridge",
-        "update-download",
-        "update-metadata",
-        "analytics-submit",
-        "cli-identity",
-    }:
-        sys.stderr.write("This operation requires the authenticated viewer.\n")
-        return 2
-    return _run_native(argv)
+    return _run_native(["public-report", *argv])
 
 
 def run_completions(argv: list[str]) -> int:

@@ -61,7 +61,7 @@ fn latest(data: &Value, binary: bool) -> Result<&str> {
         .as_str()
         .filter(|v| parse(v).is_some())
         .ok_or("invalid version")?;
-    Ok(raw.trim().trim_start_matches('v'))
+    Ok(super::clean_version(raw))
 }
 
 fn digest(data: &Value, name: &str) -> Result<[u8; 32]> {

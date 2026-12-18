@@ -21,20 +21,47 @@ def _isolated_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(key, raising=False)
 
 
-def test_get_available_update_from_cache(monkeypatch: pytest.MonkeyPatch) -> None:
-    update_check._CACHE_PATH.write_text(
-        json.dumps({"latest_version": "9.9.9", "checked_at": time.time()})
-    )
+def test_notify_update_uses_one_worker(monkeypatch: pytest.MonkeyPatch) -> None:
+    update_check._CACHE_PATH.write_text(json.dumps({"latest_version": "9.9.9"}))
     monkeypatch.setattr(update_check, "get_version", lambda: "1.0.0")
-    assert update_check.get_available_update() == "9.9.9"
+    monkeypatch.setattr(update_check, "is_binary_install", lambda: False)
+    monkeypatch.setattr(sys, "prefix", "/home/me/uv/tools/strix")
+    calls: list[str] = []
+    invoke = update_check.run_native
+
+    def worker(command: list[str], data: bytes, *, timeout: int) -> bytes:
+        calls.append(json.loads(data)["operation"])
+        return invoke(command, data, timeout=timeout)
+
+    monkeypatch.setattr(update_check, "run_native", worker)
+    output = io.StringIO()
+    update_check.notify_update(Console(file=output, width=120))
+    assert calls == ["notice"]
+    assert "1.0.0 → 9.9.9" in output.getvalue()
+    assert "uv tool upgrade strix-agent" in output.getvalue()
 
 
-def test_get_available_update_up_to_date(monkeypatch: pytest.MonkeyPatch) -> None:
-    update_check._CACHE_PATH.write_text(
-        json.dumps({"latest_version": "1.0.0", "checked_at": time.time()})
-    )
+@pytest.mark.parametrize("choice", ["s", "n", "y"])
+def test_interactive_notice(monkeypatch: pytest.MonkeyPatch, choice: str) -> None:
+    update_check._CACHE_PATH.write_text(json.dumps({"latest_version": "v9.9.9"}))
     monkeypatch.setattr(update_check, "get_version", lambda: "1.0.0")
-    assert update_check.get_available_update() is None
+    monkeypatch.setattr(update_check, "is_binary_install", lambda: True)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr(update_check.Prompt, "ask", lambda *_args, **_kwargs: choice)
+    installs: list[str] = []
+
+    def install(_console: Console, version: str) -> bool:
+        installs.append(version)
+        return True
+
+    monkeypatch.setattr(update_check, "self_update", install)
+    output = io.StringIO()
+    assert update_check.prompt_update_if_available(Console(file=output)) is (choice == "y")
+    assert "update now" in output.getvalue()
+    assert installs == (["9.9.9"] if choice == "y" else [])
+    assert update_check.get_available_update() == (None if choice == "s" else "9.9.9")
+    assert update_check.get_available_update(respect_skip=False) == "9.9.9"
 
 
 def test_get_available_update_disabled_by_env(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -87,26 +114,6 @@ def test_background_check_runs_when_stale(monkeypatch: pytest.MonkeyPatch) -> No
     update_check._background_thread.join(timeout=5)
     cache = json.loads(update_check._CACHE_PATH.read_text())
     assert cache["latest_version"] == "1.2.3"
-
-
-def test_skipped_version_suppresses_update(monkeypatch: pytest.MonkeyPatch) -> None:
-    update_check._CACHE_PATH.write_text(
-        json.dumps({"latest_version": "9.9.9", "checked_at": time.time()})
-    )
-    monkeypatch.setattr(update_check, "get_version", lambda: "1.0.0")
-    update_check.skip_version("9.9.9")
-    assert update_check.get_available_update() is None
-    assert update_check.get_available_update(respect_skip=False) == "9.9.9"
-
-
-def test_newer_release_overrides_skipped_version(monkeypatch: pytest.MonkeyPatch) -> None:
-    update_check._CACHE_PATH.write_text(
-        json.dumps(
-            {"latest_version": "9.9.10", "checked_at": time.time(), "skipped_version": "9.9.9"}
-        )
-    )
-    monkeypatch.setattr(update_check, "get_version", lambda: "1.0.0")
-    assert update_check.get_available_update() == "9.9.10"
 
 
 def test_self_update_non_binary_prints_command(monkeypatch: pytest.MonkeyPatch) -> None:

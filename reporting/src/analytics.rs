@@ -127,6 +127,27 @@ fn summary(p: &Value, out: &mut Value, scarf: bool) {
     };
 }
 
+// Receive only the module and class reported by the interpreter. Nested
+// module paths can include application-specific names and are never emitted.
+fn exception_name(value: &Value) -> Option<String> {
+    let [module, class] = value.as_array()?.as_slice() else {
+        return None;
+    };
+    let package = module.as_str()?.split('.').next()?;
+    let class = class.as_str()?;
+    for part in [package, class] {
+        if part.is_empty() || !part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+            return None;
+        }
+    }
+    let name = if package == "builtins" {
+        class.to_owned()
+    } else {
+        format!("{package}.{class}")
+    };
+    (name.len() <= 128).then_some(name)
+}
+
 fn properties(req: &Request) -> Result<Value> {
     let p = &req.properties;
     let scarf = req.destination == Destination::Scarf;
@@ -178,33 +199,24 @@ fn properties(req: &Request) -> Result<Value> {
             copy_bool(p, &mut out, &["is_cve"]);
         }
         "scan_ended" => summary(p, &mut out, scarf),
-        "error" => copy_labels(
-            p,
-            &mut out,
-            &["phase", "error_type", "exception_type", "exception_cause"],
-        ),
+        "error" => {
+            copy_labels(p, &mut out, &["phase", "error_type"]);
+            for key in ["exception_type", "exception_cause"] {
+                if let Some(name) = exception_name(&p[key]) {
+                    out[key] = json!(name);
+                }
+            }
+        }
         _ if scarf => return Err("invalid destination".into()),
         "viewer_opened" => {
             copy_labels(p, &mut out, &["source"]);
             copy_bool(p, &mut out, &["live"]);
         }
-        "viewer_cta_clicked" => {
-            for key in ["cta", "surface"] {
-                if let Some(s) = label(&p[key], 64) {
-                    out[key] = json!(s)
-                }
-            }
+        "viewer_feedback_submitted" => {}
+        name => {
+            let interaction = browser::Interaction::from_wire(name).ok_or("unknown event")?;
+            interaction.project(p, &mut out);
         }
-        "viewer_email_submitted"
-        | "viewer_email_verified"
-        | "viewer_report_sent"
-        | "viewer_work_email_required" => {
-            if matches!(p["purpose"].as_str(), Some("report" | "verify")) {
-                out["purpose"] = p["purpose"].clone()
-            }
-        }
-        "viewer_feedback_submitted" | "viewer_agent_steered" => {}
-        _ => return Err("unknown event".into()),
     }
     Ok(out)
 }
@@ -319,6 +331,9 @@ impl ViewerContext {
     }
 }
 
+mod browser;
+pub(crate) use browser::browser_events;
+
 impl ViewerEvents {
     fn queue(&self, event: &str, fields: Value) {
         let mut props = self.context.properties.clone();
@@ -335,21 +350,10 @@ impl ViewerEvents {
         }
     }
     pub(crate) fn interaction(&self, body: &Value) {
-        let Some(name) = body["event"].as_str().map(str::trim) else {
-            return;
-        };
-        let field = |k: &str| body[k].as_str().unwrap_or_default().trim();
-        match name {
-            "cta_clicked" => self.queue(
-                "viewer_cta_clicked",
-                json!({"cta":field("cta"),"surface":field("surface")}),
-            ),
-            "email_submitted" | "email_verified" | "report_sent" | "work_email_required" => self
-                .queue(
-                    &format!("viewer_{name}"),
-                    json!({"purpose":field("purpose")}),
-                ),
-            _ => {}
+        if let Some(event) = browser::Interaction::standalone(body) {
+            let mut fields = json!({});
+            event.project(body, &mut fields);
+            self.queue(event.wire, fields);
         }
     }
     pub(crate) fn feedback(&self) {

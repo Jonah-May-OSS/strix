@@ -52,9 +52,12 @@ fn reject_ambiguous_private_and_active_content() {
 }
 
 #[test]
-fn terminal_table_covers_c0_del_and_c1_only() {
+fn terminal_table_covers_controls_and_direction_overrides() {
     let table = escapes();
-    assert_eq!(table.as_object().unwrap().len(), 65);
+    for code in [32, 126, 0x200d, 0x05d0, 0x1f600] {
+        assert!(table.get(code.to_string()).is_none());
+    }
+    assert_eq!(format::label("abc\u{202e}txt"), r"abc\u202etxt");
     for (k, v) in [
         (0, "\\x00"),
         (7, "\\x07"),
@@ -62,6 +65,10 @@ fn terminal_table_covers_c0_del_and_c1_only() {
         (127, "\\x7f"),
         (155, "\\x9b"),
         (159, "\\x9f"),
+        (0x2028, r"\u2028"),
+        (0x202e, r"\u202e"),
+        (0x2066, r"\u2066"),
+        (0x61c, r"\u061c"),
     ] {
         assert_eq!(table[k.to_string()], v);
     }
@@ -166,8 +173,8 @@ fn human_rows_keep_payloads_out_of_summaries() {
     let trace = rows(
         Trace,
         &[
-            json!({"args":{"token":"private"}}),
-            json!({"content":"λ!"}),
+            json!({"args":["dict",1]}),
+            json!({"content":["str",2]}),
             json!({"finding":{"severity":"high","title":"sample"}}),
         ],
     );
@@ -251,26 +258,39 @@ fn repository_risk_summary_omits_unrelated_fields() {
 
 #[test]
 fn bounded_metrics_keep_input_order_and_prefer_activity() -> Result<()> {
-    let input =
-        br#"{"operation":"metrics","data":{"z":{"b":1,"a":2},"a":[{"x":1}],"c":4},"limit":3}"#;
+    let input = br#"{"operation":"metrics","data":{"group":[["z",{"group":[["b",{"scalar":0}],["a",{"scalar":1}]]}],["a",{"points":1}],["c",{"list":{"slot":2,"size":2}}]]}}"#;
     let mut output = vec![];
     display(input.as_slice(), &mut output)?;
+    let result = serde_json::from_slice::<Value>(&output)?;
     assert_eq!(
-        serde_json::from_slice::<Value>(&output)?,
-        json!({"total":4,"rows":[[["z","b"],1],[["z","a"],2],[["a"],"1 data point(s)"]]})
+        result["rows"],
+        json!([
+            ["z / b", null, [0]],
+            ["z / a", null, [1]],
+            ["a", null, ["1 data point(s)"]],
+            ["c", 2, [0, ", ", 1]]
+        ])
     );
-    let mut points = vec![json!({"count":0}); 300];
+    let many = cloud::Metrics::Group(
+        (0..200)
+            .map(|i| (i.to_string(), cloud::Metrics::Scalar(i)))
+            .collect(),
+    )
+    .summary();
+    assert_eq!(many["rows"].as_array().unwrap().len(), 36);
+    assert_eq!(
+        many["footer"],
+        "Showing 36 of 200 summary metrics. Use --json for all data."
+    );
+    let mut points = vec![false; 300];
     assert_eq!(cloud::frequency(&points)["indexes"][0], 286);
-    points[100] = json!({"count":3});
-    points[250] = json!({"scans":7});
+    points[100] = true;
+    points[250] = true;
     assert_eq!(
         cloud::frequency(&points),
-        json!({"active":true,"indexes":[100,250]})
+        json!({"indexes":[100,250],"footer":"Showing 2 non-zero point(s) from 300 total. Use --json for the full series."})
     );
-    assert_eq!(
-        cloud::frequency(&vec![json!({"value":1}); 100])["indexes"][0],
-        70
-    );
+    assert_eq!(cloud::frequency(&[true; 100])["indexes"][0], 70);
     Ok(())
 }
 
@@ -322,7 +342,7 @@ fn display_lifecycle_and_scope_bounds() {
     assert_eq!(a[0]["access"], "team:one, two (+1 more)");
     let schedule = rows(
         Schedule,
-        &[json!({"domain_ids":[1,2],"repository_ids":[1],"isPaused":true})],
+        &[json!({"domain_ids":2,"repository_ids":1,"isPaused":true})],
     );
     assert_eq!(schedule[0]["target"], "2 domains · 1 repo");
     assert_eq!(schedule[0]["state"], "paused");
@@ -336,7 +356,7 @@ fn display_lifecycle_and_scope_bounds() {
 #[test]
 fn display_pipe_reuses_worker_and_denies_file_operations() -> Result<()> {
     let mut out = Vec::new();
-    let input = br#"{"operation":"frequency","records":[]}
+    let input = br#"{"operation":"frequency","active":[]}
 {"operation":"presentation","view":"GET /schedules","data":{"direct":[0,3]},"meta":{}}
 "#;
     display(input.as_slice(), &mut out)?;
@@ -344,7 +364,7 @@ fn display_pipe_reuses_worker_and_denies_file_operations() -> Result<()> {
         .into_iter::<Value>()
         .collect::<std::result::Result<Vec<_>, _>>()?;
     assert_eq!(values.len(), 2);
-    assert_eq!(values[0], json!({"active":false,"indexes":[]}));
+    assert_eq!(values[0], json!({"footer":null,"indexes":[]}));
     assert_eq!(values[1]["slot"], 0);
     assert_eq!(values[1]["kind"], "schedule");
     assert!(display(

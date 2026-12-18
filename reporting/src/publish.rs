@@ -6,11 +6,40 @@ use std::{
     path::Path,
 };
 
-pub fn run(
+/// Publication and withdrawal must use the same direct, unlinked directory.
+pub(crate) fn findings_directory(root: &Path) -> Result<bool> {
+    let target = root.join("vulnerabilities");
+    match target.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+        Ok(meta)
+            if meta.is_dir()
+                && target.canonicalize()? == root.canonicalize()?.join("vulnerabilities") =>
+        {
+            Ok(true)
+        }
+        _ => Err("invalid findings directory".into()),
+    }
+}
+
+pub fn run(kind: &str, destination: &Path, input: impl BufRead, out: impl Write) -> Result<()> {
+    publish(kind, destination, input, out, false)
+}
+
+pub(crate) fn sync_findings(
+    destination: &Path,
+    input: impl BufRead,
+    out: impl Write,
+) -> Result<()> {
+    publish("findings", destination, input, out, true)
+}
+
+fn publish(
     kind: &str,
     destination: &Path,
     mut input: impl BufRead,
     mut out: impl Write,
+    compare: bool,
 ) -> Result<()> {
     if !matches!(kind, "findings" | "executive" | "coverage" | "sarif")
         || !destination.is_absolute()
@@ -36,23 +65,16 @@ pub fn run(
     let result = (|| -> Result<()> {
         let staged = scratch.join("artifact");
         if kind == "findings" {
-            bundle::stage(input, &staged)?;
+            let initial = !findings_directory(destination)?;
+            if compare {
+                bundle::stage_changes(input, &staged, (!initial).then_some(destination))?;
+            } else {
+                bundle::stage(input, &staged)?;
+            }
             let target = destination.join("vulnerabilities");
             let markdown = staged.join("vulnerabilities");
             // On first publication install the whole validated directory in one rename.
             // Later updates replace only regenerated files, preserving prior Markdown.
-            let initial = match target.symlink_metadata() {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
-                Err(e) => return Err(e.into()),
-                Ok(meta)
-                    if meta.is_dir()
-                        && target.canonicalize()?.parent()
-                            == Some(destination.canonicalize()?.as_path()) =>
-                {
-                    false
-                }
-                _ => return Err("invalid findings directory".into()),
-            };
             let mut published = Vec::new();
             for entry in fs::read_dir(&markdown)? {
                 let file = entry?;

@@ -1,4 +1,5 @@
 //! Authenticated saved-run HTTP host. No control callbacks or scan runtime.
+use super::{COOKIE_ATTRIBUTES, COOKIE_PREFIX};
 use crate::{analytics, approval_history, history, relay, viewer_auth, Result};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde::Deserialize;
@@ -11,7 +12,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use strix_viewer::{PageReader, Query};
+use strix_viewer::{session_reply as response, PageReader, Query};
 use subtle::ConstantTimeEq;
 use tiny_http::{Header, Method, Request, Response, Server};
 
@@ -46,19 +47,6 @@ fn emit(value: Value) -> io::Result<()> {
 fn header(name: &str, value: &str) -> Header {
     Header::from_bytes(name, value).expect("static or generated header")
 }
-fn response(status: u16, mime: &str, data: impl Into<Vec<u8>>) -> Reply {
-    Response::from_data(data)
-        .with_status_code(status)
-        .with_header(header("Content-Type", mime))
-        .with_header(header("Cache-Control", "private, no-store"))
-        .with_header(header(
-            "Content-Security-Policy",
-            "frame-ancestors 'none'; base-uri 'none'",
-        ))
-        .with_header(header("X-Frame-Options", "DENY"))
-        .with_header(header("Referrer-Policy", "no-referrer"))
-        .with_header(header("X-Content-Type-Options", "nosniff"))
-}
 fn data(value: Value) -> Reply {
     response(200, "application/json", value.to_string())
 }
@@ -76,6 +64,14 @@ fn param(query: &str, name: &str) -> Option<String> {
     form_urlencoded::parse(query.as_bytes())
         .find(|(k, v)| k == name && !v.is_empty())
         .map(|(_, v)| v.into_owned())
+}
+
+fn bootstrap(query: &str) -> Option<String> {
+    let mut tokens = form_urlencoded::parse(query.as_bytes()).filter(|(k, _)| k == "token");
+    match (tokens.next(), tokens.next()) {
+        (Some((_, token)), None) if !token.is_empty() => Some(token.into_owned()),
+        _ => None,
+    }
 }
 
 fn external(binary: &Path, root: &Path) -> Result<String> {
@@ -115,11 +111,14 @@ impl Session {
         bool::from(self.token.as_bytes().ct_eq(s.as_bytes()))
     }
     fn authorized(&self, r: &Request) -> bool {
-        field(r, "Cookie")
-            .unwrap_or_default()
-            .split(';')
+        let mut values = r
+            .headers()
+            .iter()
+            .filter(|h| h.field.equiv("Cookie"))
+            .flat_map(|h| h.value.as_str().split(';'))
             .filter_map(|part| part.trim().split_once('='))
-            .any(|(key, value)| key == self.cookie && self.matches(value))
+            .filter(|(key, _)| *key == self.cookie);
+        matches!((values.next(), values.next()), (Some((_, value)), None) if self.matches(value))
     }
     fn auth_path(&self) -> PathBuf {
         self.options.private_dir.join("viewer-auth.json")
@@ -176,15 +175,10 @@ impl Session {
                 return error(404, "not found");
             };
             let mut reply = response(200, mime, bytes);
-            if mime.starts_with("text/html")
-                && param(query, "token").is_some_and(|t| self.matches(&t))
-            {
+            if mime.starts_with("text/html") && bootstrap(query).is_some_and(|t| self.matches(&t)) {
                 reply.add_header(header(
                     "Set-Cookie",
-                    &format!(
-                        "{}={}; Path=/; HttpOnly; SameSite=Strict",
-                        self.cookie, self.token
-                    ),
+                    &format!("{}={}; {COOKIE_ATTRIBUTES}", self.cookie, self.token),
                 ));
             }
             return reply;
@@ -225,20 +219,28 @@ impl Session {
                 q.root = root;
                 match path {
                     "/api/approvals" => return data(json!({"pending":[],"can_decide":false})),
-                    "/api/run" if param(query, "viewer").as_deref() == Some("1") => "viewer",
-                    "/api/findings" => {
-                        let page = param(query, "page").unwrap_or_else(|| "1".to_owned());
-                        if page.len() > 9 || !page.bytes().all(|b| b.is_ascii_digit()) {
-                            return error(400, "invalid page");
-                        }
-                        q.page = page.parse().ok();
-                        q.selected = param(query, "selected");
-                        "findings"
+                    "/api/transcript" => "transcript",
+                    _ => {
+                        let request = strix_viewer::BrowserQuery {
+                            root: q.root,
+                            path: path.to_owned(),
+                            page: param(query, "page"),
+                            selected: param(query, "selected"),
+                            viewer: param(query, "viewer"),
+                            previous: q.previous,
+                        };
+                        q = match request.resolve() {
+                            Ok(q) => q,
+                            Err(400) => return error(400, "invalid page"),
+                            Err(_) => return error(404, "unknown endpoint"),
+                        };
+                        let unavailable = if q.page.is_some() {
+                            "findings unavailable"
+                        } else {
+                            "report unavailable"
+                        };
+                        return self.read(q).unwrap_or_else(|_| error(503, unavailable));
                     }
-                    "/api/run" | "/api/transcript" | "/api/vulnerabilities" | "/api/report" => {
-                        &path[5..]
-                    }
-                    _ => return error(404, "unknown endpoint"),
                 }
             }
         };
@@ -248,7 +250,6 @@ impl Session {
                 503,
                 match kind {
                     "transcript" => "transcript unavailable",
-                    "findings" => "findings unavailable",
                     _ => "report unavailable",
                 },
             )
@@ -279,19 +280,8 @@ impl Session {
         }
         let result = send(url, mode == "1");
         if let Some(code) = result["error"].as_str() {
-            return error(
-                match code {
-                    "run_not_finished" => 409,
-                    "rate_limited" => 429,
-                    "invalid_email" | "invalid_message" | "work_email_required" => 400,
-                    "invalid_code" | "forbidden" => 403,
-                    "reverify" => 401,
-                    "too_large" => 413,
-                    "pdf_generation_failed" => 503,
-                    _ => 502,
-                },
-                code,
-            );
+            let (reason, status) = super::forms::failure(code);
+            return error(status, reason);
         }
         data(result)
     }
@@ -300,7 +290,12 @@ impl Session {
             return error(403, "forbidden");
         }
         let mut bytes = Vec::new();
-        if r.as_reader().take(65537).read_to_end(&mut bytes).is_err() || bytes.len() > 65536 {
+        if r.as_reader()
+            .take(super::POST_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
+            .is_err()
+            || bytes.len() > super::POST_BYTES
+        {
             return error(413, "too_large");
         }
         let body: Value = serde_json::from_slice(&bytes).unwrap_or_default();
@@ -330,26 +325,13 @@ impl Session {
                     result
                 })
             }
-            "/api/auth/otp/start" | "/api/auth/otp/verify" | "/api/feedback" => {
-                let email = text("email");
-                let code = text("code");
-                let message = text("message");
-                let action = match path {
-                    "/api/auth/otp/verify" if email.is_empty() || code.is_empty() => {
-                        return error(400, "invalid_code")
-                    }
-                    _ if email.is_empty() => return error(400, "invalid_email"),
-                    "/api/auth/otp/verify" => relay::Action::Verify {
-                        email,
-                        code,
-                        auth_path: self.auth_path(),
-                    },
-                    "/api/feedback" if message.is_empty() => return error(400, "invalid_message"),
-                    "/api/feedback" => relay::Action::Feedback {
-                        email,
-                        message: message.chars().take(5000).collect(),
-                    },
-                    _ => relay::Action::Start { email },
+            _ => {
+                let Some(form) = super::forms::lookup(path) else {
+                    return error(404, "unknown endpoint");
+                };
+                let action = match form.action(&body, self.auth_path()) {
+                    Ok(action) => action,
+                    Err(reason) => return error(400, reason),
                 };
                 self.relay(|url, strict| {
                     let result = relay::contact(url, strict, action);
@@ -366,7 +348,6 @@ impl Session {
                     result
                 })
             }
-            _ => error(404, "unknown endpoint"),
         }
     }
     fn handle(&self, mut r: Request) {
@@ -413,7 +394,13 @@ pub fn run() -> Result<()> {
     } else {
         bound.to_string()
     };
-    plan["url"] = json!(format!("http://{address}/?token={token}"));
+    let url = format!("http://{address}/?token={token}");
+    let banner = plan["banner"].as_str().ok_or("missing banner")?;
+    let label = plan["state_label"].as_str().ok_or("missing status")?;
+    plan["message"] = json!(format!(
+        "\nServing {banner} ({label}) at:\n  {url}\nKeep this link private. It authorizes access to the viewer.\nPress Ctrl-C to stop the viewer.\n\n"
+    ));
+    plan["url"] = json!(url);
     let (tx, rx) = mpsc::channel();
     let state = Arc::new(Session {
         base,
@@ -423,7 +410,7 @@ pub fn run() -> Result<()> {
             .take()
             .and_then(|ctx| ctx.start(plan["live"] == true)),
         options,
-        cookie: format!("strix_viewer_session_{}", bound.port()),
+        cookie: format!("{COOKIE_PREFIX}{}", bound.port()),
         token,
         pages: Mutex::default(),
         settings: Mutex::new(rx),

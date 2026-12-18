@@ -45,7 +45,7 @@ elif operation == "writer":
     blocked.update({"strix.report.state", "pygments", "reportlab", "pypdf"})
     root = Path(directory)
     records = json.loads((root / "vulnerabilities.json").read_bytes())
-    assert publish_run(root, {}, records, set()) == []
+    assert publish_run(root, {}, records) == []
     assert json.loads((root / "findings.sarif").read_bytes())["version"] == "2.1.0"
 else:
     from strix.interface.viewer.native import executable, run_native

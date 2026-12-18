@@ -18,6 +18,7 @@ from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 
 from strix.interface.viewer import native
 from strix.interface.viewer.native import ReportReader, deliver_report
+from strix.utils.local_policy import local_policy
 
 
 if TYPE_CHECKING:
@@ -30,13 +31,6 @@ logger = logging.getLogger(__name__)
 
 def bundle_is_built() -> bool:
     return native.executable("strix-report", "STRIX_REPORT_BIN") is not None
-
-
-# Prefix of the cookie carrying the per-process session capability. The bound
-# port is appended (``strix_viewer_session_<port>``) because browsers scope
-# cookies by host only, never by port: concurrent viewers on 127.0.0.1 would
-# otherwise share one cookie slot and clobber each other's session.
-SESSION_COOKIE_PREFIX = "strix_viewer_session"
 
 
 class _ViewerState:
@@ -67,23 +61,24 @@ class _ViewerState:
         # browse history -- the token is never handed to a caller who merely
         # reaches ``/``.
         self.session_token = secrets.token_urlsafe(32)
-        # Finalized in ``serve()`` once the port is known (the server binds
-        # after this state is constructed); see SESSION_COOKIE_PREFIX.
-        self.cookie_name = SESSION_COOKIE_PREFIX
+        self.policy = local_policy("viewer_policy")
+        self.cookie_name = ""  # Set after binding the port.
 
 
 def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
+    policy = state.policy
+
     class ViewerHandler(BaseHTTPRequestHandler):
         server_version = "StrixViewer/1.0"
 
         def end_headers(self) -> None:
-            # The viewer holds controls that act on a click, so no other page may frame it.
-            self.send_header("X-Frame-Options", "DENY")
-            self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
+            for name, value in policy["headers"]:
+                self.send_header(name, value)
             super().end_headers()
 
-        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
-            logger.debug("viewer %s - %s", self.address_string(), format % args)
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002, ARG002
+            # The default access and error logs can contain the bootstrap token.
+            return
 
         def do_GET(self) -> None:
             parts = urlsplit(self.path)
@@ -92,7 +87,7 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
                 if path.startswith("/api/"):
                     self._handle_api(path, parse_qs(parts.query))
                 else:
-                    self._handle_static(path, parse_qs(parts.query))
+                    self._handle_static(path, parse_qs(parts.query, keep_blank_values=True))
             except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
                 # The browser closed the connection mid-response (e.g. it
                 # navigated away between polls). Not an error.
@@ -105,18 +100,21 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
         def do_POST(self) -> None:
             path = urlsplit(self.path).path
             try:
+                if not self._receive_body():
+                    return
+                # All POST routes, including anonymous analytics, require
+                # this viewer's session before dispatch.
+                if not self._has_session():
+                    self._send_json(HTTPStatus.FORBIDDEN, {"error": "forbidden"})
+                    return
                 if path == "/api/event":
                     self._handle_event()
-                elif path == "/api/auth/otp/start":
-                    self._handle_otp_start()
-                elif path == "/api/auth/otp/verify":
-                    self._handle_otp_verify()
+                elif path in policy["relay"]["forms"]:
+                    self._handle_form(policy["relay"]["forms"][path])
                 elif path == "/api/auth/forget":
                     self._handle_forget()
                 elif path == "/api/report/send":
                     self._handle_report_send()
-                elif path == "/api/feedback":
-                    self._handle_feedback()
                 elif path == "/api/agents/steer":
                     self._handle_steer()
                 elif path == "/api/approvals/decide":
@@ -130,43 +128,49 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
                 logger.exception("viewer request failed: POST %s", path)
                 self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "internal error"})
 
-        def _read_body(self) -> dict[str, Any]:
-            length = int(self.headers.get("Content-Length") or 0)
-            raw = self.rfile.read(length) if length else b""
+        def _receive_body(self) -> bool:
+            # Consume bounded frames even for denials. Closing a socket with
+            # unread bytes can discard the HTTP response on Windows.
+            lengths = self.headers.get_all("Content-Length", [])
+            length = lengths[0].strip() if lengths else "0"
+            if (
+                "Transfer-Encoding" in self.headers
+                or len(lengths) > 1
+                or not length.isascii()
+                or not length.isdecimal()
+                or len(length) > 20
+            ):
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid_length"})
+                return False
+            size = int(length)
+            if size > policy["post_bytes"]:
+                self._send_json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "too_large"})
+                return False
+            self.connection.settimeout(10)
             try:
-                body = json.loads(raw or b"{}")
-            except json.JSONDecodeError:
+                self._raw_body = self.rfile.read(size)
+            except TimeoutError:
+                self._send_json(HTTPStatus.REQUEST_TIMEOUT, {"error": "timeout"})
+                return False
+            if len(self._raw_body) != size:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid_length"})
+                return False
+            return True
+
+        def _read_body(self) -> dict[str, Any]:
+            try:
+                body = json.loads(self._raw_body or b"{}")
+            except (ValueError, RecursionError):
                 return {}
             return body if isinstance(body, dict) else {}
 
-        # Funnel events the viewer is allowed to forward. This handler is the
-        # trust boundary: only these event names, with only their known props,
-        # ever reach PostHog. Everything else (including any PII) is dropped.
-        _EMAIL_EVENTS = frozenset(
-            {"email_submitted", "email_verified", "report_sent", "work_email_required"}
-        )
-
         def _handle_event(self) -> None:
             body = self._read_body()
-            # Forwarded as anonymous PostHog events that respect the global
-            # telemetry opt-out. Never forward the email, code, or report body:
-            # only the whitelisted event names and their known props are passed.
             event = body.get("event")
-            if event == "cta_clicked":
+            if isinstance(event, str) and (plan := policy["events"].get(event.strip())):
                 from strix.telemetry import posthog
 
-                cta = str(body.get("cta") or "unknown")
-                surface = body.get("surface")
-                posthog.viewer_cta_clicked(cta, surface=str(surface) if surface else None)
-            elif event in self._EMAIL_EVENTS:
-                from strix.telemetry import posthog
-
-                purpose = body.get("purpose")
-                posthog.viewer_email_event(str(event), purpose=str(purpose) if purpose else None)
-            elif event == "agent_steered":
-                from strix.telemetry import posthog
-
-                posthog.viewer_agent_steered()
+                posthog.viewer_interaction(plan, body)
             self.send_response(HTTPStatus.NO_CONTENT)
             self.end_headers()
 
@@ -209,19 +213,8 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
                 self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "unverified"})
                 return
 
-            if path == "/api/findings":
-                self._findings_page(run_dir, query)
-            elif path == "/api/transcript":
+            if path == "/api/transcript":
                 self._native_snapshot(run_dir, "transcript")
-            elif path in {"/api/run", "/api/report"}:
-                kind = (
-                    "viewer"
-                    if path == "/api/run" and query.get("viewer") == ["1"]
-                    else path.removeprefix("/api/")
-                )
-                self._native_snapshot(run_dir, kind)
-            elif path == "/api/vulnerabilities":
-                self._native_snapshot(run_dir, "vulnerabilities")
             elif path == "/api/approvals":
                 live = (
                     run_dir.resolve() == state.run_dir.resolve()
@@ -235,40 +228,33 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
                     {"pending": [], "can_decide": False, **payload},
                 )
             else:
-                self._send_json(HTTPStatus.NOT_FOUND, {"error": "unknown endpoint"})
+                self._native_snapshot(run_dir, path, query)
 
         def _runs(self) -> None:
             unlocked = self._has_session() and native.is_verified()
             self._native_snapshot(state.base_dir, "history" if unlocked else "locked")
 
-        def _findings_page(self, run_dir: Path, query: dict[str, list[str]]) -> None:
-            number = query.get("page", ["1"])[0]
-            if not number.isascii() or not number.isdecimal() or len(number) > 9:
-                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid page"})
-                return
-            selected = query.get("selected", [None])[0]
+        def _native_snapshot(
+            self, run_dir: Path, kind: str, query: dict[str, list[str]] | None = None
+        ) -> None:
+            previous = self.headers.get("If-None-Match")
             try:
-                tag, payload = state.reader.page(
-                    run_dir, int(number), selected, self.headers.get("If-None-Match")
-                )
-            except (OSError, ValueError):
-                self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "findings unavailable"})
+                if query is None:
+                    tag, body = state.reader.snapshot(run_dir, kind, previous)
+                else:
+                    tag, body = state.reader.document(run_dir, kind, query, previous)
+            except native.DocumentError as exc:
+                self._send_json(HTTPStatus(exc.status), {"error": str(exc)})
                 return
-            if payload is None:
-                self._unchanged(tag)
-            else:
-                self._json_headers(HTTPStatus.OK, len(payload), tag)
-                self.wfile.write(payload)
-
-        def _native_snapshot(self, run_dir: Path, kind: str) -> None:
-            try:
-                tag, body = state.reader.snapshot(run_dir, kind, self.headers.get("If-None-Match"))
-                if body is None:
-                    self._unchanged(tag)
-                    return
             except (OSError, ValueError):
-                error = "transcript unavailable" if kind == "transcript" else "report unavailable"
+                error = {
+                    "transcript": "transcript unavailable",
+                    "/api/findings": "findings unavailable",
+                }.get(kind, "report unavailable")
                 self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": error})
+                return
+            if body is None:
+                self._unchanged(tag)
                 return
             self._json_headers(HTTPStatus.OK, len(body), tag)
             self.wfile.write(body)
@@ -276,7 +262,6 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
         def _unchanged(self, tag: str) -> None:
             self.send_response(HTTPStatus.NOT_MODIFIED)
             self.send_header("ETag", tag)
-            self.send_header("Cache-Control", "private, no-store")
             self.end_headers()
 
         def _handle_auth_status(self) -> None:
@@ -291,45 +276,25 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
                 return
             self._send_json(HTTPStatus.OK, native.auth_status())
 
-        def _handle_otp_start(self) -> None:
-            if not self._has_session():
-                self._send_json(HTTPStatus.FORBIDDEN, {"error": "forbidden"})
-                return
-            email = str(self._read_body().get("email") or "").strip()
-            if not email:
-                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid_email"})
-                return
-            try:
-                native.otp_start(email)
-            except native.RelayError as exc:
-                self._send_relay_error(exc)
-                return
-            self._send_json(HTTPStatus.OK, {"ok": True})
-
-        def _handle_otp_verify(self) -> None:
-            if not self._has_session():
-                self._send_json(HTTPStatus.FORBIDDEN, {"error": "forbidden"})
-                return
+        def _handle_form(self, form: dict[str, Any]) -> None:
             body = self._read_body()
-            email = str(body.get("email") or "").strip()
-            code = str(body.get("code") or "").strip()
-            if not email or not code:
-                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid_code"})
-                return
+            # Keep unrelated browser data out of the one-shot relay pipe.
+            fields = {k: body[k] for k in form["names"] if isinstance(body.get(k), str)}
             try:
-                verified_email = native.otp_verify(email, code)
+                result = native.viewer_relay(kind=form["kind"], **fields)
+            except native.InvalidFormError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": exc.code})
+                return
             except native.RelayError as exc:
                 self._send_relay_error(exc)
                 return
-            self._send_json(HTTPStatus.OK, {"verified": True, "email": verified_email})
+            if form["kind"] == "feedback":
+                from strix.telemetry import posthog
+
+                posthog.viewer_feedback_submitted()
+            self._send_json(HTTPStatus.OK, result)
 
         def _handle_forget(self) -> None:
-            # Clearing the cached verification is a state change, so it requires
-            # this process's session capability: a cookie-less caller on an
-            # exposed --host port must not be able to log the operator out.
-            if not self._has_session():
-                self._send_json(HTTPStatus.FORBIDDEN, {"error": "forbidden"})
-                return
             try:
                 native.forget()
             except native.RelayError as exc:
@@ -338,9 +303,6 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
             self._send_json(HTTPStatus.OK, {"ok": True})
 
         def _handle_report_send(self) -> None:
-            if not self._has_session():
-                self._send_json(HTTPStatus.FORBIDDEN, {"error": "forbidden"})
-                return
             if not native.is_verified():
                 self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "unverified"})
                 return
@@ -370,44 +332,10 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
                 {"ok": True, "password": password, "filename": filename},
             )
 
-        # Cap on a feedback message so a runaway client cannot flood the relay.
-        _FEEDBACK_MESSAGE_MAX = 5000
-
-        def _handle_feedback(self) -> None:
-            # Requires this process's session capability, like the other POSTs,
-            # so an exposed --host port can't be used to spam the relay.
-            if not self._has_session():
-                self._send_json(HTTPStatus.FORBIDDEN, {"error": "forbidden"})
-                return
-            body = self._read_body()
-            email = str(body.get("email") or "").strip()
-            message = str(body.get("message") or "").strip()
-            if not email:
-                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid_email"})
-                return
-            if not message:
-                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid_message"})
-                return
-            message = message[: self._FEEDBACK_MESSAGE_MAX]
-            try:
-                native.feedback_submit(email, message)
-            except native.RelayError as exc:
-                self._send_relay_error(exc)
-                return
-            # Server-authoritative: fire only after a successful relay (respects
-            # the telemetry opt-out; no message/email content is sent).
-            from strix.telemetry import posthog
-
-            posthog.viewer_feedback_submitted()
-            self._send_json(HTTPStatus.OK, {"ok": True})
-
         # Cap on a steering message so a runaway client cannot flood the agent.
         _STEER_MESSAGE_MAX = 4000
 
         def _handle_approval_decision(self) -> None:
-            if not self._has_session():
-                self._send_json(HTTPStatus.FORBIDDEN, {"error": "forbidden"})
-                return
             if state.approval_decide is None:
                 self._send_json(HTTPStatus.FORBIDDEN, {"error": "approvals_unavailable"})
                 return
@@ -433,9 +361,6 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
             self._send_json(HTTPStatus.OK, {"ok": True})
 
         def _handle_steer(self) -> None:
-            if not self._has_session():
-                self._send_json(HTTPStatus.FORBIDDEN, {"error": "forbidden"})
-                return
             body = self._read_body()
             agent_id = body.get("agent_id")
             message = body.get("message")
@@ -460,48 +385,28 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
                 self._send_json(HTTPStatus.OK, {"ok": False, "error": "not_delivered"})
 
         def _send_relay_error(self, exc: native.RelayError) -> None:
-            status_by_code = {
-                "run_not_finished": HTTPStatus.CONFLICT,
-                "rate_limited": HTTPStatus.TOO_MANY_REQUESTS,
-                "invalid_email": HTTPStatus.BAD_REQUEST,
-                "invalid_message": HTTPStatus.BAD_REQUEST,
-                "work_email_required": HTTPStatus.BAD_REQUEST,
-                "invalid_code": HTTPStatus.FORBIDDEN,
-                "reverify": HTTPStatus.UNAUTHORIZED,
-                "forbidden": HTTPStatus.FORBIDDEN,
-                "too_large": HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
-                "unavailable": HTTPStatus.BAD_GATEWAY,
-            }
-            status = status_by_code.get(exc.code, HTTPStatus.BAD_GATEWAY)
-            self._send_json(status, {"error": exc.code})
+            errors = policy["relay"]["errors"]
+            code = exc.code if exc.code in errors else "unavailable"
+            self._send_json(HTTPStatus(errors[code]), {"error": code})
 
-        def _cookies(self) -> dict[str, str]:
-            jar: dict[str, str] = {}
-            for chunk in (self.headers.get("Cookie") or "").split(";"):
-                name, sep, value = chunk.strip().partition("=")
-                if sep:
-                    jar[name] = value
-            return jar
+        def _matches_token(self, values: list[str]) -> bool:
+            # Keep capabilities in the HTTP host. Reject ambiguous credentials
+            # and non-ASCII input before calling compare_digest on strings.
+            return (
+                len(values) == 1
+                and values[0].isascii()
+                and secrets.compare_digest(values[0], state.session_token)
+            )
 
         def _has_session(self) -> bool:
-            """True when the request carries this process's session capability.
-
-            The cookie is set only when the SPA is served (index.html), so only
-            the browser this process handed the page to can pass. A direct
-            caller on an exposed port has no cookie and is rejected.
-            """
-            supplied = self._cookies().get(state.cookie_name, "")
-            return bool(supplied) and secrets.compare_digest(supplied, state.session_token)
-
-        def _token_presented(self, query: dict[str, list[str]]) -> bool:
-            """True when the request carries the correct bootstrap token.
-
-            The token reaches the operator's browser through the URL printed /
-            opened by the process that started the server, a channel an
-            arbitrary network caller on an exposed port cannot observe.
-            """
-            supplied = (query.get("token") or [""])[0]
-            return bool(supplied) and secrets.compare_digest(supplied, state.session_token)
+            values = [
+                value
+                for header in self.headers.get_all("Cookie", [])
+                for part in header.split(";")
+                for name, sep, value in [part.strip().partition("=")]
+                if sep and name == state.cookie_name
+            ]
+            return self._matches_token(values)
 
         def _handle_static(self, path: str, query: dict[str, list[str]]) -> None:
             try:
@@ -513,7 +418,7 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
             self.send_response(HTTPStatus.OK)
             self.send_header("Content-Type", content_type or "application/octet-stream")
             self.send_header("Content-Length", str(len(content)))
-            if is_index and self._token_presented(query):
+            if is_index and self._matches_token(query.get("token", [])):
                 # Exchange the bootstrap token for the per-process session
                 # capability. Issued only when the correct token is presented,
                 # so a caller who merely reaches ``/`` never obtains it.
@@ -521,7 +426,7 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
                 # SameSite=Strict (never sent from a cross-site context).
                 self.send_header(
                     "Set-Cookie",
-                    f"{state.cookie_name}={state.session_token}; Path=/; HttpOnly; SameSite=Strict",
+                    f"{state.cookie_name}={state.session_token}; {policy['cookie_attributes']}",
                 )
             self.end_headers()
             self.wfile.write(content)
@@ -535,7 +440,6 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
             self.send_response(status)
             if tag:
                 self.send_header("ETag", tag)
-                self.send_header("Cache-Control", "private, no-store")
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(length))
             self.end_headers()
@@ -594,7 +498,7 @@ def serve(
 
     httpd.daemon_threads = True
     bound_port = int(httpd.server_address[1])
-    state.cookie_name = f"{SESSION_COOKIE_PREFIX}_{bound_port}"
+    state.cookie_name = f"{state.policy['cookie_prefix']}{bound_port}"
     url = f"http://{host}:{bound_port}"
 
     def serve_until_shutdown() -> None:

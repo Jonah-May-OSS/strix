@@ -1,6 +1,6 @@
 //! Publish one report snapshot. Required outputs fail the save. Coverage and
 //! SARIF remain independent so a secondary format cannot suppress run.json.
-use super::{is_object, path, replace};
+use super::{path, public_record, replace_validated};
 use crate::{coverage, publish, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -22,17 +22,14 @@ struct Scope {
 }
 
 pub(super) fn save(input: &str) -> Result<String> {
-    let mut parts = input.splitn(6, '\t');
+    let mut parts = input.splitn(5, '\t');
     let file = path(parts.next().ok_or("missing path")?)?;
     let root = file.parent().ok_or("missing directory")?;
     let record = parts.next().ok_or("missing run")?;
     let options: Value = serde_json::from_str(parts.next().ok_or("missing options")?)?;
-    let saved = parts.next().ok_or("missing saved IDs")?;
     let reports = parts.next().ok_or("missing reports")?;
     let snapshot = parts.next().ok_or("missing coverage")?;
-    if !is_object(record)? {
-        return Err("expected run record".into());
-    }
+    let record = public_record(record)?;
     let mut warnings = Vec::new();
     let mut published = json!([]);
     if let Some(text) = options["executive"].as_str().filter(|s| !s.is_empty()) {
@@ -44,10 +41,9 @@ pub(super) fn save(input: &str) -> Result<String> {
         )?;
     }
     // Empty findings after a deletion must clear the old CSV and JSON too.
-    if reports.trim() != "[]" || options["deleted"] == true {
-        let input = saved.as_bytes().chain(&b"\n"[..]).chain(reports.as_bytes());
+    if reports.trim() != "[]" || record.has_withdrawals {
         let mut bytes = Vec::new();
-        publish::run("findings", root, input, &mut bytes)?;
+        publish::sync_findings(root, reports.as_bytes(), &mut bytes)?;
         published = serde_json::from_slice(&bytes)?;
     }
     let mut document = Value::Null;
@@ -57,7 +53,7 @@ pub(super) fn save(input: &str) -> Result<String> {
             if !payload.is_object() {
                 return Err("invalid coverage".into());
             }
-            payload["run"] = serde_json::to_value(serde_json::from_str::<Scope>(record)?)?;
+            payload["run"] = serde_json::to_value(serde_json::from_str::<Scope>(&record.text)?)?;
             document = coverage::document(&payload)?;
             publish::run(
                 "coverage",
@@ -88,6 +84,6 @@ pub(super) fn save(input: &str) -> Result<String> {
     {
         warnings.push("findings.sarif")
     }
-    replace(&file, record)?;
+    replace_validated(&file, &record.text)?;
     Ok(json!({"published":published,"warnings":warnings}).to_string())
 }

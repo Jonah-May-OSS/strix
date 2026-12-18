@@ -26,13 +26,13 @@ def test_invalid_policy_never_sends(
 ) -> None:
     monkeypatch.setenv("STRIX_REQUIRE_PQC", mode)
     with pytest.raises(native.RelayError) as caught:
-        native.otp_start("fixture@example.invalid")
+        native.viewer_relay(kind="start", email="fixture@example.invalid")
     assert caught.value.code == "strict_tls_unavailable"
     bridge.assert_not_called()
 
 
 def test_relay_policy_and_private_input(monkeypatch: pytest.MonkeyPatch, bridge: Mock) -> None:
-    native.feedback_submit("fixture@example.invalid", "sample")
+    native.viewer_relay(kind="feedback", email="fixture@example.invalid", message="sample")
     bridge.assert_called_once()
     args, data = bridge.call_args.args
     assert args == [sys.executable, "viewer-relay"]
@@ -43,7 +43,7 @@ def test_relay_policy_and_private_input(monkeypatch: pytest.MonkeyPatch, bridge:
     }
     monkeypatch.setattr(native, "relay_url", lambda: "http://example.invalid")
     with pytest.raises(native.RelayError) as caught:
-        native.otp_start("fixture@example.invalid")
+        native.viewer_relay(kind="start", email="fixture@example.invalid")
     assert caught.value.code == "strict_tls_unavailable"
     bridge.assert_called_once()
 
@@ -51,7 +51,7 @@ def test_relay_policy_and_private_input(monkeypatch: pytest.MonkeyPatch, bridge:
 def test_no_retry_or_downgrade(bridge: Mock) -> None:
     bridge.side_effect = subprocess.TimeoutExpired("viewer-relay", 15)
     with pytest.raises(native.RelayError) as caught:
-        native.otp_start("fixture@example.invalid")
+        native.viewer_relay(kind="start", email="fixture@example.invalid")
     assert caught.value.code == "unavailable"
     bridge.assert_called_once()
 
@@ -68,6 +68,6 @@ def test_no_retry_or_downgrade(bridge: Mock) -> None:
 def test_relay_errors(bridge: Mock, body: bytes, error: str) -> None:
     bridge.return_value = body
     with pytest.raises(native.RelayError) as caught:
-        native.otp_verify("fixture@example.invalid", "sample")
+        native.viewer_relay(kind="verify", email="fixture@example.invalid", code="sample")
     assert caught.value.code == error
     bridge.assert_called_once()

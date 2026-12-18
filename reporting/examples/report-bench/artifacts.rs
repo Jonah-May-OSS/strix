@@ -8,9 +8,15 @@ fn nonce() -> Result<String> {
     Ok(format!("{:032x}", u128::from_le_bytes(bytes)))
 }
 
-fn isolated(f: impl FnOnce(&str) -> Result) -> Result {
+pub(super) fn isolated(f: impl FnOnce(&str) -> Result) -> Result {
     let path = env::temp_dir().join(format!("strix-benchmark-{}", nonce()?));
     let dir = path.to_str().ok_or("non-UTF8 temporary directory")?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new().mode(0o700).create(dir)?;
+    }
+    #[cfg(not(unix))]
     fs::create_dir(dir)?;
     let result = f(dir);
     fs::remove_dir_all(dir)?;
@@ -26,7 +32,7 @@ fn python(mode: &str, path: &str) -> Vec<String> {
     ]
 }
 
-fn markdown(dir: &str) -> Result<Vec<String>> {
+pub(super) fn markdown(dir: &str) -> Result<Vec<String>> {
     let mut names = Vec::new();
     for entry in fs::read_dir(format!("{dir}/vulnerabilities"))? {
         let path = entry?.path();

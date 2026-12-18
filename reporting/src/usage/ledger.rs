@@ -1,20 +1,21 @@
 //! A single cached ledger per pipe. The host keeps an ordered journal so a
 //! process restart or lost receipt can be recovered without double charging.
+mod checkpoint;
 use super::*;
 use std::io::Write;
 use std::sync::Arc;
 
-#[derive(Default, Serialize)]
+#[derive(Default, Deserialize, Serialize)]
 struct Input {
     cached_tokens: u64,
     cache_write_tokens: u64,
 }
-#[derive(Default, Serialize)]
+#[derive(Default, Deserialize, Serialize)]
 struct Output {
     reasoning_tokens: u64,
 }
 
-#[derive(Default, Serialize)]
+#[derive(Default, Deserialize, Serialize)]
 struct Entry {
     input_tokens: u64,
     output_tokens: u64,
@@ -28,10 +29,11 @@ fn increment(value: &mut u64, delta: u64) -> Result<()> {
     Ok(())
 }
 
-#[derive(Default)]
+#[derive(Default, Deserialize, Serialize)]
 struct Counts {
     requests: u64,
     tokens: Entry,
+    #[serde(with = "checkpoint")]
     entries: Vec<Arc<Entry>>,
 }
 
@@ -134,7 +136,7 @@ struct UsageView<'a> {
     request_usage_entries: Vec<&'a Entry>,
 }
 
-#[derive(Default)]
+#[derive(Default, Deserialize, Serialize)]
 struct Account {
     counts: Counts,
     name: Option<String>,
@@ -162,8 +164,9 @@ struct Record<'a> {
     providers: &'a BTreeMap<String, Provider>,
 }
 
-#[derive(Default)]
+#[derive(Default, Deserialize, Serialize)]
 struct Ledger {
+    #[serde(skip)]
     baseline: Value,
     total: Counts,
     estimated: f64,
@@ -178,6 +181,10 @@ struct Query {
     id: String,
     offset: usize,
     mode: Mode,
+    // The two samples come from the same host monotonic clock. They are
+    // request-local so checkpoint replay never inherits a previous duration.
+    clock_ns: Option<[u64; 2]>,
+    priced: Option<std::collections::BTreeSet<usize>>,
     model: Option<String>,
     rates: Option<Rates>,
     subscription: bool,
@@ -185,6 +192,7 @@ struct Query {
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Mode {
+    Import,
     Cost,
     Record,
     Delta,
@@ -197,7 +205,7 @@ enum Event {
         id: String,
         name: Option<String>,
         model: Option<String>,
-        estimate: f64,
+        estimate: estimate::Estimates,
         usage: Value,
     },
     Observed {
@@ -206,9 +214,7 @@ enum Event {
     Provider(Call),
     Checkpoint {
         cost: f64,
-    },
-    Restore {
-        record: Value,
+        ledger: Box<Ledger>,
     },
 }
 
@@ -216,8 +222,16 @@ fn text(row: &Value, k: &str) -> Option<String> {
     row[k].as_str().filter(|s| !s.is_empty()).map(str::to_owned)
 }
 
+fn account_id(row: &Value) -> Option<String> {
+    match &row["agent_id"] {
+        Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_owned()),
+        Value::Number(n) if n.as_f64() != Some(0.0) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
 impl Ledger {
-    fn load(mut raw: Value) -> Self {
+    fn load(mut raw: Value, priced: &std::collections::BTreeSet<usize>) -> Self {
         let providers = saved_providers(raw["providers"].take()).unwrap_or_default();
         let mut ledger = Self {
             total: Counts::read(&raw, false),
@@ -230,18 +244,15 @@ impl Ledger {
             },
             ..Default::default()
         };
-        for row in raw["agents"].as_array().into_iter().flatten() {
-            let id = match &row["agent_id"] {
-                Value::String(s) => s.trim().to_owned(),
-                Value::Number(n) if n.as_f64() != Some(0.0) => n.to_string(),
-                _ => continue,
-            };
-            if id.is_empty() {
+        for (index, row) in raw["agents"].as_array().into_iter().flatten().enumerate() {
+            let Some(id) = account_id(row) else {
                 continue;
-            }
+            };
             let estimate = match row.get("estimated_cost") {
                 Some(value) => amount(value),
-                None if ledger.observed.is_none() || row["priced"] == true => amount(&row["cost"]),
+                None if ledger.observed.is_none() || priced.contains(&index) => {
+                    amount(&row["cost"])
+                }
                 None => 0.0,
             };
             ledger.agents.insert(
@@ -265,6 +276,7 @@ impl Ledger {
                 estimate,
                 usage,
             } => {
+                let estimate = estimate.total()?;
                 let counts = Counts::read(&usage, true);
                 self.total.add(&counts)?;
                 let account = self.agents.entry(id).or_default();
@@ -284,11 +296,9 @@ impl Ledger {
                 }
             }
             Event::Provider(call) => self.providers.calls.push(call),
-            Event::Restore { record } => *self = Self::load(record),
-            Event::Checkpoint { cost } => {
-                self.providers = std::mem::take(&mut self.providers).accumulate()?;
-                self.baseline = self.totals(cost);
-                self.baseline["providers"] = serde_json::to_value(&self.providers.totals)?;
+            Event::Checkpoint { cost, ledger } => {
+                *self = *ledger;
+                self.checkpoint(cost)?;
             }
         }
         Ok(())
@@ -343,7 +353,7 @@ impl Ledger {
         json!({"requests":self.total.requests,"input_tokens":self.total.tokens.input_tokens,
             "output_tokens":self.total.tokens.output_tokens,"total_tokens":self.total.tokens.total_tokens,"cost":cost})
     }
-    fn delta(&self, cost: f64) -> Value {
+    fn delta(&self, cost: f64, clock_ns: Option<[u64; 2]>) -> Value {
         let baseline = &self.baseline;
         let mut usage = self.totals(cost);
         subtract(&mut usage, baseline);
@@ -355,7 +365,9 @@ impl Ledger {
                 providers[name] = row;
             }
         }
-        json!({"usage":usage,"providers":providers})
+        let [start, end] = clock_ns.unwrap_or_default();
+        let duration = std::time::Duration::from_nanos(end.saturating_sub(start));
+        json!({"usage":usage,"providers":providers,"duration_seconds":duration.as_secs_f64()})
     }
 }
 
@@ -378,6 +390,9 @@ impl Worker {
     pub(crate) fn reply(&mut self, input: &str, mut out: impl Write) -> Result<()> {
         let (query, updates) = input.split_once('\t').ok_or("missing updates")?;
         let mut query: Query = serde_json::from_str(query)?;
+        if matches!(query.mode, Mode::Import) {
+            return self.import(query, updates, out);
+        }
         if query.offset == 0 {
             *self = Self {
                 id: query.id.clone(),
@@ -398,9 +413,13 @@ impl Worker {
         self.ledger.providers = std::mem::take(&mut self.ledger.providers).accumulate()?;
         let allocation = self.ledger.allocation(&mut query)?;
         match query.mode {
+            Mode::Import => unreachable!(),
             Mode::Cost => serde_json::to_writer(&mut out, &allocation.total)?,
             Mode::Record => serde_json::to_writer(&mut out, &self.ledger.record(allocation))?,
-            Mode::Delta => serde_json::to_writer(&mut out, &self.ledger.delta(allocation.total))?,
+            Mode::Delta => serde_json::to_writer(
+                &mut out,
+                &self.ledger.delta(allocation.total, query.clock_ns),
+            )?,
         }
         self.offset = next;
         Ok(())

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from typing import TYPE_CHECKING
+from unittest.mock import Mock
 
 import pytest
 from agents.usage import Usage
@@ -48,11 +49,14 @@ def test_a_burst_of_replies_writes_once_and_keeps_totals_in_memory(
     state: ReportState, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     writes = _count_writes(state, monkeypatch)
+    deadline = Mock(wraps=state_module.usage_deadline)
+    monkeypatch.setattr(state_module, "usage_deadline", deadline)
 
     for _ in range(50):
         state.record_sdk_usage(agent_id="agent", usage=_usage(), model="unknown")
 
     assert len(writes) == 1
+    deadline.assert_called_once()
     assert _saved_requests(state) == 1
     assert state.get_total_llm_usage()["requests"] == 50
 
@@ -69,8 +73,7 @@ def test_the_next_save_of_any_kind_carries_the_latest_usage(state: ReportState) 
 def test_throttled_usage_is_flushed_once_the_interval_passes(
     state: ReportState, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(state_module, "_USAGE_SAVE_MIN_INTERVAL", 0.05)
-    monkeypatch.setattr(state_module, "_USAGE_SAVE_COST_MULTIPLE", 0.0)
+    monkeypatch.setattr(state_module, "usage_deadline", lambda _start, end: end + 50_000_000)
     writes = _count_writes(state, monkeypatch)
 
     async def burst() -> None:
@@ -85,24 +88,24 @@ def test_throttled_usage_is_flushed_once_the_interval_passes(
     assert _saved_requests(state) == 20
 
 
-def test_a_slow_save_widens_the_interval(
+def test_deadline_failure_preserves_usage_until_retry(
     state: ReportState, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(state_module, "_USAGE_SAVE_MIN_INTERVAL", 0.0)
-    writes = _count_writes(state, monkeypatch)
+    deadline = Mock(side_effect=[OSError("worker stopped"), 0])
+    monkeypatch.setattr(state_module, "usage_deadline", deadline)
     state.record_sdk_usage(agent_id="agent", usage=_usage(), model="unknown")
-    state._last_save_seconds = 60.0
-
     state.record_sdk_usage(agent_id="agent", usage=_usage(), model="unknown")
-
-    assert len(writes) == 1
+    assert _saved_requests(state) == 1
+    assert state.get_total_llm_usage()["requests"] == 2
+    state.record_sdk_usage(agent_id="agent", usage=_usage(), model="unknown")
+    assert deadline.call_count == 2
+    assert _saved_requests(state) == 3
 
 
 def test_an_immediate_save_cancels_the_deferred_one(
     state: ReportState, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(state_module, "_USAGE_SAVE_MIN_INTERVAL", 0.05)
-    monkeypatch.setattr(state_module, "_USAGE_SAVE_COST_MULTIPLE", 0.0)
+    monkeypatch.setattr(state_module, "usage_deadline", lambda _start, end: end + 50_000_000)
     writes = _count_writes(state, monkeypatch)
 
     async def scenario() -> None:

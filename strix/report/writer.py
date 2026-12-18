@@ -35,6 +35,9 @@ def _exchange(operation: str, *values: object) -> Any:
         timeout = 30 if operation in {"read", "write", "csv"} else 120
         response = _records.exchange(Path(reporter_path()), request, timeout=timeout)
         status, payload = response.split(b"\t", 1)
+        if operation == "snapshot" and status == b"ok" and payload != b"null":
+            usage, document = payload.split(b"\t", 1)
+            return json.loads(document), usage
         value = json.loads(payload)
     except ValueError as exc:
         raise OSError("Invalid run record worker response") from exc
@@ -59,6 +62,19 @@ def read_run_record(run_dir: Path) -> dict[str, Any]:
     return data
 
 
+def restore_report(run_dir: Path) -> tuple[dict[str, Any], bytes]:
+    """Keep the private ledger input serialized until the accounting worker reads it."""
+    path = run_record_path(run_dir).absolute()
+    try:
+        result = _exchange("snapshot", path)
+    except OSError as exc:
+        raise RuntimeError(f"Cannot restore report at {path}: {exc}") from exc
+    if not isinstance(result, tuple):
+        raise TypeError(f"run.json at {path} is not an object")
+    snapshot, usage = result
+    return snapshot, usage
+
+
 def write_run_record(run_dir: Path, run_record: dict[str, Any]) -> None:
     _exchange("write", run_record_path(run_dir).absolute(), run_record)
 
@@ -74,6 +90,15 @@ def format_document(operation: str, data: dict[str, Any]) -> dict[str, Any]:
     return dict(_exchange(operation, data))
 
 
+def usage_deadline(started_ns: int, finished_ns: int) -> int:
+    """Read the next usage publication deadline in host monotonic nanoseconds."""
+    patch = format_document(
+        "report-state",
+        {"action": "usage_deadline", "started_ns": started_ns, "finished_ns": finished_ns},
+    )
+    return int(patch["deadline_ns"])
+
+
 def repository_context(targets: object) -> dict[str, Any] | None:
     result = _exchange("repo-context", targets)
     return dict(result) if result else None
@@ -83,37 +108,47 @@ def publish_run(
     run_dir: Path,
     record: dict[str, Any],
     reports: list[dict[str, Any]],
-    saved: set[str],
     *,
     coverage: dict[str, Any] | None = None,
     executive: str | None = None,
     tool_version: str | None = None,
     context: dict[str, Any] | None = None,
-    deleted: bool = False,
 ) -> list[str]:
     options = {
         "executive": executive,
         "tool_version": tool_version,
         "repository_context": context,
-        "deleted": deleted,
     }
     result = _exchange(
         "publish-run",
         run_record_path(run_dir).absolute(),
         record,
         options,
-        sorted(saved),
         reports,
         coverage,
     )
-    saved.update(result["published"])
     return list(result["warnings"])
 
 
-def finding_record(operation: str, payload: object) -> dict[str, Any] | None:
+def finding_record(operation: str, payload: dict[str, Any]) -> dict[str, Any] | None:
+    # Keep history positions intact without copying past reasons, titles or
+    # identities across the pipe. The worker selects which rows to retain.
+    history = payload.get("history")
+    if isinstance(history, list):
+        payload = {
+            **payload,
+            "history": [
+                {"id": row.get("id")} if isinstance(row, dict) else None for row in history
+            ],
+        }
     value = _exchange(f"finding-{operation}", payload)
     return dict(value) if value is not None else None
 
 
-def next_finding_id(ids: list[object]) -> str:
-    return str(_exchange("finding-next", ids))
+def finish_withdrawal(run_dir: Path, report_id: str, deleted_at: str) -> None:
+    """Confirm the committed withdrawal after the persistence callback returns."""
+    _exchange(
+        "finish-withdrawal",
+        run_record_path(run_dir).absolute(),
+        {"id": report_id, "deleted_at": deleted_at},
+    )

@@ -80,6 +80,11 @@ impl Viewer {
         viewer.send(options);
         let plan = viewer.message();
         assert_eq!(plan["open_browser"], false);
+        let message = plan["message"].as_str().unwrap();
+        assert!(message.starts_with("\nServing example (finished) at:\n"));
+        assert!(message.contains(plan["url"].as_str().unwrap()));
+        assert!(message.contains("Keep this link private."));
+        assert!(!message.contains("[/]"));
         let (address, link) = plan["url"]
             .as_str()
             .unwrap()
@@ -134,15 +139,22 @@ impl Viewer {
 #[test]
 fn cookie_and_history_gates_precede_conditional_reads() {
     let v = Viewer::start();
-    for path in ["/", "/?token=wrong", "/deep/link"] {
+    let (_, token) = v.cookie.split_once('=').unwrap();
+    for path in [
+        "/",
+        "/?token=wrong",
+        "/deep/link",
+        &format!("/?token={token}&token="),
+        &format!("/?token={token}&token={token}"),
+    ] {
         let page = v.get(path);
         assert_eq!(page.field("x-frame-options"), Some("DENY"));
+        assert_eq!(page.field("referrer-policy"), Some("no-referrer"));
+        assert_eq!(page.field("cache-control"), Some("private, no-store"));
+        assert_eq!(page.field("x-content-type-options"), Some("nosniff"));
         assert_eq!(
-            page.field("content-security-policy")
-                .unwrap()
-                .split(';')
-                .next(),
-            Some("frame-ancestors 'none'")
+            page.field("content-security-policy"),
+            Some("frame-ancestors 'none'; base-uri 'none'")
         );
         assert!(page.field("set-cookie").is_none());
     }
@@ -158,6 +170,8 @@ fn cookie_and_history_gates_precede_conditional_reads() {
         assert_eq!(first.status, 200, "{path} {}", first.body);
         let tag = first.field("etag").unwrap();
         assert_eq!(v.request(path, "wrong", tag, None).status, 403);
+        let duplicate = format!("{}; {}", v.cookie, v.cookie);
+        assert_eq!(v.request(path, &duplicate, tag, None).status, 403);
         let next = v.request(path, &v.cookie, tag, None);
         assert_eq!(next.status, 304);
         assert_eq!(next.body, "");
@@ -219,6 +233,7 @@ fn bounded_input_private_events_and_pipe_shutdown() {
             .status,
         413
     );
+    assert_eq!(v.request("/api/event", "", "none", Some("{}")).status, 403);
     assert_eq!(v.post("/api/event", json!({"event":"unknown"})).status, 204);
     assert_eq!(
         v.post(

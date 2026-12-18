@@ -21,12 +21,11 @@ from urllib.parse import urlparse, urlsplit, urlunsplit
 
 import requests
 from rich.console import Console
-from rich.markup import escape
 from rich.panel import Panel
 from rich.text import Text
 
 from strix.config import load_settings
-from strix.interface.terminal_text import sanitize_terminal_text
+from strix.interface.terminal_text import print_account, sanitize_terminal_text, terminal_markup
 from strix.interface.url_safety import is_safe_web_url
 from strix.interface.viewer.native import executable, run_native
 from strix.utils.local_policy import profile
@@ -53,10 +52,6 @@ class _SessionUsageError(Exception):
 class _SessionArgumentParser(argparse.ArgumentParser):
     def error(self, message: str) -> NoReturn:
         raise _SessionUsageError(f"invalid arguments for {self.prog}: {message}")
-
-
-def _terminal_markup(value: object) -> str:
-    return escape(sanitize_terminal_text(value))
 
 
 def _app_url() -> str:
@@ -168,7 +163,7 @@ def _login(console: Console, argv: list[str]) -> int:
 
     console.print()
     host = urlparse(_app_url()).netloc or _app_url()
-    console.print(f"[bold]Signing in to the Strix platform[/] [dim]({_terminal_markup(host)})[/]")
+    console.print(f"[bold]Signing in to the Strix platform[/] [dim]({terminal_markup(host)})[/]")
     console.print(
         "[dim]This creates your account and workspace when needed, and stores an API token.[/]"
     )
@@ -184,7 +179,7 @@ def _login(console: Console, argv: list[str]) -> int:
             device_name=args.device_name,
         )
     except PlatformAuthError as exc:
-        console.print(f"[red]Sign-in failed:[/] {_terminal_markup(exc)}")
+        console.print(f"[red]Sign-in failed:[/] {terminal_markup(exc)}")
         return 1
     except KeyboardInterrupt:
         console.print("\n[yellow]Sign-in cancelled.[/]")
@@ -194,10 +189,10 @@ def _login(console: Console, argv: list[str]) -> int:
         save_record(record)
     except OSError as exc:
         console.print(
-            f"[red]Sign-in succeeded, but the token could not be stored:[/] {_terminal_markup(exc)}"
+            f"[red]Sign-in succeeded, but the token could not be stored:[/] {terminal_markup(exc)}"
         )
         console.print(
-            f"[dim]Check that {_terminal_markup(AUTH_PATH.parent)} is writable, "
+            f"[dim]Check that {terminal_markup(AUTH_PATH.parent)} is writable, "
             "then run `strix cloud login` again.[/]"
         )
         return 1
@@ -484,8 +479,8 @@ def _choose_workspace(
     console.print()
     console.print("[bold]Select a workspace for the API token:[/]")
     for index, org in enumerate(organizations, start=1):
-        name = _terminal_markup(org.get("name", ""))
-        org_role = _terminal_markup(org.get("role", ""))
+        name = terminal_markup(org.get("name", ""))
+        org_role = terminal_markup(org.get("role", ""))
         console.print(f"  [cyan]{index}[/]. {name} [dim]({org_role})[/]")
     while True:
         answer = console.input(f"Workspace [1-{len(organizations)}] (1): ").strip() or "1"
@@ -539,8 +534,8 @@ def _choose_custom_scopes(console: Console, allowed: list[dict[str, Any]]) -> li
             scope = str(item.get("scope", ""))
             mark = "[green]x[/]" if scope in selected else " "
             required = " [dim](always included)[/]" if item.get("minimum") else ""
-            rendered_scope = _terminal_markup(scope)
-            description = _terminal_markup(item.get("description", ""))
+            rendered_scope = terminal_markup(scope)
+            description = terminal_markup(item.get("description", ""))
             console.print(
                 f"  [{mark}] [cyan]{index:>2}[/]. {rendered_scope}{required}"
                 f"\n         [dim]{description}[/]"
@@ -553,13 +548,13 @@ def _choose_custom_scopes(console: Console, allowed: list[dict[str, Any]]) -> li
         for part in answer.replace(",", " ").split():
             if not part.isdigit() or not 1 <= int(part) <= len(allowed):
                 console.print(
-                    f"[yellow]Ignored {_terminal_markup(part)!r}: not a number from the list.[/]"
+                    f"[yellow]Ignored {terminal_markup(part)!r}: not a number from the list.[/]"
                 )
                 continue
             item = allowed[int(part) - 1]
             scope = str(item.get("scope", ""))
             if item.get("minimum"):
-                console.print(f"[yellow]{_terminal_markup(scope)} is always included.[/]")
+                console.print(f"[yellow]{terminal_markup(scope)} is always included.[/]")
                 continue
             if scope in selected:
                 selected.discard(scope)
@@ -628,7 +623,7 @@ def _print_logout_failure(console: Console, message: str, *, as_json: bool) -> i
     if as_json:
         sys.stdout.write(json.dumps({"error": message, "removed": False}) + "\n")
     else:
-        console.print(f"[red]Sign-out failed:[/] {_terminal_markup(message)}")
+        console.print(f"[red]Sign-out failed:[/] {terminal_markup(message)}")
         console.print("[dim]The local token was kept so you can safely retry.[/]")
     return 1
 
@@ -651,26 +646,10 @@ def _revoke_replaced_legacy_session(
 
 
 def _print_success(console: Console, record: dict[str, Any]) -> None:
-    email = record.get("email", "")
-    organization = record.get("organization_name") or record.get("organization_id", "")
-    console.print()
-    console.print("[green]✓ Signed in to the Strix platform.[/]")
-    if email:
-        console.print(f"  Account:   [bold]{_terminal_markup(email)}[/]")
-    if organization:
-        console.print(f"  Workspace: [bold]{_terminal_markup(organization)}[/]")
-    scopes = record.get("scopes")
-    if isinstance(scopes, list) and scopes:
-        console.print(f"  Access:    [dim]{_terminal_markup(_scope_summary(record))}[/]")
-    console.print(f"  Token:     stored in [dim]{_terminal_markup(AUTH_PATH)}[/]")
-    console.print()
-    console.print(
-        "[dim]The managed platform is ready. Run `strix cloud` to list the commands. "
-        "See https://docs.app.strix.ai for the API reference.[/]"
-    )
+    print_account(console, "login", record, path=AUTH_PATH)
 
 
-def _status(console: Console, argv: list[str]) -> int:  # noqa: PLR0912
+def _status(console: Console, argv: list[str]) -> int:
     parser = _SessionArgumentParser(
         prog="strix cloud whoami",
         description="Show the stored managed-platform account, workspace, scopes, and expiry.",
@@ -684,7 +663,7 @@ def _status(console: Console, argv: list[str]) -> int:  # noqa: PLR0912
         if as_json:
             sys.stdout.write(json.dumps({"error": str(exc)}) + "\n")
         else:
-            console.print(f"[red]Error:[/] {_terminal_markup(exc)}")
+            console.print(f"[red]Error:[/] {terminal_markup(exc)}")
         return 2
     except SystemExit as exc:
         return exc.code if isinstance(exc.code, int) else 2
@@ -701,35 +680,13 @@ def _status(console: Console, argv: list[str]) -> int:  # noqa: PLR0912
     if as_json:
         sys.stdout.write(json.dumps(record, indent=2) + "\n")
         return 0
-    email = record["email"]
-    organization = record["organization_name"] or record["organization_id"]
-    expires_at = record["expires_at"]
-    record["scope_profile"] = status["scope_profile"]
-    console.print(f"[green]Signed in[/] as [bold]{_terminal_markup(email)}[/]")
-    if organization:
-        console.print(f"  Workspace: {_terminal_markup(organization)}")
-    if expires_at:
-        console.print(f"  Token expires: {_terminal_markup(expires_at)}")
-    if record.get("app_url"):
-        console.print(f"  Platform: {_terminal_markup(record['app_url'])}")
-    scopes = record.get("scopes")
-    if isinstance(scopes, list) and scopes:
-        scope_items = cast("list[Any]", cast("Any", scopes))
-        if args.show_scopes:
-            console.print(
-                f"  Scopes: {_terminal_markup(' '.join(str(scope) for scope in scope_items))}"
-            )
-        else:
-            console.print(f"  Access: {_terminal_markup(_scope_summary(record))}")
+    print_account(
+        console,
+        "whoami",
+        {**record, "scope_profile": status["scope_profile"]},
+        show=args.show_scopes,
+    )
     return 0
-
-
-def _scope_summary(record: dict[str, Any]) -> str:
-    scopes = record.get("scopes")
-    scope_items = cast("list[Any]", cast("Any", scopes)) if isinstance(scopes, list) else []
-    count = len(scope_items)
-    profile = str(record.get("scope_profile") or "custom").replace("_", " ").title()
-    return f"{profile} · {count} scope{'s' if count != 1 else ''} granted"
 
 
 def _logout(console: Console, argv: list[str]) -> int:  # noqa: PLR0911, PLR0912
@@ -750,7 +707,7 @@ def _logout(console: Console, argv: list[str]) -> int:  # noqa: PLR0911, PLR0912
         if as_json:
             sys.stdout.write(json.dumps({"error": str(exc)}) + "\n")
         else:
-            console.print(f"[red]Error:[/] {_terminal_markup(exc)}")
+            console.print(f"[red]Error:[/] {terminal_markup(exc)}")
         return 2
     except SystemExit as exc:
         return exc.code if isinstance(exc.code, int) else 2
@@ -783,7 +740,7 @@ def _logout(console: Console, argv: list[str]) -> int:  # noqa: PLR0911, PLR0912
             return 1
         console.print(
             f"[red]Could not remove the stored API token.[/] Delete "
-            f"{_terminal_markup(AUTH_PATH)} manually."
+            f"{terminal_markup(AUTH_PATH)} manually."
         )
         return 1
     if as_json:

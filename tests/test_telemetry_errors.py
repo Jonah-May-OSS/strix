@@ -5,7 +5,6 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-import requests
 
 from strix.report.state import ReportState
 from strix.telemetry import posthog, report_error, scarf, set_scan_phase
@@ -20,15 +19,6 @@ def _capture(sent: list[dict[str, Any]], event: str, props: dict[str, Any]) -> b
     return True
 
 
-def test_exception_props_uses_bare_name_for_builtins() -> None:
-    assert exception_props(ValueError(PRIVATE_MESSAGE)) == {"exception_type": "ValueError"}
-
-
-def test_exception_props_prefixes_third_party_top_level_package() -> None:
-    props = exception_props(requests.exceptions.ConnectTimeout(PRIVATE_MESSAGE))
-    assert props == {"exception_type": "requests.ConnectTimeout"}
-
-
 def _chained(cause: BaseException | None, *, explicit: bool) -> RuntimeError:
     exc = RuntimeError("wrapped")
     if explicit:
@@ -41,23 +31,26 @@ def _chained(cause: BaseException | None, *, explicit: bool) -> RuntimeError:
 
 def test_exception_props_reports_explicit_cause() -> None:
     props = exception_props(_chained(ConnectionError(PRIVATE_MESSAGE), explicit=True))
-    assert props == {"exception_type": "RuntimeError", "exception_cause": "ConnectionError"}
+    assert props == {
+        "exception_type": ("builtins", "RuntimeError"),
+        "exception_cause": ("builtins", "ConnectionError"),
+    }
 
 
 def test_exception_props_reports_implicit_context() -> None:
     props = exception_props(_chained(KeyError("k"), explicit=False))
-    assert props["exception_cause"] == "KeyError"
+    assert props["exception_cause"] == ("builtins", "KeyError")
 
 
 def test_exception_props_ignores_suppressed_context() -> None:
     exc = _chained(None, explicit=True)
     exc.__context__ = KeyError("k")
-    assert exception_props(exc) == {"exception_type": "RuntimeError"}
+    assert exception_props(exc) == {"exception_type": ("builtins", "RuntimeError")}
 
 
 def test_exception_props_unwraps_exception_group() -> None:
     group = ExceptionGroup("tasks", [TimeoutError("t"), ValueError("v")])
-    assert exception_props(group) == {"exception_type": "TimeoutError"}
+    assert exception_props(group) == {"exception_type": ("builtins", "TimeoutError")}
 
 
 @pytest.mark.parametrize("telemetry", [posthog, scarf])
@@ -76,7 +69,7 @@ def test_error_event_carries_phase_and_class_but_no_message(
     assert event["event"] == "error"
     assert event["error_type"] == "scan_failed"
     assert event["phase"] == "sandbox_init"
-    assert event["exception_type"] == "RuntimeError"
+    assert event["exception_type"] == ("builtins", "RuntimeError")
     assert PRIVATE_MESSAGE not in repr(event)
 
 
@@ -106,7 +99,7 @@ def test_report_error_fans_out_to_both_backends(monkeypatch: pytest.MonkeyPatch)
 
     assert len(sent) == 2
     assert {e["error_type"] for e in sent} == {"model_connection_failed"}
-    assert {e["exception_type"] for e in sent} == {"TimeoutError"}
+    assert {e["exception_type"] for e in sent} == {("builtins", "TimeoutError")}
 
 
 @pytest.mark.parametrize("telemetry", [posthog, scarf])

@@ -12,11 +12,10 @@ import json
 import sys
 
 from rich.console import Console
-from rich.markup import escape
 
 from strix.interface.cloud.render import json_mode
 from strix.interface.cloud.spec import DEFAULT_VERBS, GROUP_HELP, SPEC
-from strix.interface.terminal_text import sanitize_terminal_text
+from strix.interface.terminal_text import terminal_markup
 
 
 _USAGE_HEADER = """[bold]Usage:[/] strix cloud <command> [arguments]
@@ -96,14 +95,14 @@ def _run_cloud(argv: list[str]) -> int:  # noqa: PLR0911, PLR0912
             if "--json" in rest:
                 sys.stdout.write(json.dumps({"error": str(exc)}) + "\n")
             else:
-                console.print(f"[red]Error:[/] {escape(sanitize_terminal_text(exc))}")
+                console.print(f"[red]Error:[/] {terminal_markup(exc)}")
             return exc.exit_code
 
     if group not in SPEC:
         if as_json:
             sys.stdout.write(json.dumps({"error": f"unknown command: {group}"}) + "\n")
             return 2
-        console.print(f"[red]Unknown command:[/] {escape(sanitize_terminal_text(group))}")
+        console.print(f"[red]Unknown command:[/] {terminal_markup(group)}")
         _print_usage(console)
         return 2
     # Offline rendering and top-level help do not need the HTTP client.

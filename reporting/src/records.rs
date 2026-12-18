@@ -4,6 +4,8 @@ mod findings;
 mod lifecycle;
 mod provenance;
 mod publication;
+mod roster;
+mod withdrawal;
 use crate::{bundle, coverage, export, publish, sarif, Result};
 use serde::de::IgnoredAny;
 use std::{
@@ -81,12 +83,26 @@ fn pretty(input: &str, mut file: impl Write) -> io::Result<()> {
 }
 
 pub(super) fn replace(path: &Path, record: &str) -> io::Result<()> {
+    if path.file_name() == Some("run.json".as_ref()) {
+        return replace_validated(path, &public_record(record)?.text);
+    }
     if !is_object(record)? {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    replace_validated(path, record)
+}
+
+fn public_record(record: &str) -> io::Result<roster::Record<'_>> {
+    if !record.trim_start().starts_with('{') {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "expected JSON object",
+            "expected run record",
         ));
     }
+    Ok(roster::filter(record.into())?)
+}
+
+fn replace_validated(path: &Path, record: &str) -> io::Result<()> {
     let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
     fs::create_dir_all(parent)?;
     let mut random = [0; 16];
@@ -113,22 +129,25 @@ fn read(path: &Path) -> io::Result<String> {
         _ => {}
     }
     let text = fs::read_to_string(path)?;
-    if !is_object(&text)? {
+    if !text.trim_start().starts_with('{') {
+        serde_json::from_str::<IgnoredAny>(&text)?;
         return Ok("null".to_owned());
     }
-    // Unescaped newlines are forbidden in strings, so indentation following
-    // a newline is always outside a string in a validated JSON document.
-    let mut text = text.into_bytes();
-    let mut indent = true;
-    text.retain(|c| {
-        if matches!(c, b'\n' | b'\r') {
-            indent = true;
+    // Remove only insignificant whitespace. Canonical usage objects then
+    // match the ledger's compact serialization, even after a pretty save.
+    let mut text = roster::filter(text.into())?.text.into_owned().into_bytes();
+    let mut quoted = false;
+    let mut escaped = false;
+    text.retain(|&byte| {
+        if escaped {
+            escaped = false;
+        } else if byte == b'"' {
+            quoted = !quoted;
+        } else if quoted {
+            escaped = byte == b'\\';
+        } else if byte.is_ascii_whitespace() {
             return false;
         }
-        if indent && matches!(c, b' ' | b'\t') {
-            return false;
-        }
-        indent = false;
         true
     });
     String::from_utf8(text).map_err(|_| io::ErrorKind::InvalidData.into())
@@ -170,11 +189,73 @@ fn artifact(op: &str, input: &str) -> Result<String> {
     Ok("null".into())
 }
 
+// Validate both saved files before allowing the host to apply either.
+// Preserve the original record (including integers beyond u64) and only
+// deserialize the report sections needed to reconstruct the Markdown.
+fn snapshot(file: &Path) -> io::Result<String> {
+    use serde_json::{value::RawValue, Value};
+    #[derive(serde::Deserialize)]
+    struct Sections<'a> {
+        scan_results: Option<Value>,
+        #[serde(borrow)]
+        start_time: Option<&'a RawValue>,
+        #[serde(borrow)]
+        end_time: Option<&'a RawValue>,
+        #[serde(borrow)]
+        llm_usage: Option<&'a RawValue>,
+    }
+    let record = read(file).map_err(|e| {
+        io::Error::other(format!("run.json at {} is unreadable: {e}", file.display()))
+    })?;
+    if record == "null" {
+        return Ok(record);
+    }
+    let sections: Sections = serde_json::from_str(&record)?;
+    let markdown = sections
+        .scan_results
+        .as_ref()
+        .filter(|v| v.is_object())
+        .map(crate::render::sections);
+    let path = file.with_file_name("vulnerabilities.json");
+    let findings=findings::load(&path).map_err(|e|io::Error::other(format!(
+        "vulnerabilities.json at {} is corrupt or unreadable ({e}). Refusing to overwrite prior findings.",path.display()
+    )))?;
+    let mut out = Vec::with_capacity(record.len() + 128);
+    // A restore forwards the original usage object to the accounting worker.
+    // The host only needs the canonical counters returned by that worker.
+    let usage = sections
+        .llm_usage
+        .map(RawValue::get)
+        .filter(|v| v.starts_with('{'));
+    out.extend_from_slice(usage.unwrap_or("{}").as_bytes());
+    out.extend_from_slice(b"\t{\"times\":");
+    let times = [sections.start_time, sections.end_time]
+        .map(|v| v.filter(|raw| raw.get().starts_with('"')));
+    serde_json::to_writer(&mut out, &times)?;
+    out.extend_from_slice(br#","record":"#);
+    if let Some(raw) = sections.llm_usage {
+        let text = raw.get();
+        let start = text.as_ptr() as usize - record.as_ptr() as usize;
+        out.extend_from_slice(&record.as_bytes()[..start]);
+        out.extend_from_slice(b"null");
+        out.extend_from_slice(&record.as_bytes()[start + text.len()..]);
+    } else {
+        out.extend_from_slice(record.as_bytes());
+    }
+    out.extend_from_slice(br#","markdown":"#);
+    serde_json::to_writer(&mut out, &markdown)?;
+    out.extend_from_slice(br#","findings":"#);
+    serde_json::to_writer(&mut out, &findings)?;
+    out.push(b'}');
+    String::from_utf8(out).map_err(|_| io::ErrorKind::InvalidData.into())
+}
+
 fn handle(request: &str) -> io::Result<String> {
     let invalid = io::ErrorKind::InvalidInput;
     let (op, input) = request.split_once('\t').ok_or(invalid)?;
     match op {
         "read" => read(&path(input)?),
+        "snapshot" => snapshot(&path(input)?),
         "report-state" => {
             let change: lifecycle::Change = serde_json::from_str(input)?;
             Ok(serde_json::to_string(&change.patch())?)
@@ -182,9 +263,12 @@ fn handle(request: &str) -> io::Result<String> {
         "report-compare" | "report-decision" => {
             comparison::request(op, input).map_err(|e| io::Error::other(e.to_string()))
         }
-        "finding-read" | "finding-create" | "finding-next" | "finding-revise"
-        | "finding-deletion" => {
+        "finding-create" | "finding-revise" | "finding-deletion" => {
             findings::request(op, input).map_err(|e| io::Error::other(e.to_string()))
+        }
+        "finish-withdrawal" => {
+            withdrawal::finish(input).map_err(|e| io::Error::other(e.to_string()))?;
+            Ok("null".into())
         }
         "publish-run" => publication::save(input).map_err(|e| io::Error::other(e.to_string())),
         "repo-context" => {

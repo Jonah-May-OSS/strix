@@ -90,8 +90,8 @@ fn reason(input: &Value) -> String {
 }
 
 fn create(fields: &Value) -> Result<Value> {
-    let mut row =
-        json!({"id":fields["id"],"timestamp":render::timestamp(OffsetDateTime::now_utc())?});
+    let id = next(&fields["active_ids"], &fields["history"])?;
+    let mut row = json!({"id":id,"timestamp":render::timestamp(OffsetDateTime::now_utc())?});
     for key in CONTENT {
         let v = &fields[*key];
         if present(v) || matches!(*key, "title" | "severity") {
@@ -167,8 +167,24 @@ fn revise(input: &Value) -> Result<Value> {
     Ok(revised)
 }
 
+fn withdrawal(input: &Value) -> Result<Value> {
+    // Return indexes rather than re-encoding old history. This keeps the
+    // original numeric precision and avoids copying previous report text back.
+    let keep: Vec<_> = input["history"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .filter_map(|(i, row)| row.is_object().then_some(i))
+        .collect();
+    Ok(json!({"keep":keep,"entry":deletion(input)?}))
+}
+
 fn deletion(input: &Value) -> Result<Value> {
     let report = &input["report"];
+    if !report["id"].as_str().is_some_and(crate::bundle::valid_id) {
+        return Err("invalid withdrawal identifier".into());
+    }
     let mut entry = json!({"id":report["id"],"title":report["title"],"severity":report["severity"],
         "filed_at":report["timestamp"],"deleted_at":render::timestamp(OffsetDateTime::now_utc())?,
         "reason":reason(input)});
@@ -179,16 +195,22 @@ fn deletion(input: &Value) -> Result<Value> {
     Ok(entry)
 }
 
-fn next(ids: &Value) -> Result<Value> {
-    let mut max = 0u64;
-    for id in ids
+// A withdrawn ID still belongs to its original finding. Scan the two
+// collections together so record creation needs just one worker request.
+fn next(ids: &Value, history: &Value) -> Result<Value> {
+    let active = ids.as_array().ok_or("expected active IDs")?.iter();
+    let retired = history
         .as_array()
-        .ok_or("expected IDs")?
-        .iter()
-        .filter_map(Value::as_str)
-    {
+        .into_iter()
+        .flatten()
+        .map(|row| &row["id"]);
+    let mut max = 0u64;
+    for id in active.chain(retired).filter_map(Value::as_str) {
+        // Publication treats filenames as case-insensitive on every host.
         if let Some(suffix) = id
-            .strip_prefix("vuln-")
+            .split_once('-')
+            .filter(|(prefix, _)| prefix.eq_ignore_ascii_case("vuln"))
+            .map(|(_, suffix)| suffix)
             .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
         {
             max = max.max(suffix.parse()?);
@@ -200,7 +222,7 @@ fn next(ids: &Value) -> Result<Value> {
     )))
 }
 
-fn load(path: &Path) -> Result<Value> {
+pub(super) fn load(path: &Path) -> Result<Value> {
     if !path.is_absolute() || path.file_name() != Some("vulnerabilities.json".as_ref()) {
         return Err("unexpected findings path".into());
     }
@@ -212,7 +234,6 @@ fn load(path: &Path) -> Result<Value> {
     }
     let mut rows: Vec<Value> = serde_json::from_slice(&fs::read(path)?)?;
     rows.retain(Value::is_object);
-    let mut saved = Vec::new();
     for row in &mut rows {
         if !present(&row["finding_class"]) {
             row["finding_class"] = json!(if present(&row["dependency_metadata"]) {
@@ -222,19 +243,10 @@ fn load(path: &Path) -> Result<Value> {
             });
         }
         if let Some(original) = row["title"].as_str() {
-            let clean = title(original);
-            if clean != original {
-                row["title"] = json!(clean);
-                continue;
-            }
-        }
-        if let Some(id) = row["id"].as_str() {
-            saved.push(id.to_owned())
+            row["title"] = json!(title(original));
         }
     }
-    let mut result = json!({"saved":saved});
-    result["reports"] = Value::Array(rows);
-    Ok(result)
+    Ok(Value::Array(rows))
 }
 
 pub(super) fn request(op: &str, input: &str) -> Result<String> {
@@ -242,9 +254,7 @@ pub(super) fn request(op: &str, input: &str) -> Result<String> {
     let response = match op {
         "finding-create" => create(&value)?,
         "finding-revise" => revise(&value)?,
-        "finding-deletion" => deletion(&value)?,
-        "finding-next" => next(&value)?,
-        "finding-read" => load(Path::new(value.as_str().ok_or("missing file")?))?,
+        "finding-deletion" => withdrawal(&value)?,
         _ => return Err("unknown report operation".into()),
     };
     Ok(serde_json::to_string(&response)?)
@@ -259,7 +269,7 @@ mod tests {
         let path = root.0.join("vulnerabilities.json");
         assert_eq!(load(&path)?, Value::Null);
         let row = create(
-            &json!({"id":"vuln-0001","title":"\tFirst\r\n   sample\u{0} form ","severity":" High ","cvss":0.0}),
+            &json!({"active_ids":[],"title":"\tFirst\r\n   sample\u{0} form ","severity":" High ","cvss":0.0}),
         )?;
         assert_eq!(row["title"], "First sample form");
         assert_eq!(row["severity"], "high");
@@ -272,10 +282,9 @@ mod tests {
             .to_string(),
         )?;
         let result = load(&path)?;
-        assert_eq!(result["saved"], json!(["two"]));
-        assert_eq!(result["reports"][0]["finding_class"], "dependency_cve");
-        assert_eq!(result["reports"][0]["title"], "A B");
-        assert_eq!(result["reports"][1]["finding_class"], "dynamic");
+        assert_eq!(result[0]["finding_class"], "dependency_cve");
+        assert_eq!(result[0]["title"], "A B");
+        assert_eq!(result[1]["finding_class"], "dynamic");
         for content in ["{bad", "{}", "null"] {
             fs::write(&path, content)?;
             assert!(load(&path).is_err());
@@ -318,23 +327,49 @@ mod tests {
     fn withdrawals_keep_original_author_and_reserve_identifiers() -> Result<()> {
         let old =
             json!({"id":"vuln-0012","agent_id":"first","timestamp":"earlier","title":"Sample"});
-        let row = deletion(&json!({"report":old,"reason":"  duplicate  ","agent_id":"second"}))?;
+        let patch = withdrawal(
+            &json!({"report":old,"reason":"  duplicate  ","agent_id":"second",
+            "history":[null,{"id":"old","reason":"private"},4,{}]}),
+        )?;
+        assert_eq!(patch["keep"], json!([1, 3]));
+        assert!(!patch.to_string().contains("private"));
+        let row = &patch["entry"];
         assert_eq!(row["filed_by_agent_id"], "first");
         assert_eq!(row["agent_id"], "second");
         assert_eq!(row["filed_at"], "earlier");
         assert_eq!(row["reason"], "duplicate");
-        assert_eq!(
-            next(&json!([
-                "vuln-0002",
-                null,
-                "other-999",
-                "vuln-31x",
-                row["id"]
-            ]))?,
-            "vuln-0013"
-        );
-        assert_eq!(next(&json!(["vuln-9999"]))?, "vuln-10000");
-        assert_eq!(next(&json!([]))?, "vuln-0001");
+        let fields = json!({"active_ids":["vuln-0002",null,"other-999","vuln-31x"],
+            "history":[false,{},row],"title":"Another","severity":"low","id":"vuln-0002"});
+        let created = create(&fields)?;
+        assert_eq!(created["id"], "vuln-0013");
+        for key in ["active_ids", "history"] {
+            assert!(created.get(key).is_none());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn identifier_allocation_handles_legacy_cases_and_overflow() -> Result<()> {
+        for (active, history, expected) in [
+            (json!([]), Value::Null, "vuln-0001"),
+            (json!(["vuln-0009"]), json!([]), "vuln-0010"),
+            (
+                json!(["vuln-9999"]),
+                json!([{"id":"vuln-0002"}]),
+                "vuln-10000",
+            ),
+            (
+                json!(["VULN-0010", "vuln-010"]),
+                json!({"id":"bad"}),
+                "vuln-0011",
+            ),
+            (json!([]), json!([{"id":"Vuln-0020"},null]), "vuln-0021"),
+        ] {
+            assert_eq!(next(&active, &history)?, expected);
+        }
+        assert!(create(&json!({"id":"untrusted"})).is_err());
+        assert!(next(&json!(["vuln-18446744073709551615"]), &Value::Null).is_err());
+        assert!(next(&json!([]), &json!([{"id":"vuln-18446744073709551616"}])).is_err());
         Ok(())
     }
 }

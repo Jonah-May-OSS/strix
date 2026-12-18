@@ -74,7 +74,7 @@ def main() -> None:
     elif mode == "bridge":
         from strix.report.writer import publish_run
 
-        if publish_run(dest, {}, rows, set()):
+        if publish_run(dest, {}, rows):
             raise RuntimeError("Bridge failed to publish complete artifacts")
     else:
         raise ValueError(mode)
