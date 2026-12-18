@@ -249,6 +249,12 @@ cargo test --locked --manifest-path strix/interface/viewer/Cargo.toml -- --test-
 cargo test --locked --manifest-path strix/interface/cloud/render/Cargo.toml -- --test-threads=1
 cargo test --locked --manifest-path strix/interface/cloud/arguments/Cargo.toml -- --test-threads=1
 cargo test --locked --manifest-path strix/interface/cloud/payment_proxy/Cargo.toml -- --test-threads=1
+cargo test --locked --manifest-path strix/interface/auth_cli/Cargo.toml -- --test-threads=1
+cargo test --locked --manifest-path strix/interface/platform_cli/Cargo.toml -- --test-threads=1
+cargo test --locked --manifest-path strix/interface/cloud/billing/Cargo.toml -- --test-threads=1
+cargo test --locked --manifest-path strix/interface/cloud/session/Cargo.toml -- --test-threads=1
+cargo test --locked --manifest-path strix/interface/cloud/workspaces/Cargo.toml -- --test-threads=1
+cargo test --locked --manifest-path strix/interface/tui/approval_history/Cargo.toml -- --test-threads=1
 cargo test --locked --manifest-path strix/interface/terminal_text/Cargo.toml -- --test-threads=1
 cargo test --locked --manifest-path reporting/Cargo.toml
 uv run --frozen pytest

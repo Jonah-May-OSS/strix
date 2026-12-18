@@ -54,7 +54,7 @@ jobs:
           export PYO3_PYTHON="$PWD/.venv/bin/python"
           export PYTHONPATH="$PWD:$("$PYO3_PYTHON" -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
           export CARGO_TARGET_DIR="$PWD/reporting/target/bindings"
-          for package in report telemetry interface/terminal_text interface interface/viewer interface/cloud/render interface/cloud/arguments interface/cloud/payment_proxy; do
+          for package in report telemetry interface/terminal_text interface interface/viewer interface/cloud/render interface/cloud/arguments interface/cloud/payment_proxy interface/auth_cli interface/platform_cli interface/cloud/billing interface/cloud/session interface/cloud/workspaces interface/tui/approval_history; do
             manifest="strix/$package/Cargo.toml"
             cargo fmt --manifest-path "$manifest" --check
             cargo clippy --manifest-path "$manifest" --locked --all-targets -- -D warnings
@@ -142,7 +142,7 @@ jobs:
           assert [n for n in names if n.startswith("strix/report/")] == ["strix/report/__init__.abi3.so"]
           assert [n for n in names if n.startswith("strix/telemetry/")] == ["strix/telemetry/__init__.abi3.so"]
           assert [n for n in names if n.startswith("strix/interface/terminal_text/")] == ["strix/interface/terminal_text/__init__.abi3.so"]
-          for package in ("interface", "interface/viewer", "interface/cloud/render", "interface/cloud/arguments", "interface/cloud/payment_proxy"):
+          for package in ("interface", "interface/viewer", "interface/cloud/render", "interface/cloud/arguments", "interface/cloud/payment_proxy", "interface/auth_cli", "interface/platform_cli", "interface/cloud/billing", "interface/cloud/session", "interface/cloud/workspaces", "interface/tui/approval_history"):
               assert f"strix/{package}/__init__.abi3.so" in names
               assert f"strix/{package}/__init__.py" not in names
           assert not any(n.startswith("strix/interface/") and n.endswith((".rs", "Cargo.lock", "Cargo.toml")) for n in names)
@@ -169,6 +169,11 @@ jobs:
           from strix.interface.url_safety import is_safe_web_url
           from strix.interface.viewer.session import start
           from strix.interface.cloud.render import json_mode
+          from strix.interface import auth_cli, platform_cli
+          from strix.interface.cloud import billing, session, workspaces
+          from strix.interface.tui import approval_history
+          for module in (auth_cli, platform_cli, billing, session, workspaces, approval_history):
+              assert module.__file__.endswith(".abi3.so")
           from strix.interface.cloud.arguments import CloudArgumentParser
           from strix.interface.cloud.payment_proxy import WalletUpstreamResponse
           assert CloudArgumentParser(prog="smoke").prog == "smoke"

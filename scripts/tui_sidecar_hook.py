@@ -61,6 +61,12 @@ class CustomBuildHook(BuildHookInterface):  # type: ignore[type-arg]
             "interface/cloud/render",
             "interface/cloud/arguments",
             "interface/cloud/payment_proxy",
+            "interface/auth_cli",
+            "interface/platform_cli",
+            "interface/cloud/billing",
+            "interface/cloud/session",
+            "interface/cloud/workspaces",
+            "interface/tui/approval_history",
         ):
             built, extension = _build_bindings(root, cargo, package)
             if version != "editable":

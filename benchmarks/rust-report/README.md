@@ -630,3 +630,24 @@ The bridge used the real local worker with a mocked upstream returning a
 fixed JSON response. No wallet client or external payment service was used.
 The measurements include process startup and are not estimates of payment
 latency.
+
+## Sign-in, billing, session and saved history
+
+These Windows CPython 3.14 microbenchmarks compare the Python modules at
+`52869ae1` with release PyO3 extensions. Each value is the median in
+microseconds per call over seven alternating batches after warmup. The
+harness redirected stdout to a fresh in-memory stream for each call and
+compared both the returned values and the printed output.
+
+| Operation | Calls per batch | Python | Rust binding |
+| --- | ---: | ---: | ---: |
+| Subscription help | 50 | 222.50 | 220.61 |
+| Select a workspace by name at login | 500 | 9.05 | 9.11 |
+| Describe a five-credit purchase | 2,000 | 0.86 | 1.10 |
+| Read empty saved history through a warm worker | 100 | 362.64 | 371.99 |
+| Render session JSON for a mocked response | 50 | 402.19 | 411.64 |
+| Workspace switch help | 20 | 898.38 | 921.39 |
+
+The measurements cover local adapters only. They do not measure browser
+authentication, external API latency or real payments. Most calls were
+slightly slower in this run.

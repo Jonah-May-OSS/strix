@@ -109,6 +109,31 @@ cache-keys = [
   { file = "strix/interface/cloud/payment_proxy/Cargo.lock" },
   { file = "strix/interface/cloud/payment_proxy/build.rs" },
   { file = "strix/interface/cloud/payment_proxy/src/**/*.rs" },
+  { file = "strix/interface/auth_cli/Cargo.toml" },
+  { file = "strix/interface/auth_cli/Cargo.lock" },
+  { file = "strix/interface/auth_cli/build.rs" },
+  { file = "strix/interface/auth_cli/src/**/*.rs" },
+  { file = "strix/interface/platform_cli/Cargo.toml" },
+  { file = "strix/interface/platform_cli/Cargo.lock" },
+  { file = "strix/interface/platform_cli/build.rs" },
+  { file = "strix/interface/platform_cli/src/**/*.rs" },
+  { file = "strix/interface/cloud/billing/Cargo.toml" },
+  { file = "strix/interface/cloud/billing/Cargo.lock" },
+  { file = "strix/interface/cloud/billing/build.rs" },
+  { file = "strix/interface/cloud/billing/src/**/*.rs" },
+  { file = "strix/interface/cloud/session/Cargo.toml" },
+  { file = "strix/interface/cloud/session/Cargo.lock" },
+  { file = "strix/interface/cloud/session/build.rs" },
+  { file = "strix/interface/cloud/session/src/**/*.rs" },
+  { file = "strix/interface/cloud/workspaces/Cargo.toml" },
+  { file = "strix/interface/cloud/workspaces/Cargo.lock" },
+  { file = "strix/interface/cloud/workspaces/build.rs" },
+  { file = "strix/interface/cloud/workspaces/src/**/*.rs" },
+  { file = "strix/interface/tui/approval_history/Cargo.toml" },
+  { file = "strix/interface/tui/approval_history/Cargo.lock" },
+  { file = "strix/interface/tui/approval_history/build.rs" },
+  { file = "strix/interface/tui/approval_history/src/**/*.rs" },
+  { file = "strix/interface/shared/*.rs" },
   { file = "reporting/src/local/links.rs" },
   { file = "reporting/src/local/terminal.rs" },
   { file = "reporting/src/local/session_display.rs" },
@@ -145,6 +170,13 @@ exclude = [
   "strix/interface/cloud/render/**",
   "strix/interface/cloud/arguments/**",
   "strix/interface/cloud/payment_proxy/**",
+  "strix/interface/shared/**",
+  "strix/interface/auth_cli/**",
+  "strix/interface/platform_cli/**",
+  "strix/interface/cloud/billing/**",
+  "strix/interface/cloud/session/**",
+  "strix/interface/cloud/workspaces/**",
+  "strix/interface/tui/approval_history/**",
   "strix/interface/terminal_text/**",
   "strix/interface/viewer/static/**",
   "strix/interface/viewer/frontend",
@@ -295,8 +327,6 @@ ignore = [
 "tests/test_codex_auth.py" = ["S105", "S106", "SLF001"]
 # Hatchling loads the build hook by path, not as an importable package.
 "scripts/tui_sidecar_hook.py" = ["INP001"]
-# Stdlib HTTP handler overrides (do_GET/do_POST).
-"strix/interface/auth_cli.py" = ["N802"]
 "tests/test_codex_streaming.py" = ["N802"]
 "tests/test_disable_streaming.py" = ["N802"]
 "tests/test_tool_call_ids.py" = ["N802"]
