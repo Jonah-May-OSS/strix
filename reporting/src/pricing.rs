@@ -80,16 +80,24 @@ impl Catalog {
         } else {
             &query.model
         };
-        let mut names = Vec::new();
+        let mut names = Vec::with_capacity(3);
+        // The gateway, routed name and bare alias may resolve to the same SDK key.
+        let mut push = |name: &str| {
+            if let Some(key) = self.resolve(name) {
+                if !names.contains(&key) {
+                    names.push(key);
+                }
+            }
+        };
         if let Some(provider) = query.provider.as_deref().filter(|s| !s.is_empty()) {
             let prefix = format!("{provider}/");
             if !model.starts_with(&prefix) {
-                names.extend(self.resolve(&format!("{prefix}{model}")));
+                push(&format!("{prefix}{model}"));
             }
         }
-        names.extend(self.resolve(model));
+        push(model);
         if let Some((_, bare)) = model.rsplit_once('/') {
-            names.extend(self.resolve(bare));
+            push(bare);
         }
         names
     }
@@ -209,6 +217,25 @@ mod tests {
         assert_eq!(resolver.lookup(&query.to_string())?, None);
         query["entries"] = json!([]);
         assert!(resolver.lookup(&query.to_string())?.unwrap().is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn overlapping_aliases_produce_one_quote_per_key_in_priority_order() -> Result<()> {
+        let mut resolver = Resolver::default();
+        let query = json!({"key":"rates","model":"vendor/model","provider":"gateway",
+            "ledger":false,"entries":[["vendor/model",null,1,2]]});
+        assert_eq!(
+            resolver.lookup(&query.to_string())?.unwrap(),
+            ["vendor/model"]
+        );
+        let query = json!({"key":"new","model":"vendor/model","provider":"gateway",
+            "ledger":false,"entries":[["gateway/vendor/model",null,1,2],
+                ["vendor/model",null,1,2],["model","gateway/vendor",1,2]]});
+        assert_eq!(
+            resolver.lookup(&query.to_string())?.unwrap(),
+            ["gateway/vendor/model", "vendor/model"]
+        );
         Ok(())
     }
 }

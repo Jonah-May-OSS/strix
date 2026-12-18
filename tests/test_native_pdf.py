@@ -3,16 +3,13 @@
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 from http.client import HTTPConnection
-from io import BytesIO
 from typing import TYPE_CHECKING
 from unittest.mock import Mock
 from urllib.parse import urlsplit
 
 import pytest
-from pypdf import PdfReader
 
 from strix.interface.viewer import native, server
 
@@ -101,107 +98,9 @@ def test_delivery_never_retries(
     relay.assert_not_called()
 
 
-@pytest.mark.skipif(not os.getenv("STRIX_REPORT_BIN"), reason="requires the unified Rust binary")
-def test_pdf_text_and_fonts(tmp_path: Path) -> None:
-    binary = os.environ["STRIX_REPORT_BIN"]
-    for title in ("Résumé — € “review”", "Report Δοκιμή пример"):
-        (tmp_path / "vulnerabilities.json").write_text(json.dumps([{"id": "1", "title": title}]))
-        body = native.run_native(
-            [binary, "pdf", str(tmp_path), "--password-stdin", "-o", "-"], b"local-test-password"
-        )
-        pdf = PdfReader(BytesIO(body))
-        assert pdf.is_encrypted
-        assert pdf.decrypt("wrong") == 0
-        assert pdf.decrypt("local-test-password") != 0
-        text = pdf.pages[0].extract_text()
-        resources = pdf.pages[0]["/Resources"]
-        assert isinstance(resources, dict)
-        fonts = resources["/Font"]
-        if title.startswith("Résumé"):
-            assert len(body) < 10000
-            assert set(fonts) == {"/F", "/B"}
-            assert fonts["/B"]["/BaseFont"] == "/Helvetica-Bold"
-        if title.startswith("Report") and "/U" not in fonts:
-            assert r"\u{394}" in text
-        else:
-            assert title in text
-
-
-@pytest.mark.skipif(not os.getenv("STRIX_REPORT_BIN"), reason="requires the unified Rust binary")
-def test_invalid_report_stops_before_delivery(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    (tmp_path / "run.json").write_text('{"status":"completed","end_time":"now"}')
-    (tmp_path / "vulnerabilities.json").write_text("[{}] trailing")
-    monkeypatch.setattr(native, "relay_url", lambda: "https://example.invalid")
-    path = tmp_path / "viewer-auth.json"
-    path.write_text(
-        json.dumps(
-            {
-                "email": "example@example.invalid",
-                "token": "fixture",
-                "verified_at": "2099-01-01T00:00:00Z",
-                "relay": "https://example.invalid",
-            }
-        )
-    )
-    monkeypatch.setattr(native, "AUTH_PATH", path)
-    with pytest.raises(ValueError, match="Native rendering failed"):
-        native.deliver_report(tmp_path)
-
-
 def test_missing_native_renderer_stops_delivery(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("STRIX_REPORT_BIN", "unavailable")
     with pytest.raises(FileNotFoundError):
         native.deliver_report(tmp_path)
-
-
-@pytest.mark.skipif(not os.getenv("STRIX_REPORT_BIN"), reason="requires Rust reporter")
-def test_native_saved_sections(tmp_path: Path) -> None:
-    record = {
-        "run_name": "Inventory review",
-        "targets_info": [{"original": "catalog.example.invalid"}],
-        "status": "completed",
-        "scan_mode": "review",
-        "start_time": "2026-12-01T10:00:00Z",
-        "end_time": "2026-12-01T11:30:00Z",
-        "scan_results": {
-            "executive_summary": "Archived inventory",
-            "methodology": "Records sampled",
-            "technical_analysis": "Category review",
-            "recommendations": "Keep a retention log",
-        },
-    }
-    (tmp_path / "run.json").write_text(json.dumps(record))
-    (tmp_path / "vulnerabilities.json").write_text(
-        json.dumps([{"id": "a", "title": "One item", "description": "****** <b><i></b></i>"}])
-    )
-
-    def render() -> str:
-        body = native.run_native(
-            [os.environ["STRIX_REPORT_BIN"], "pdf", str(tmp_path), "--password-stdin", "-o", "-"],
-            b"private-test-password",
-        )
-        pdf = PdfReader(BytesIO(body))
-        assert pdf.decrypt("private-test-password")
-        return "\n".join(page.extract_text() for page in pdf.pages)
-
-    content = render()
-    for expected in [
-        "Inventory review",
-        "catalog.example.invalid",
-        "Archived inventory",
-        "Records sampled",
-        "Category review",
-        "Keep a retention log",
-        "****** <b><i></b></i>",
-        "2026-12-01T11:30:00Z",
-        "Duration: 1h 30m 0s",
-    ]:
-        assert expected in content
-    (tmp_path / "penetration_test_report.md").write_text("# Final approved copy")
-    content = render()
-    assert "Final approved copy" in content
-    assert "Archived inventory" not in content

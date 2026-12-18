@@ -4,10 +4,9 @@ from __future__ import annotations
 
 import json
 import uuid
-from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
-from unittest.mock import MagicMock, call, patch
+from unittest.mock import MagicMock, patch
 
 import httpx
 import litellm
@@ -24,11 +23,9 @@ from strix.llm import request_log
 from strix.report.state import (
     ReportState,
     litellm_cost_callback,
-    record_llm_request,
     set_global_report_state,
     streamed_openrouter_costs,
 )
-from strix.report.usage import LLMUsageLedger
 
 
 if TYPE_CHECKING:
@@ -50,161 +47,6 @@ def test_streaming_logging_stays_enabled_for_cost_callback() -> None:
         register.assert_called_once_with()
 
 
-def test_cost_callback_reads_openrouter_stream_usage_cost() -> None:
-    report_state = MagicMock()
-    response = SimpleNamespace(
-        usage=SimpleNamespace(cost=1.2345),
-        _hidden_params={},
-    )
-
-    with patch("strix.report.state.get_global_report_state", return_value=report_state):
-        litellm_cost_callback({"response_cost": None}, response)
-
-    report_state.record_observed_llm_cost.assert_called_once_with(1.2345)
-
-
-def test_cost_callback_reads_usage_cost_from_mapping_response() -> None:
-    report_state = MagicMock()
-    response = {"usage": {"cost": 0.125}}
-
-    with patch("strix.report.state.get_global_report_state", return_value=report_state):
-        litellm_cost_callback({}, response)
-
-    report_state.record_observed_llm_cost.assert_called_once_with(0.125)
-
-
-def test_cost_callback_reads_byok_upstream_inference_cost() -> None:
-    report_state = MagicMock()
-    response = SimpleNamespace(
-        usage=SimpleNamespace(
-            cost=0,
-            is_byok=True,
-            cost_details=SimpleNamespace(upstream_inference_cost=6.75e-06),
-        ),
-        _hidden_params={},
-    )
-
-    with patch("strix.report.state.get_global_report_state", return_value=report_state):
-        litellm_cost_callback({"response_cost": None}, response)
-
-    report_state.record_observed_llm_cost.assert_called_once_with(6.75e-06)
-
-
-def test_cost_callback_estimates_cost_with_provider_prefixed_model() -> None:
-    report_state = MagicMock()
-    response = {"usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}}
-    kwargs = {
-        "response_cost": None,
-        "model": "anthropic/claude-sonnet-4.5",
-        "litellm_params": {"custom_llm_provider": "openrouter"},
-    }
-
-    def fake_completion_cost(**kwargs: object) -> float:
-        if kwargs["model"] == "openrouter/anthropic/claude-sonnet-4.5":
-            return 0.5
-        raise ValueError(kwargs["model"])
-
-    with (
-        patch("strix.report.state.get_global_report_state", return_value=report_state),
-        patch.object(
-            litellm,
-            "model_cost",
-            {"openrouter/anthropic/claude-sonnet-4.5": {}, "anthropic/claude-sonnet-4.5": {}},
-        ),
-        patch("litellm.completion_cost", side_effect=fake_completion_cost),
-    ):
-        litellm_cost_callback(kwargs, response)
-
-    report_state.record_observed_llm_cost.assert_called_once_with(0.5)
-
-
-def test_cost_callback_estimates_cost_with_bare_model_fallback() -> None:
-    report_state = MagicMock()
-    response = {"usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}}
-    kwargs = {
-        "response_cost": None,
-        "model": "openai/gpt-4o-mini",
-        "litellm_params": {"custom_llm_provider": "openrouter"},
-    }
-
-    def fake_completion_cost(**kwargs: object) -> float:
-        if kwargs["model"] == "openai/gpt-4o-mini":
-            return 0.025
-        raise ValueError(kwargs["model"])
-
-    with (
-        patch("strix.report.state.get_global_report_state", return_value=report_state),
-        patch("litellm.completion_cost", side_effect=fake_completion_cost),
-    ):
-        litellm_cost_callback(kwargs, response)
-
-    report_state.record_observed_llm_cost.assert_called_once_with(0.025)
-
-
-def test_cost_callback_records_nothing_when_no_cost_available() -> None:
-    report_state = MagicMock()
-    response = {"usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}}
-
-    with (
-        patch("strix.report.state.get_global_report_state", return_value=report_state),
-        patch("litellm.completion_cost", side_effect=ValueError("unknown model")),
-    ):
-        litellm_cost_callback({"response_cost": None, "model": "x/y"}, response)
-
-    report_state.record_observed_llm_cost.assert_not_called()
-
-
-def test_cost_callback_recovers_streamed_openrouter_cost_by_response_id() -> None:
-    report_state = MagicMock()
-    streamed_openrouter_costs.remember("gen-abc", {"cost": 0.42})
-    # LiteLLM strips cost from the rebuilt streamed usage; only the id survives.
-    response = SimpleNamespace(id="gen-abc", usage=SimpleNamespace(cost=None), _hidden_params={})
-
-    with (
-        patch("strix.report.state.get_global_report_state", return_value=report_state),
-        patch("litellm.completion_cost", side_effect=ValueError("unknown model")),
-    ):
-        litellm_cost_callback({"response_cost": None, "model": "moonshotai/kimi-k3"}, response)
-
-    report_state.record_observed_llm_cost.assert_called_once_with(0.42)
-    # The entry is consumed so a later response cannot double-count it.
-    assert streamed_openrouter_costs.take(response) is None
-
-
-def test_streamed_openrouter_cost_prefers_provider_report_over_estimate() -> None:
-    report_state = MagicMock()
-    streamed_openrouter_costs.remember("gen-xyz", {"cost": 0.9})
-    response = SimpleNamespace(
-        id="gen-xyz",
-        usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5, total_tokens=15),
-        _hidden_params={},
-    )
-
-    with (
-        patch("strix.report.state.get_global_report_state", return_value=report_state),
-        patch("litellm.completion_cost", return_value=0.1) as estimate,
-    ):
-        litellm_cost_callback({"response_cost": None, "model": "moonshotai/kimi-k3"}, response)
-
-    report_state.record_observed_llm_cost.assert_called_once_with(0.9)
-    estimate.assert_not_called()
-
-
-def test_streamed_openrouter_costs_ignores_entries_without_cost() -> None:
-    streamed_openrouter_costs.remember("gen-none", {"prompt_tokens": 10})
-    streamed_openrouter_costs.remember("", {"cost": 0.5})
-    assert streamed_openrouter_costs.take(SimpleNamespace(id="gen-none")) is None
-
-
-def test_streamed_openrouter_costs_cleared_on_new_run() -> None:
-    streamed_openrouter_costs.remember("gen-stale", {"cost": 0.7})
-    try:
-        set_global_report_state(ReportState.__new__(ReportState))
-        assert streamed_openrouter_costs.take(SimpleNamespace(id="gen-stale")) is None
-    finally:
-        set_global_report_state(None)
-
-
 def test_openrouter_stream_handler_records_cost() -> None:
     _install_openrouter_stream_cost_capture()
     # Resolve the config the way LiteLLM does in production so we prove the
@@ -216,6 +58,7 @@ def test_openrouter_stream_handler_records_cost() -> None:
     assert config is not None
     assert type(config).__name__ == "_StrixOpenrouterConfig"
     handler = config.get_model_response_iterator(streaming_response=iter([]), sync_stream=True)
+    assert hasattr(handler, "chunk_parser")
 
     chunk = {
         "id": "gen-stream",
@@ -226,7 +69,7 @@ def test_openrouter_stream_handler_records_cost() -> None:
     }
     handler.chunk_parser(chunk)
 
-    assert streamed_openrouter_costs.take(SimpleNamespace(id="gen-stream")) == pytest.approx(
+    assert streamed_openrouter_costs.settle({}, SimpleNamespace(id="gen-stream")) == pytest.approx(
         0.0035055
     )
 
@@ -238,7 +81,10 @@ def test_openrouter_tallies_provider() -> None:
     )
     assert config is not None
     handler = config.get_model_response_iterator(streaming_response=iter([]), sync_stream=True)
-    report_state = MagicMock()
+    assert hasattr(handler, "chunk_parser")
+    report_state = ReportState()
+    report_state._llm_usage.zero_cost = False
+    assert report_state.get_total_llm_usage()["cost"] == 0
     usage = {
         "prompt_tokens": 1000,
         "completion_tokens": 10,
@@ -256,6 +102,15 @@ def test_openrouter_tallies_provider() -> None:
                 "usage": usage,
             }
         )
+        # The rebuilt SDK response has lost the provider cost. Recover it once
+        # from the stream and refresh the public snapshot without an SDK update.
+        response = SimpleNamespace(id="gen-a", usage=SimpleNamespace(cost=None), _hidden_params={})
+        with patch("litellm.completion_cost") as quote:
+            litellm_cost_callback({"response_cost": None, "model": "z-ai/glm-5.3"}, response)
+            quote.assert_not_called()
+        assert report_state.get_total_llm_usage()["cost"] == 0.002
+        assert streamed_openrouter_costs.settle({}, response) is None
+
         # Non-streamed replies (LLM_DISABLE_STREAMING) carry the same fields.
         reply = {
             "choices": [{"message": {"role": "assistant"}}],
@@ -274,56 +129,11 @@ def test_openrouter_tallies_provider() -> None:
             None,
         )
 
-    tally = call("Together", agent_id=None, input_tokens=1000, cached_tokens=900, cost=0.002)
-    assert report_state.record_llm_provider.call_args_list == [tally, tally]
-
-
-def test_restore_worker_failure_preserves_committed_provider_totals() -> None:
-    ledger = LLMUsageLedger()
-    ledger.record_provider(
-        "sample",
-        agent_id="a",
-        input_tokens=1000,
-        cached_tokens=200,
-        cost=0.1,
-        cache_block_tokens=128,
-    )
-    saved = ledger.to_record()
-    with patch("strix.report.usage.terminal_stats", side_effect=OSError), pytest.raises(OSError):
-        ledger.hydrate(saved)
-    assert ledger.to_record()["providers"] == saved["providers"]
-    ledger.hydrate(saved)
-    assert ledger.to_record()["providers"] == saved["providers"]
-
-
-def test_provider_batch_retries_once_and_tracks_agents_across_batches() -> None:
-    ledger = LLMUsageLedger()
-    for i in range(128):
-        ledger.record_provider(
-            "first",
-            agent_id=str(i),
-            input_tokens=1000,
-            cached_tokens=0,
-            cost=0.001,
-            cache_block_tokens=128,
-        )
-    ledger.record_provider(
-        "next",
-        agent_id="1",
-        input_tokens=1200,
-        cached_tokens=100,
-        cost=0.01,
-        cache_block_tokens=128,
-    )
-    with patch("strix.report.usage.terminal_stats", side_effect=OSError), pytest.raises(OSError):
-        ledger.to_record()
-    providers = ledger.to_record()["providers"]
-    assert providers["first"]["requests"] == 128
-    assert providers["next"]["requests"] == 1
-    assert providers["next"]["missed_tokens"] == 900
-    assert providers == ledger.to_record()["providers"]
-    providers["next"]["requests"] = 0
-    assert ledger.to_record()["providers"]["next"]["requests"] == 1
+    tally = report_state.get_total_llm_usage()["providers"]["Together"]
+    assert tally["requests"] == 2
+    assert tally["input_tokens"] == 2000
+    assert tally["cached_tokens"] == 1800
+    assert tally["cost"] == 0.004
 
 
 def test_openrouter_request_carries_agent_session_id() -> None:
@@ -412,57 +222,6 @@ def test_openrouter_records_upstream_of_pre_stream_error() -> None:
         request_log._http_reply.reset(token)
     assert reply.upstream_provider == "InferenceNet"
     assert reply.upstream_error_type is None
-
-
-def test_request_timings_land_in_run_record() -> None:
-    started = datetime(2026, 10, 19, 12, 0, tzinfo=UTC)
-    event = request_log.LlmRequestEvent(
-        call_id="call-1",
-        route="litellm",
-        provider="openrouter",
-        model="openrouter/deepseek/deepseek-v4.1-flash",
-        api_host="openrouter.ai",
-        streaming=True,
-        outcome="success",
-        status_code=200,
-        provider_request_id=None,
-        response_id="gen-1",
-        error_type=None,
-        error_message=None,
-        started_at=started,
-        finished_at=started + timedelta(milliseconds=4200),
-        duration_ms=4200,
-        input_tokens=90_000,
-        output_tokens=600,
-        cached_input_tokens=85_000,
-        agent_id="agent-1",
-        time_to_first_token_ms=900,
-        details={"upstream_provider": "Together"},
-    )
-    state = ReportState.__new__(ReportState)
-    state.run_record = {}
-    try:
-        set_global_report_state(state)
-        record_llm_request(event)
-    finally:
-        set_global_report_state(None)
-
-    assert state.run_record["llm_requests"] == [
-        {
-            "started_at": "2026-10-19T12:00:00+00:00",
-            "agent_id": "agent-1",
-            "model": "openrouter/deepseek/deepseek-v4.1-flash",
-            "provider": "Together",
-            "outcome": "success",
-            "status": 200,
-            "duration_ms": 4200,
-            "ttft_ms": 900,
-            "input_tokens": 90_000,
-            "cached_tokens": 85_000,
-            "output_tokens": 600,
-            "retry_attempt": 0,
-        }
-    ]
 
 
 async def test_tool_call_timings_land_in_run_record() -> None:

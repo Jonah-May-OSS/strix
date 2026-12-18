@@ -8,7 +8,6 @@ import urllib.request
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
-from strix.interface.viewer.native import saved_data
 from strix.interface.viewer.server import serve
 
 
@@ -44,12 +43,6 @@ def test_server_can_bind_all_ipv4_interfaces(tmp_path: Path) -> None:
     finally:
         httpd.shutdown()
         httpd.server_close()
-
-
-def test_read_missing_artifacts_return_defaults(tmp_path: Path) -> None:
-    run_dir = _make_run(tmp_path, "empty", status="running", end_time=None)
-    assert json.loads(saved_data(run_dir, "vulnerabilities")) == []
-    assert json.loads(saved_data(run_dir, "report"))["markdown"] == ""
 
 
 def _get(url: str, *, cookie: str | None = None) -> tuple[int, str, bytes]:
@@ -101,7 +94,7 @@ def test_viewer_applies_native_event_projection(
         cookie = _session_cookie(url, token)
         assert _post(url, "/api/event", {"event": "cta_clicked"})[0] == 403
         assert not seen
-        for body in [
+        events: list[Mapping[str, object]] = [
             {"event": "cta_clicked", "cta": " pr_reviews ", "surface": "sidebar"},
             {"event": "cta_clicked", "cta": "customer_id", "surface": "internal.host"},
             {"event": "email_submitted", "purpose": "private", "code": "123456"},
@@ -110,7 +103,8 @@ def test_viewer_applies_native_event_projection(
             {"event": "feedback_submitted"},
             {"event": "not_a_real_event"},
             {"event": []},
-        ]:
+        ]
+        for body in events:
             assert _post(url, "/api/event", body, cookie=cookie)[0] == 204
         assert seen == [
             ("viewer_cta_clicked", {"cta": "pr_reviews", "surface": "sidebar"}),
@@ -201,11 +195,12 @@ def test_invalid_forms_rejected_by_real_worker(
     httpd, url, token = serve(run_dir, open_browser=False)
     try:
         cookie = _session_cookie(url, token)
-        for endpoint, fields, reason in [
+        cases: list[tuple[str, Mapping[str, object], str]] = [
             ("auth/otp/start", {"email": []}, "invalid_email"),
             ("auth/otp/verify", {"email": "x", "code": "  "}, "invalid_code"),
             ("feedback", {"email": "x", "message": 3}, "invalid_message"),
-        ]:
+        ]
+        for endpoint, fields, reason in cases:
             status, body = _post(url, f"/api/{endpoint}", fields, cookie=cookie)
             assert status == 400 and json.loads(body) == {"error": reason}
     finally:

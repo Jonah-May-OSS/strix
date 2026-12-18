@@ -441,6 +441,38 @@ The hydration probe ran five alternating pairs. Timing began immediately before 
 
 The accounting probe ran three alternating pairs. Run `"$driver" accounting` after the setup above. Rust creates a temporary home, supplies the synthetic records, validates the files and calculates medians. The Python probe imports the SDK, records 2,000 synthetic usage events across 16 IDs, includes one observed charge and provider entry per event, and checks the running cost. It times five warm full snapshots and seven warm publication calls after the initial write. It checks the persisted counts and files. The first Markdown generation is excluded from warm publication timings. No model calls or remote services were used.
 
+The current publication probe passes the live ledger containing all 2,000 events. Earlier publication timings used a prebuilt usage snapshot from Python. Measure both versions with the same workload before comparing save times.
+
+### Provider callback accounting
+
+The current probe includes a local provider billing callback on each of the 2,000 timed iterations. The earlier Windows table used already parsed provider counters and excluded that exchange.
+
+For a matched comparison under WSL Ubuntu, the earlier adapter also called `StreamReceipts.remember` inside the loop and passed its four decoded values to the ledger. The new adapter passes the Rust journal entry directly. Both used the same synthetic usage fields without a response ID. The medians below cover three fresh processes per version with the previous version measured first.
+
+| Measurement | Python assembled entry | Rust assembled entry |
+| --- | ---: | ---: |
+| Updates and running cost reads | 901.23 ms | 894.31 ms |
+| Host and worker RSS after updates | 115.39 MiB | 115.36 MiB |
+| Active journal | 136,787 bytes | 136,787 bytes |
+
+The timing difference was smaller than the run-to-run variation. RSS is a sample after the loop. These measurements do not demonstrate a material speed or memory improvement.
+
+### Cache size for unpriced SDK receipts
+
+The Rust receipt includes the agent ID, display name and model. The host must distinguish identical counters from different agents. With one cache entry, rotating through 16 agents forced a new preparation request on every update.
+
+The table shows medians of three paired runs of the accounting probe under WSL Ubuntu. Both configurations used the same release reporter and SDK adapter. Only the per-ledger LRU capacity changed. The probe alternated which size ran first.
+
+| Measurement | 1 entry | 32 entries |
+| --- | ---: | ---: |
+| 2,000 updates with running cost checks | 839.66 ms | 429.04 ms |
+| Combined resident memory after updates | 114.98 MiB | 115.26 MiB |
+| Full snapshot | 5.60 ms | 6.74 ms |
+| Publication | 22.97 ms | 20.44 ms |
+| Reload | 9.40 ms | 10.54 ms |
+
+This comparison isolates cache capacity within the new receipt format. The repeated synthetic inputs favor reuse. Priced requests, requests with a clock sample and payloads larger than 4 KiB bypass the cache. Resident memory includes the Python host and its child processes at the sampling point.
+
 ### Restoring saved usage
 
 The driver also records a separate full reload from disk. Each of six calls loads the saved run and all 100 findings, restores the ledger and checks the complete findings and usage records plus the zero process delta. The `reload_ms` field reports the median of the five warm calls. The `reloaded_mib` field samples the combined working set after validation, while the original and restored states are both resident.
@@ -453,7 +485,7 @@ The accounting probe restores the same 2,000-request record six times in each fr
 | Retained journal payload | 705,359 bytes | 92,884 bytes |
 | Combined resident memory after restore | 140.29 MiB | 133.56 MiB |
 
-Journal bytes count serialized payloads only. Resident memory is a sample of the host and its children after the last restore. It includes the SDK and previous publication work. It does not measure peak memory. Rebuild both the release reporter and benchmark driver before running the accounting probe.
+The driver reports the serialized recovery journal after the 2,000 updates as `active_journal_bytes` and the checkpoint after restoring the saved record as `journal_bytes`. These counts exclude Python object overhead. The active journal includes entries since the last compaction, so its size also depends on when compaction ran. Resident memory is a sample of the host and its children after the last restore. It includes the SDK and previous publication work. It does not measure peak memory. Rebuild both the release reporter and benchmark driver before running the accounting probe.
 
 ## Cached update notification
 
@@ -520,3 +552,24 @@ a median of 0.16 ms over 30 reads. Returning the MIME type and bytes separately
 reduced peak Python allocations during a read from 1,975,847 to 988,487 bytes
 (median of three separate tracemalloc samples). These measurements exclude
 browser transfer, process startup and the Rust child's memory.
+
+## Live coverage summary
+
+On Windows, the release worker and the Python implementation at `daead52f`
+returned equal summaries for the cases below. Each cell is the median of 15
+calls in milliseconds after warmup, alternating which implementation went
+first. One agent held all installed vulnerability skills. Each synthetic row
+used risk area "example", a numbered surface and outcome "no_issue_found".
+Both paths included installed skill discovery for nonempty inputs. The
+baseline received precomputed outcome counts. The Rust timings include the
+Rust extension and pipe round trip.
+
+| Rows | Python | Rust worker |
+| ---: | ---: | ---: |
+| 0 | 0.001 | 0.102 |
+| 10 | 22.725 | 22.229 |
+| 1,000 | 82.778 | 26.833 |
+
+These rows leave all classes unmatched, which requires checking the full
+ledger. Results may differ when matches occur early. The empty case pays
+for one worker exchange.

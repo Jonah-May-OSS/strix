@@ -22,51 +22,19 @@ def _stub_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-def _reports(*severities: str | None) -> list[dict[str, Any]]:
-    return [{"id": f"vuln-{i:04d}", "severity": sev} for i, sev in enumerate(severities, 1)]
+def test_gate_forwards_only_severities(monkeypatch: pytest.MonkeyPatch) -> None:
+    from strix.report import writer  # noqa: PLC0415
 
+    exchange = writer.record_exchange
 
-def test_no_findings_never_fail() -> None:
-    assert not cli_main.findings_fail_build([], None)
-    assert not cli_main.findings_fail_build([], "info")
+    def capture(request: bytes, *, timeout: int) -> bytes:
+        assert b"private" not in request
+        return exchange(request, timeout=timeout)
 
-
-@pytest.mark.parametrize("severity", ["critical", "high", "medium", "low", "info", "none"])
-def test_without_threshold_any_finding_fails(severity: str) -> None:
-    assert cli_main.findings_fail_build(_reports(severity), None)
-
-
-@pytest.mark.parametrize(
-    ("fail_on", "severity", "expected"),
-    [
-        ("high", "critical", True),
-        ("high", "high", True),
-        ("high", "medium", False),
-        ("high", "low", False),
-        ("high", "info", False),
-        ("critical", "high", False),
-        ("critical", "critical", True),
-        ("info", "info", True),
-        ("info", "low", True),
-        ("medium", "HIGH", True),
-        ("medium", " Low ", False),
-    ],
-)
-def test_threshold_compares_severity(fail_on: str, severity: str, expected: bool) -> None:
-    assert cli_main.findings_fail_build(_reports(severity), fail_on) is expected
-
-
-def test_one_finding_at_threshold_fails_a_mixed_run() -> None:
-    assert cli_main.findings_fail_build(_reports("info", "low", "high"), "high")
-
-
-@pytest.mark.parametrize("severity", ["severe", "", None])
-def test_unrecognized_severity_fails_closed(severity: str | None) -> None:
-    assert cli_main.findings_fail_build(_reports(severity), "critical")
-
-
-def test_none_severity_passes_any_threshold() -> None:
-    assert not cli_main.findings_fail_build(_reports("none"), "info")
+    monkeypatch.setattr(writer, "record_exchange", capture)
+    row = {"severity": "low", "description": "private"}
+    assert not cli_main.findings_fail_build([row], "high")
+    assert cli_main.findings_fail_build([row, {}], "high")
 
 
 def test_parse_fail_on_is_case_insensitive(monkeypatch: pytest.MonkeyPatch) -> None:

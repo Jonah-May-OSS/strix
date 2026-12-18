@@ -432,6 +432,35 @@ mod tests {
     }
 
     #[test]
+    fn legacy_delivery_rejects_invalid_saved_findings_before_sending() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("invalid-report-{}", std::process::id()));
+        fs::create_dir(&root)?;
+        let auth_path = root.join("viewer-auth.json");
+        fs::write(
+            &auth_path,
+            serde_json::to_vec(&json!({
+                "email":"example@example.invalid","token":"fixture",
+                "verified_at":"2099-01-01T00:00:00Z","relay":"https://example.invalid"
+            }))?,
+        )?;
+        fs::write(
+            root.join("run.json"),
+            r#"{"status":"completed","end_time":"now"}"#,
+        )?;
+        for invalid in ["[{}] trailing", "[", "null"] {
+            fs::write(root.join("vulnerabilities.json"), invalid)?;
+            let request = Request {
+                app_url: "https://example.invalid".into(),
+                auth_path: auth_path.clone(),
+                strict: true,
+            };
+            assert!(deliver(&root, request, |_, _, _| panic!("unexpected relay call")).is_err());
+        }
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
     fn only_ciphertext_reaches_relay() {
         let root = std::env::temp_dir().join(format!("private-report-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
@@ -466,8 +495,6 @@ mod tests {
             "reverify"
         );
         let source = root.join("vulnerabilities.json");
-        fs::write(&source, "[{}] trailing").unwrap();
-        assert!(deliver(&root, request(), |_, _, _| panic!()).is_err());
         fs::write(source, include_bytes!("../example.json")).unwrap();
         let mut captured = vec![];
         let result = deliver(&root, request(), |url, strict, body| {

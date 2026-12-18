@@ -32,34 +32,6 @@ def _run(code: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-def test_strix_report_does_not_import_the_agents_graph() -> None:
-    result = _run(
-        """
-        import sys
-
-        import strix.report
-
-        agents_modules = [m for m in sys.modules if m == "agents" or m.startswith("agents.")]
-        assert not agents_modules, agents_modules
-        assert "strix.report.dedupe" not in sys.modules
-        """
-    )
-    assert result.returncode == 0, result.stderr
-
-
-def test_check_duplicate_resolves_lazily() -> None:
-    result = _run(
-        """
-        import strix.report
-        from strix.report import check_duplicate
-        from strix.report.dedupe import check_duplicate as direct
-
-        assert strix.report.check_duplicate is direct is check_duplicate
-        """
-    )
-    assert result.returncode == 0, result.stderr
-
-
 def test_wait_for_import_warmup_lets_main_thread_import_the_agents_graph() -> None:
     result = _run(
         """

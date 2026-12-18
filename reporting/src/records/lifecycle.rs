@@ -1,8 +1,96 @@
-//! Persisted report transitions. The host supplies the wall clock and retains
+//! Persisted report transitions. The host supplies the monotonic clock and retains
 //! runtime handles. Return patches so unrelated run fields stay untouched.
 use crate::render;
 use serde::Deserialize;
 use serde_json::{json, Value};
+
+fn utc_now() -> String {
+    let now = time::OffsetDateTime::now_utc();
+    format!(
+        "{}T{:02}:{:02}:{:02}.{:06}+00:00",
+        now.date(),
+        now.hour(),
+        now.minute(),
+        now.second(),
+        now.microsecond()
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Initial {
+    run_name: Option<String>,
+    auth_mode: String,
+}
+
+impl Initial {
+    fn base(self) -> crate::Result<Value> {
+        let id = match self.run_name.as_deref().filter(|s| !s.is_empty()) {
+            Some(name) => name.to_owned(),
+            None => {
+                let mut bytes = [0; 4];
+                getrandom::fill(&mut bytes).map_err(|_| "no run identifier entropy")?;
+                format!("run-{:08x}", u32::from_le_bytes(bytes))
+            }
+        };
+        Ok(
+            json!({"run_id":id, "run_name":self.run_name,"start_time":utc_now(),"end_time":null,
+            "status":"running","auth_mode":self.auth_mode,"targets_info":[]}),
+        )
+    }
+
+    pub(super) fn record(self) -> crate::Result<Value> {
+        let mut record = self.base()?;
+        record["llm_usage"] = crate::usage::ledger::empty_record()?;
+        Ok(record)
+    }
+}
+
+/// The initial on-disk record predates SDK accounting. Keep nested numbers
+/// verbatim and never merge arbitrary CLI flags into the public document.
+pub(super) fn prepare(header: &str, options: &str) -> crate::Result<String> {
+    use serde_json::value::{to_raw_value, RawValue};
+    use std::collections::BTreeMap;
+
+    let initial: Initial = serde_json::from_str(header)?;
+    let mut record = BTreeMap::new();
+    for (key, value) in initial.base()?.as_object().ok_or("invalid record header")? {
+        record.insert(key.clone(), to_raw_value(value)?);
+    }
+    let mut fields: BTreeMap<String, Box<RawValue>> = serde_json::from_str(options)?;
+    for key in [
+        "targets_info",
+        "scan_mode",
+        "instruction",
+        "non_interactive",
+        "scope_mode",
+        "diff_base",
+    ] {
+        record.insert(
+            key.to_owned(),
+            fields.remove(key).ok_or_else(|| format!("missing {key}"))?,
+        );
+    }
+    for (key, fallback) in [
+        ("user_instruction", Value::Null),
+        ("local_sources", json!([])),
+        ("workspace_files", json!([])),
+        ("workspace_mount", Value::Null),
+        ("diff_scope", json!({"active":false})),
+    ] {
+        record.insert(
+            key.to_owned(),
+            match fields.remove(key) {
+                Some(value) => value,
+                None => to_raw_value(&fallback)?,
+            },
+        );
+    }
+    if !fields.is_empty() {
+        return Err("unexpected run metadata".into());
+    }
+    Ok(serde_json::to_string(&record)?)
+}
 
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
@@ -16,18 +104,17 @@ pub(super) enum Change {
         previous: Value,
         rows: Value,
     },
-    UsageDeadline {
-        started_ns: u64,
-        finished_ns: u64,
-    },
     Close {
         current: Option<String>,
         status: Option<String>,
         complete: bool,
         end_time: Option<String>,
+        #[serde(default = "utc_now")]
         now: String,
     },
     Finalize {
+        #[serde(default = "utc_now")]
+        now: String,
         sections: [String; 4],
     },
 }
@@ -70,17 +157,6 @@ impl Change {
                 previous,
                 strix_viewer::roster::status(&rows),
             ),
-            Self::UsageDeadline {
-                started_ns,
-                finished_ns,
-            } => {
-                // Allow at most one usage-only publication per five seconds.
-                // Expensive publications get twenty times their full wall time
-                // off, including host serialization, queueing and disk writes.
-                let elapsed = finished_ns.saturating_sub(started_ns);
-                let interval = elapsed.saturating_mul(20).max(5_000_000_000);
-                json!({"deadline_ns":finished_ns.saturating_add(interval)})
-            }
             Self::Close {
                 current,
                 status,
@@ -104,12 +180,14 @@ impl Change {
                 json!({"status":status,"end_time":end_time.unwrap_or(now)})
             }
             Self::Finalize {
+                now,
                 sections: [summary, method, analysis, recommendations],
             } => {
                 let results = json!({"scan_completed":true,"success":true,
                     "executive_summary":summary.trim(),"methodology":method.trim(),
                     "technical_analysis":analysis.trim(),"recommendations":recommendations.trim()});
-                json!({"markdown":render::sections(&results),"results":results})
+                json!({"markdown":render::sections(&results),
+                    "record":{"scan_results":results,"end_time":now,"status":"completed"}})
             }
         }
     }
@@ -165,32 +243,6 @@ mod tests {
     }
 
     #[test]
-    fn usage_deadline_is_measured_from_completion_and_widens_for_slow_saves() {
-        let deadline = |started_ns, finished_ns| {
-            Change::UsageDeadline {
-                started_ns,
-                finished_ns,
-            }
-            .patch()["deadline_ns"]
-                .as_u64()
-                .unwrap()
-        };
-        let start = 3_000_000_000;
-        for (elapsed, interval) in [
-            (0, 5_000_000_000),
-            (250_000_000, 5_000_000_000),
-            (250_000_001, 5_000_000_020),
-            (60_000_000_000, 1_200_000_000_000),
-        ] {
-            let end = start + elapsed;
-            assert_eq!(deadline(start, end), end + interval);
-        }
-        assert_eq!(deadline(start, 1), 5_000_000_001);
-        assert_eq!(deadline(0, u64::MAX), u64::MAX);
-        assert_eq!(deadline(u64::MAX, u64::MAX), u64::MAX);
-    }
-
-    #[test]
     fn cleanup_preserves_terminal_states_and_first_timestamp() {
         let close = |current: &str, status: &str, complete, end: Option<&str>| {
             Change::Close {
@@ -222,13 +274,16 @@ mod tests {
     #[test]
     fn persisted_sections_match_restored_markdown() {
         let doc = Change::Finalize {
+            now: "now".into(),
             sections: ["  Résumé\n", " Method ", "\nAnalysis", "  Recommendation "]
                 .map(String::from),
         }
         .patch();
-        let results = doc["results"].clone();
+        assert_eq!(doc["record"]["end_time"], "now");
+        assert_eq!(doc["record"]["status"], "completed");
+        let results = &doc["record"]["scan_results"];
         assert_eq!(
-            results,
+            *results,
             json!({"executive_summary":"Résumé","methodology":"Method","technical_analysis":"Analysis","recommendations":"Recommendation","success":true,"scan_completed":true})
         );
         assert!(doc["markdown"]
@@ -237,15 +292,74 @@ mod tests {
             .starts_with("# Executive Summary\n\nRésumé\n"));
         let fixture = super::super::tests::Fixture::new();
         let file = fixture.0.join("run.json");
-        std::fs::write(&file, json!({"scan_results":results}).to_string()).unwrap();
-        let restored: Value = serde_json::from_str(
-            super::super::snapshot(&file)
-                .unwrap()
-                .split_once('\t')
-                .unwrap()
-                .1,
-        )
-        .unwrap();
+        std::fs::write(&file, doc["record"].to_string()).unwrap();
+        let restored: Value =
+            serde_json::from_str(&super::super::snapshot(&file).unwrap()).unwrap();
         assert_eq!(restored["markdown"], doc["markdown"]);
+    }
+
+    #[test]
+    fn initial_record_has_canonical_empty_billing_and_utc_time() -> crate::Result<()> {
+        use time::format_description::well_known::Rfc3339;
+        for name in [None, Some(""), Some("sample")] {
+            let record = Initial {
+                run_name: name.map(str::to_owned),
+                auth_mode: "subscription".into(),
+            }
+            .record()?;
+            assert_eq!(record["run_name"], json!(name));
+            if name == Some("sample") {
+                assert_eq!(record["run_id"], "sample");
+            } else {
+                let id = record["run_id"]
+                    .as_str()
+                    .unwrap()
+                    .strip_prefix("run-")
+                    .unwrap();
+                assert_eq!(id.len(), 8);
+                assert!(id.bytes().all(|b| b.is_ascii_hexdigit()));
+            }
+            assert_eq!(record["status"], "running");
+            assert_eq!(record["auth_mode"], "subscription");
+            assert_eq!(record["targets_info"], json!([]));
+            assert!(record["end_time"].is_null());
+            let start =
+                time::OffsetDateTime::parse(record["start_time"].as_str().unwrap(), &Rfc3339)?;
+            assert!(start.offset().is_utc());
+            let mut output = Vec::new();
+            crate::usage::ledger::Worker::default().reply(
+                "{\"id\":\"test\",\"offset\":0,\"mode\":\"record\",\"subscription\":true}\t",
+                &mut output,
+            )?;
+            assert_eq!(
+                record["llm_usage"],
+                serde_json::from_slice::<Value>(&output)?
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn prepared_record_defaults_and_raw_metadata() -> crate::Result<()> {
+        let header = r#"{"run_name":"example","auth_mode":"metered"}"#;
+        let fields = r#"{"targets_info":[{"n":184467440737095516170}],"scan_mode":"quick","instruction":"full","non_interactive":true,"scope_mode":"auto","diff_base":null}"#;
+        let text = prepare(header, fields)?;
+        assert!(text.contains("184467440737095516170"));
+        let row: Value = serde_json::from_str(&text)?;
+        assert_eq!(row["run_name"], row["run_id"]);
+        assert_eq!(row["run_id"], "example");
+        assert_eq!(row["status"], "running");
+        assert_eq!(row["auth_mode"], "metered");
+        assert_eq!(row["diff_scope"], json!({"active":false}));
+        assert_eq!(row["local_sources"], json!([]));
+        assert_eq!(row["workspace_files"], json!([]));
+        assert!(row.get("llm_usage").is_none());
+        assert_eq!(row.get("workspace_mount"), Some(&Value::Null));
+        assert_eq!(row.get("user_instruction"), Some(&Value::Null));
+        assert!(prepare(header, "{}").is_err());
+        let mut extra: Value = serde_json::from_str(fields)?;
+        extra["status"] = json!("completed");
+        assert!(prepare(header, &extra.to_string()).is_err());
+        Ok(())
     }
 }

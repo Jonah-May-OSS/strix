@@ -143,7 +143,7 @@ pub(super) struct Provider {
     missed_tokens: u64,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct Call {
     provider: String,
     input: u64,

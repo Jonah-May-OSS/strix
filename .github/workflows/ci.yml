@@ -45,6 +45,19 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - run: cargo build --locked --manifest-path reporting/Cargo.toml
+      - name: Test the Rust report package against the installed SDK
+        env:
+          STRIX_TELEMETRY: '0'
+          LITELLM_LOCAL_MODEL_COST_MAP: 'True'
+        run: |
+          export STRIX_REPORT_BIN="$PWD/reporting/target/debug/strix-report"
+          export PYO3_PYTHON="$PWD/.venv/bin/python"
+          export PYTHONPATH="$PWD:$("$PYO3_PYTHON" -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
+          export CARGO_TARGET_DIR="$PWD/reporting/target/bindings"
+          cd strix/report
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked -- --test-threads=1
       - run: STRIX_REPORT_BIN="$PWD/reporting/target/debug/strix-report" uv run --frozen pytest -q
 
   standalone-report:
@@ -124,6 +137,7 @@ jobs:
           names = zipfile.ZipFile(wheel).namelist()
           assert "strix/bin/strix-tui" in names, names
           assert "strix/bin/strix-report" in names, names
+          assert [n for n in names if n.startswith("strix/report/")] == ["strix/report/__init__.abi3.so"]
           assert "strix/bin/DEJAVU-LICENSE.txt" in names, names
           assert not any(name.startswith("strix/interface/viewer/static/") for name in names)
           assert not any(name.startswith("strix/interface/viewer/frontend/") for name in names)
@@ -144,6 +158,8 @@ jobs:
         run: |
           cd /tmp
           strix-smoke/bin/python - <<'PY'
+          from strix.report import ReportState
+          assert ReportState("smoke").get_total_llm_cost() == 0
           from strix.interface.viewer.native import ReportReader
           reader = ReportReader()
           try:

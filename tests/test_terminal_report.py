@@ -11,15 +11,6 @@ from strix.interface.viewer import native as reporter
 from strix.report.writer import reporter_path
 
 
-def test_finding_text_is_literal() -> None:
-    rendered = utils.format_vulnerability_report(
-        {"title": "[bold]demo[/]\x1b[2J", "severity": "high", "remediation_steps": ["A", "B"]}
-    )
-    assert r"[bold]demo[/]\x1b[2J" in rendered.plain
-    assert "Remediation\nA\nB" in rendered.plain
-    assert rendered.spans
-
-
 def test_status_snapshots_do_not_share_mutable_text(monkeypatch: pytest.MonkeyPatch) -> None:
     details = {"cached_tokens": 88, "metadata": "private metadata"}
     usage = {
@@ -72,3 +63,18 @@ def test_statistics_worker_reuses_restarts_and_closes() -> None:
         pipe.close()
     assert replacement.poll() is not None
     assert pipe.process is None
+
+
+def test_startup_and_statistics_share_one_usage_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
+    state = SimpleNamespace(
+        run_record={"auth_mode": "metered"},
+        get_total_llm_usage=Mock(side_effect=[{"requests": 0}, {"requests": 1}]),
+        vulnerability_reports=[],
+    )
+    settings = SimpleNamespace(llm=SimpleNamespace(model="sample", effort_models=[]))
+    monkeypatch.setattr(utils, "load_settings", lambda: settings)
+    assert utils.build_live_stats_text(state, startup_phase="Starting").plain.startswith(
+        "Starting...\n\nModel "
+    )
+    assert "Starting..." not in utils.build_live_stats_text(state, startup_phase="Starting").plain
+    assert state.get_total_llm_usage.call_count == 2

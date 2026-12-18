@@ -9,7 +9,6 @@ import contextlib
 import logging
 import sys
 from pathlib import Path
-from typing import Any
 
 from rich.console import Console
 from rich.panel import Panel
@@ -18,7 +17,6 @@ from rich.text import Text
 from strix.config import codex, load_settings, persist_current
 from strix.core.paths import RUNS_DIR_NAME, run_dir_for
 from strix.interface.cli_args import (
-    FAIL_ON_SEVERITIES,
     ResumeError,
     load_resume_state,
     parse_arguments,
@@ -53,6 +51,7 @@ from strix.interface.utils import (
     build_final_stats_text,
 )
 from strix.llm.warmup import start_import_warmup, wait_for_import_warmup
+from strix.report.writer import findings_fail_build
 from strix.telemetry import posthog, report_error, scarf, set_scan_phase
 from strix.telemetry.logging import setup_console_logging
 
@@ -270,30 +269,6 @@ def display_completion_message(args: argparse.Namespace, results_path: Path) -> 
     console.print()
     if not args.non_interactive:
         notify_update(console)
-
-
-def findings_fail_build(reports: list[dict[str, Any]], fail_on: str | None) -> bool:
-    """Whether headless findings should exit 2 under the ``--fail-on`` threshold.
-
-    With no threshold any finding fails. Otherwise a finding fails when its
-    severity is at or above the threshold. A severity outside the known scale
-    fails too, so a gate never passes on a value it cannot rank. ``none`` is a
-    known level below ``info`` and only fails without a threshold.
-    """
-    if not reports:
-        return False
-    if fail_on is None:
-        return True
-    threshold = FAIL_ON_SEVERITIES.index(fail_on)
-    for report in reports:
-        severity = str(report.get("severity") or "").strip().lower()
-        if severity == "none":
-            continue
-        if severity not in FAIL_ON_SEVERITIES:
-            return True
-        if FAIL_ON_SEVERITIES.index(severity) <= threshold:
-            return True
-    return False
 
 
 def _print_error_panel(title: str, message: str) -> None:

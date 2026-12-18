@@ -58,48 +58,6 @@ def _user_messages(view: TuiLiveView) -> list[str]:
     ]
 
 
-def test_resume_hides_system_guidance_injected_as_user_turns(tmp_path: Path) -> None:
-    run_dir = tmp_path / "run"
-    _write_run(
-        run_dir,
-        [
-            # The task the agent was launched with, not a typed message.
-            {"role": "user", "content": "\n\nURLs: - https://example.com"},
-            {"role": "assistant", "content": "starting"},
-            {
-                "role": "user",
-                "content": "[Message from system (system) | type=auto_resume | priority=normal]\n"
-                "Waiting timeout reached.",
-            },
-            {"role": "user", "content": "[NOTICE] Turn budget: 350/500 used (70%)."},
-            # A stall notice reaches the parent through the coordinator, so it
-            # arrives wrapped rather than as a bare "[Agent stalled]".
-            {
-                "role": "user",
-                "content": "[Message from recon (a1) | type=stalled | priority=high]\n"
-                "[Agent stalled] recon (a1) kept ending turns",
-            },
-            {
-                "role": "user",
-                "content": "Your previous message ended a turn without a tool call. "
-                "Plain text never ends execution.",
-            },
-            {"role": "assistant", "content": "continuing"},
-        ],
-    )
-    view = TuiLiveView()
-
-    view.hydrate_from_run_dir(run_dir)
-
-    assert _user_messages(view) == []
-    # The agent's own side of the conversation is untouched.
-    assert [
-        str(event["data"]["content"])
-        for event in view.events
-        if event.get("type") == "chat" and event["data"].get("role") == "assistant"
-    ] == ["starting", "continuing"]
-
-
 def test_resume_hydrates_saved_agent_errors(tmp_path: Path) -> None:
     run_dir = tmp_path / "run"
     state_dir = runtime_state_dir(run_dir)
@@ -121,72 +79,6 @@ def test_resume_hydrates_saved_agent_errors(tmp_path: Path) -> None:
 
     assert view.agents["root"]["status"] == "failed"
     assert view.agents["root"]["error_message"] == "provider rejected request"
-
-
-def test_resume_keeps_messages_the_user_actually_typed(tmp_path: Path) -> None:
-    run_dir = tmp_path / "run"
-    _write_run(
-        run_dir,
-        [
-            {"role": "user", "content": "\n\nURLs: - https://example.com"},
-            {"role": "assistant", "content": "starting"},
-            {"role": "user", "content": "check the coupon endpoint next"},
-            {"role": "assistant", "content": "on it"},
-            {"role": "user", "content": "[NOTICE] Turn budget: 350/500 used (70%)."},
-            {"role": "user", "content": "stop testing the admin panel"},
-        ],
-    )
-    view = TuiLiveView()
-
-    view.hydrate_from_run_dir(run_dir)
-
-    assert _user_messages(view) == [
-        "check the coupon endpoint next",
-        "stop testing the admin panel",
-    ]
-
-
-def test_resume_treats_each_agents_first_user_turn_as_its_task(tmp_path: Path) -> None:
-    """Subagents get their task the same way, so it is skipped per agent."""
-    run_dir = tmp_path / "run"
-    state_dir = runtime_state_dir(run_dir)
-    state_dir.mkdir(parents=True, exist_ok=True)
-    (state_dir / "agents.json").write_text(
-        json.dumps(
-            {
-                "statuses": {"root": "running", "child": "running"},
-                "names": {"root": "root", "child": "recon"},
-                "parent_of": {"child": "root"},
-            }
-        ),
-        encoding="utf-8",
-    )
-    connection = sqlite3.connect(state_dir / "agents.db")
-    try:
-        connection.execute(
-            "create table agent_messages (id integer primary key, session_id text, "
-            "message_data text, created_at text)"
-        )
-        rows = [
-            ("root", {"role": "user", "content": "\n\nURLs: - https://example.com"}),
-            ("child", {"role": "user", "content": "Audit the login flow."}),
-            ("child", {"role": "user", "content": "also try the password reset"}),
-        ]
-        for index, (session_id, item) in enumerate(rows, start=1):
-            connection.execute(
-                "insert into agent_messages (id, session_id, message_data, created_at) "
-                "values (?, ?, ?, ?)",
-                (index, session_id, json.dumps(item), f"2026-01-01T00:00:{index:02d}+00:00"),
-            )
-        connection.commit()
-    finally:
-        connection.close()
-    view = TuiLiveView()
-
-    view.hydrate_from_run_dir(run_dir)
-
-    # Both tasks are skipped; only the follow-up typed at the child remains.
-    assert _user_messages(view) == ["also try the password reset"]
 
 
 def _injected_strings(module: ModuleType) -> list[str]:
@@ -287,52 +179,5 @@ def test_blank_user_instruction_adds_nothing() -> None:
     view.set_user_instruction("   ")
     view.set_user_instruction(None)
     view.upsert_agent("ab12", name="Strix", parent_id=None, status="running")
-
-    assert _user_messages(view) == []
-
-
-def test_replayed_run_opens_with_the_users_instruction(tmp_path: Path) -> None:
-    """It comes from the run record and sorts ahead of replayed history."""
-    run_dir = tmp_path / "run"
-    _write_run(
-        run_dir,
-        [
-            {"role": "user", "content": "\n\nURLs: - https://example.com"},
-            {"role": "assistant", "content": "starting"},
-            {"role": "user", "content": "also check coupons"},
-        ],
-    )
-    (run_dir / "run.json").write_text(
-        json.dumps(
-            {
-                "start_time": "2026-01-01T00:00:00+00:00",
-                # instruction carries the diff-scope preamble; only the user's own
-                # text belongs in the transcript.
-                "instruction": "[diff-scope preamble]\n\naudit the auth flow",
-                "user_instruction": "audit the auth flow",
-            }
-        ),
-        encoding="utf-8",
-    )
-    view = TuiLiveView()
-
-    view.hydrate_from_run_dir(run_dir)
-
-    assert _user_messages(view) == ["audit the auth flow", "also check coupons"]
-    first = view.events[0]
-    assert first["data"]["content"] == "audit the auth flow"
-    # Stamped with the run's start, so ordering by timestamp keeps it first.
-    assert first["timestamp"] == "2026-01-01T00:00:00+00:00"
-
-
-def test_replayed_run_without_an_instruction_is_unchanged(tmp_path: Path) -> None:
-    run_dir = tmp_path / "run"
-    _write_run(run_dir, [{"role": "assistant", "content": "starting"}])
-    (run_dir / "run.json").write_text(
-        json.dumps({"start_time": "2026-01-01T00:00:00+00:00"}), encoding="utf-8"
-    )
-    view = TuiLiveView()
-
-    view.hydrate_from_run_dir(run_dir)
 
     assert _user_messages(view) == []

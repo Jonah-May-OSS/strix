@@ -94,9 +94,9 @@ fn snapshot(root: &Path, names: &[&str]) -> Result<Vec<Option<Stamp>>> {
 }
 
 /// Check the same file set for the private viewer and the public replay reader.
-pub fn transcript_version(root:&Path, hashes:&RandomState)->Result<u64> {
-    let root=root.canonicalize()?;
-    Ok(hashes.hash_one((&root,snapshot(&root,TRANSCRIPT)?)))
+pub fn transcript_version(root: &Path, hashes: &RandomState) -> Result<u64> {
+    let root = root.canonicalize()?;
+    Ok(hashes.hash_one((&root, snapshot(&root, TRANSCRIPT)?)))
 }
 
 fn read(root: &Path, name: &str) -> Result<String> {
@@ -148,7 +148,7 @@ fn document(root: &Path, kind: &str, missing: bool) -> Result<Value> {
     let data = match kind {
         "report" => json!({"markdown":read(root,REPORT)?}),
         "runtime" => {
-            let record:Value=serde_json::from_str(&read(root,RUN)?)?;
+            let record: Value = serde_json::from_str(&read(root, RUN)?)?;
             json!({"running":record["status"]=="running"})
         }
         _ if missing => json!({"finished":false}),
@@ -178,12 +178,16 @@ fn state_label(data: &Value) -> String {
 }
 
 /// Resolve the launch banner without sending the full record to the CLI.
-pub fn display_state(root:&Path)->Result<(bool,&'static str)> {
-    let before=snapshot(root,&[RUN])?;
-    if before[0].is_none(){return Err("missing run record".into());}
-    let data=summary_with_graph(root,false)?;
-    if snapshot(root,&[RUN])?!=before {return Err("report changed".into());}
-    Ok((data["finished"]==true,state_name(&data)))
+pub fn display_state(root: &Path) -> Result<(bool, &'static str)> {
+    let before = snapshot(root, &[RUN])?;
+    if before[0].is_none() {
+        return Err("missing run record".into());
+    }
+    let data = summary_with_graph(root, false)?;
+    if snapshot(root, &[RUN])? != before {
+        return Err("report changed".into());
+    }
+    Ok((data["finished"] == true, state_name(&data)))
 }
 
 /// Return only the requested saved artifact. Session checks belong to the caller.
@@ -268,7 +272,7 @@ pub fn pages(
             match request.resolve() {
                 Ok(q) => reader.request(q, &mut out, &history)?,
                 Err(status) => {
-                    writeln!(out,"error\t{status}")?;
+                    writeln!(out, "error\t{status}")?;
                     out.flush()?;
                 }
             }
@@ -292,21 +296,26 @@ pub struct PageReader {
     cached: PageCache,
 }
 
-    #[derive(serde::Deserialize)]
-    #[serde(deny_unknown_fields)]
-    pub struct Query {
-        pub root: PathBuf,
-        pub page: Option<usize>,
-        pub selected: Option<String>,
-        pub kind: Option<String>,
-        #[serde(default)]
-        pub conditional: bool,
-        pub previous: Option<String>,
-    }
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Query {
+    pub root: PathBuf,
+    pub page: Option<usize>,
+    pub selected: Option<String>,
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub conditional: bool,
+    pub previous: Option<String>,
+}
 
 impl PageReader {
-    pub fn request(&mut self, q: Query, mut out: impl Write, history: impl Fn(&Path,bool)->Result<Value>) -> Result<()> {
-        let Self {hashes,cached}=self;
+    pub fn request(
+        &mut self,
+        q: Query,
+        mut out: impl Write,
+        history: impl Fn(&Path, bool) -> Result<Value>,
+    ) -> Result<()> {
+        let Self { hashes, cached } = self;
         let kind = q.kind.as_deref().unwrap_or("findings");
         // A snapshot never accepts a filename. Keep the old page-only request
         // shape so an older viewer can still read pages from a newer binary.
@@ -399,7 +408,7 @@ pub fn session_asset(path: &str) -> Option<(&'static str, &'static [u8])> {
         "woff2" => "font/woff2",
         _ => "application/octet-stream",
     };
-    Some((mime,file.contents()))
+    Some((mime, file.contents()))
 }
 
 fn header(name: &str, value: &str) -> Header {
@@ -413,31 +422,42 @@ const CSP: &str = concat!(
 
 /// Shared by the saved-run server and the embedded application.
 /// The offline evidence viewer additionally restricts resource origins.
-pub const SESSION_HEADERS: [(&str,&str);5] = [
-    ("Cache-Control","private, no-store"),
-    ("Referrer-Policy","no-referrer"),
-    ("X-Content-Type-Options","nosniff"),
-    ("X-Frame-Options","DENY"),
-    ("Content-Security-Policy","frame-ancestors 'none'; base-uri 'none'"),
+pub const SESSION_HEADERS: [(&str, &str); 5] = [
+    ("Cache-Control", "private, no-store"),
+    ("Referrer-Policy", "no-referrer"),
+    ("X-Content-Type-Options", "nosniff"),
+    ("X-Frame-Options", "DENY"),
+    (
+        "Content-Security-Policy",
+        "frame-ancestors 'none'; base-uri 'none'",
+    ),
 ];
 
-pub fn session_reply(status: u16, mime: &str, body: impl Into<Vec<u8>>) -> Response<Cursor<Vec<u8>>> {
-    secured(status,mime,body,None)
+pub fn session_reply(
+    status: u16,
+    mime: &str,
+    body: impl Into<Vec<u8>>,
+) -> Response<Cursor<Vec<u8>>> {
+    secured(status, mime, body, None)
 }
 
-fn secured(status:u16,mime:&str,body:impl Into<Vec<u8>>,csp:Option<&str>) -> Reply {
-    let mut response=Response::from_data(body)
+fn secured(status: u16, mime: &str, body: impl Into<Vec<u8>>, csp: Option<&str>) -> Reply {
+    let mut response = Response::from_data(body)
         .with_status_code(status)
         .with_header(header("Content-Type", mime));
-    for (name,value) in SESSION_HEADERS {
-        let value = if name == "Content-Security-Policy" {csp.unwrap_or(value)} else {value};
-        response.add_header(header(name,value));
+    for (name, value) in SESSION_HEADERS {
+        let value = if name == "Content-Security-Policy" {
+            csp.unwrap_or(value)
+        } else {
+            value
+        };
+        response.add_header(header(name, value));
     }
     response
 }
 
 fn reply(status: u16, mime: &str, body: impl Into<Vec<u8>>) -> Reply {
-    secured(status,mime,body,Some(CSP))
+    secured(status, mime, body, Some(CSP))
 }
 
 fn empty(status: u16) -> Reply {
@@ -503,7 +523,9 @@ impl Viewer {
         for (key, v) in form_urlencoded::parse(query.as_bytes()) {
             match (path, key.as_ref()) {
                 ("/api/findings", "page") => {
-                    let Some(n) = browser::number(&v) else { return Ok(empty(400)); };
+                    let Some(n) = browser::number(&v) else {
+                        return Ok(empty(400));
+                    };
                     page = n;
                 }
                 ("/api/findings", "selected") => selected = Some(v.into_owned()),
@@ -589,6 +611,107 @@ mod page_tests {
 
     fn read(cache: &mut PageCache, path: &Path, page: usize, id: Option<&str>) -> Result<Value> {
         cache.read(path, &stamp(path)?, page, id)
+    }
+
+    fn conditional(
+        reader: &mut PageReader,
+        root: &Path,
+        mut args: Value,
+        previous: &str,
+    ) -> Result<(String, Value)> {
+        args["root"] = json!(root);
+        args["conditional"] = json!(true);
+        args["previous"] = json!(previous);
+        let mut out = Vec::new();
+        reader.request(
+            serde_json::from_value(args)?,
+            &mut out,
+            |_, _| unreachable!(),
+        )?;
+        let frame = std::str::from_utf8(&out)?.strip_suffix('\n').unwrap();
+        let (tag, body) = frame.split_once('\t').unwrap();
+        assert_eq!(body.is_empty(), tag == previous);
+        Ok((
+            tag.to_owned(),
+            if body.is_empty() {
+                Value::Null
+            } else {
+                serde_json::from_str(body)?
+            },
+        ))
+    }
+
+    #[test]
+    fn validators_track_page_selection_replacement_and_deletion() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("page-validators-{}", std::process::id()));
+        fs::create_dir(&root)?;
+        let path = root.join(FINDINGS);
+        let mut reader = PageReader::default();
+        let mut page = |number: usize, id: &str, prev: &str| {
+            conditional(
+                &mut reader,
+                &root,
+                json!({"page":number,"selected":id}),
+                prev,
+            )
+        };
+        fs::write(&path, "invalid")?;
+        assert!(page(1, "a", "").is_err());
+        let replace = |title: &str| -> Result<()> {
+            let tmp = root.join("new.json");
+            fs::write(
+                &tmp,
+                serde_json::to_vec_pretty(
+                    &json!([{"id":"a","title":title},{"id":"b","title":"second"}]),
+                )?,
+            )?;
+            fs::rename(tmp, &path)?;
+            Ok(())
+        };
+        replace("before")?;
+        let (tag, first) = page(1, "a", "")?;
+        assert_eq!(first["detail"]["title"], "before");
+        assert_eq!(page(1, "a", &tag)?, (tag.clone(), Value::Null));
+        assert_eq!(page(1, "b", &tag)?.1["detail"]["id"], "b");
+        assert_ne!(page(2, "a", &tag)?.0, tag);
+        replace("change")?;
+        let (changed, body) = page(1, "a", &tag)?;
+        assert_eq!(body["detail"]["title"], "change");
+        fs::remove_file(path)?;
+        assert_eq!(page(1, "a", &changed)?.1["total"], 0);
+        fs::remove_dir(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn snapshot_validators_track_only_their_inputs_and_recover_from_bad_json() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("snapshot-validators-{}", std::process::id()));
+        fs::create_dir(&root)?;
+        fs::create_dir(root.join(".state"))?;
+        let mut reader = PageReader::default();
+        let mut get =
+            |kind: &str, prev: &str| conditional(&mut reader, &root, json!({"kind":kind}), prev);
+        fs::write(
+            root.join(RUN),
+            r#"{"status":"completed","end_time":"today"}"#,
+        )?;
+        fs::write(root.join(GRAPH), r#"{"statuses":{}}"#)?;
+        let (base, _) = get("run", "")?;
+        let (viewer, body) = get("viewer", &base)?;
+        assert_eq!(body["viewer_agent_count"], 0);
+        fs::write(root.join(GRAPH), r#"{"statuses":{"one":"done"}}"#)?;
+        assert_eq!(get("run", &base)?, (base.clone(), Value::Null));
+        assert_eq!(get("viewer", &viewer)?.1["viewer_agent_count"], 1);
+        fs::write(root.join(REPORT), "first")?;
+        let (tag, _) = get("report", "")?;
+        fs::write(root.join(REPORT), "other")?;
+        assert_eq!(get("report", &tag)?.1, json!({"markdown":"other"}));
+        fs::write(root.join(RUN), "{")?;
+        assert!(get("run", &base).is_err());
+        fs::write(root.join(RUN), "{}")?;
+        assert_eq!(get("run", &base)?.1, json!({"finished":false}));
+        fs::remove_dir_all(root)?;
+        Ok(())
     }
 
     #[test]

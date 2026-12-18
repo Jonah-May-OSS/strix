@@ -49,6 +49,12 @@ fn identical(row: &Value, suffix: &str) -> Value {
 }
 
 fn compare(candidate: &Value, existing: &[Value]) -> Option<Value> {
+    if existing.is_empty() {
+        return Some(
+            json!({"is_duplicate":false,"duplicate_id":"","confidence":1.0,
+            "reason":"No existing reports to compare against"}),
+        );
+    }
     let key = Dependency::read(candidate)?;
     let mut ambiguous = false;
     for row in existing {
@@ -132,6 +138,11 @@ fn projection(row: &Value) -> Value {
 }
 
 fn decision(content: &str, ids: &[Value]) -> Result<Value> {
+    if content.is_empty() {
+        return Ok(
+            json!({"is_duplicate":false,"duplicate_id":"","confidence":0.0,"reason":"Empty response from LLM"}),
+        );
+    }
     let text = content
         .find('{')
         .zip(content.rfind('}'))
@@ -181,7 +192,11 @@ pub(super) fn request(op: &str, input: &str) -> Result<String> {
         match compare(candidate, existing) {
             Some(result) => json!({"decision":result}),
             None => {
-                json!({"candidate":projection(candidate),"existing_reports":existing.iter().map(projection).collect::<Vec<_>>()})
+                let fields = json!({"candidate":projection(candidate),
+                    "existing_reports":existing.iter().map(projection).collect::<Vec<_>>()});
+                let message = format!("Compare this candidate vulnerability against existing reports:\n\n{}\n\nRespond with ONLY the JSON object described in the system prompt.", serde_json::to_string_pretty(&fields)?);
+                json!({"system":include_str!("comparison.txt").trim_end().replace("\r\n","\n"),
+                    "input":message,"ids":existing.iter().map(|row| &row["id"]).collect::<Vec<_>>()})
             }
         }
     };
@@ -194,6 +209,28 @@ mod tests {
     fn fixture() -> Value {
         json!({"cve":"CVE-2024-0001","dependency_metadata":{"package_name":"sample","package_ecosystem":"npm","manifest_path":"app/package.json"}})
     }
+    #[test]
+    fn comparison_prepares_the_prompt_and_binds_the_original_ids() -> Result<()> {
+        let candidate = json!({"title":"Example","private":"must stay local"});
+        let empty = request(
+            "report-compare",
+            &json!({"candidate":candidate,"existing_reports":[]}).to_string(),
+        )?;
+        let direct: Value = serde_json::from_str(&empty)?;
+        assert_eq!(direct["decision"]["confidence"], 1.0);
+        assert!(direct.get("input").is_none());
+        let id = "x".repeat(81);
+        let query = json!({"candidate":candidate,"existing_reports":[{"id":id,"title":"Prior"}]});
+        let plan: Value = serde_json::from_str(&request("report-compare", &query.to_string())?)?;
+        assert_eq!(plan["ids"], json!([id]));
+        assert!(plan["system"].as_str().unwrap().contains("duplicate_id"));
+        let prompt = plan["input"].as_str().unwrap();
+        assert!(prompt.contains("Example") && prompt.contains("Prior"));
+        assert!(!prompt.contains("must stay local"));
+        assert_eq!(decision("", &[])?["is_duplicate"], false);
+        Ok(())
+    }
+
     #[test]
     fn limits_comparison_fields_and_preserves_identity() {
         let mut report = fixture();

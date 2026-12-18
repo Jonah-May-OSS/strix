@@ -10,6 +10,23 @@ const LEVELS: [(&str, &str); 5] = [
     ("low", "#65a30d"),
     ("info", "#0284c7"),
 ];
+/// Match the CLI's ordered severity scale. Unknown labels must never pass CI.
+pub(crate) fn fails_build(threshold: Option<&str>, severities: &[Value]) -> std::io::Result<bool> {
+    let rank = |label: &str| {
+        LEVELS
+            .iter()
+            .position(|(level, _)| label.eq_ignore_ascii_case(level))
+    };
+    let Some(threshold) = threshold else {
+        return Ok(!severities.is_empty());
+    };
+    let limit = rank(threshold).ok_or(std::io::ErrorKind::InvalidInput)?;
+    Ok(severities.iter().any(|value| {
+        let label = value.as_str().unwrap_or_default().trim();
+        !label.eq_ignore_ascii_case("none") && rank(label).is_none_or(|n| n <= limit)
+    }))
+}
+
 const UNKNOWN: &str = "#6b7280";
 const FIELD: &str = "bold #4ade80";
 const SEPARATOR: &str = "  ·  ";
@@ -192,6 +209,12 @@ impl Spans {
             .ok_or("expected severities")?;
         let total = levels.len();
         if live {
+            if count(&input["usage"]["requests"]) == 0 {
+                if let Some(phase) = input["startup_phase"].as_str() {
+                    self.push(format!("{}...", safe(phase, false)), "dim");
+                    self.plain("\n\n");
+                }
+            }
             self.push("Model ", "dim");
             self.push(
                 safe(input["model"].as_str().unwrap_or("unknown"), false),
@@ -301,24 +324,15 @@ pub fn render(input: &Value) -> Result<Spans> {
     Ok(output)
 }
 
-/// Dispatch statistics requests and ledger journal entries. Flush before waiting for the next.
+/// Dispatch statistics and SDK pricing requests. Flush before waiting for the next.
 pub fn stats_stream(reader: impl std::io::BufRead, mut writer: impl std::io::Write) -> Result<()> {
     let mut pricing = crate::pricing::Resolver::default();
-    let mut ledger = crate::usage::ledger::Worker::default();
     for line in reader.lines() {
         let line = line?;
-        if let Some(input) = line.strip_prefix("estimate\t") {
-            serde_json::to_writer(
-                &mut writer,
-                &crate::usage::estimate::batch(&serde_json::from_str(input)?),
-            )?;
-        } else if let Some(input) = line.strip_prefix("receipt\t") {
-            serde_json::to_writer(
-                &mut writer,
-                &crate::usage::receipt::read(&serde_json::from_str(input)?),
-            )?;
-        } else if let Some(input) = line.strip_prefix("ledger\t") {
-            ledger.reply(input, &mut writer)?;
+        if let Some(input) = line.strip_prefix("prepare-usage\t") {
+            crate::usage::estimate::write_plan(input, &mut writer)?;
+        } else if let Some(input) = line.strip_prefix("callback\t") {
+            crate::usage::receipt::transition(input, &mut writer)?;
         } else if let Some(input) = line.strip_prefix("pricing\t") {
             serde_json::to_writer(&mut writer, &pricing.lookup(input)?)?;
         } else {
@@ -337,6 +351,50 @@ pub fn stats_stream(reader: impl std::io::BufRead, mut writer: impl std::io::Wri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_label_is_only_shown_before_the_first_response() -> Result<()> {
+        for (requests, show) in [
+            (Value::Null, true),
+            (0.into(), true),
+            ((-1).into(), true),
+            ("invalid".into(), true),
+            (" 1 ".into(), false),
+            (1.into(), false),
+        ] {
+            let mut snapshot = serde_json::json!({"kind":"live","severities":[],
+                "startup_phase":"Starting\nup","usage":{"requests":requests}});
+            let label = r"Starting\x0aup...";
+            assert_eq!(render(&snapshot)?.0[0].0 == label, show);
+            snapshot["kind"] = "final".into();
+            assert!(!render(&snapshot)?.0.iter().any(|(s, _)| s == label));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn headless_thresholds_cover_the_entire_scale() {
+        let levels = ["critical", "high", "medium", "low", "info", "none"];
+        assert!(!fails_build(None, &[]).unwrap());
+        for (n, severity) in levels.iter().enumerate() {
+            let rows = [Value::from(format!(" {} ", severity.to_uppercase()))];
+            assert!(fails_build(None, &rows).unwrap());
+            for (limit, threshold) in levels[..5].iter().enumerate() {
+                assert!(!fails_build(Some(threshold), &[]).unwrap());
+                assert_eq!(fails_build(Some(threshold), &rows).unwrap(), n <= limit);
+            }
+        }
+        assert!(fails_build(Some("high"), &["info".into(), "low".into(), "high".into()]).unwrap());
+    }
+
+    #[test]
+    fn unranked_severities_fail_closed() {
+        for severity in [Value::Null, "severe".into(), "".into(), 1.into()] {
+            assert!(fails_build(Some("critical"), &["none".into(), severity]).unwrap());
+        }
+        assert!(fails_build(Some("unknown"), &["low".into()]).is_err());
+    }
+
     use serde_json::json;
     #[test]
     fn stream_is_framed_and_rejects_findings() -> Result<()> {
@@ -372,6 +430,19 @@ mod tests {
         }
         Ok(())
     }
+    #[test]
+    fn finding_markup_is_literal_and_remediation_is_multiline() -> Result<()> {
+        let spans = render(
+            &json!({"kind":"finding","report":{"title":"[bold]demo[/]\u{1b}[2J",
+            "severity":"high","remediation_steps":["A","B"]}}),
+        )?;
+        assert!(spans.0.iter().any(|(_, style)| !style.is_empty()));
+        let plain: String = spans.0.into_iter().map(|(s, _)| s).collect();
+        assert!(plain.contains(r"[bold]demo[/]\x1b[2J"));
+        assert!(plain.contains("Remediation\nA\nB"));
+        Ok(())
+    }
+
     #[test]
     fn control_bytes_are_displayed_literally() -> Result<()> {
         let spans = render(

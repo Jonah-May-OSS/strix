@@ -179,18 +179,18 @@ fn snapshot(
     deleted: bool,
 ) -> Result<serde_json::Value> {
     let path = json!(root.0.join("run.json"));
-    let options = json!({"tool_version":"9.9.9","executive":"Scan complete. No critical issues."});
-    let coverage = json!({"entries":[],"agents":[],"skill_gaps":[],"findings":reports.as_array().unwrap().len()});
+    let version = json!("9.9.9");
+    let coverage = json!({"entries":[],"agents":[],"skill_gaps":[],"findings":99999});
     let history = if deleted {
         r#","deleted_vulnerability_reports":[{"id":"vuln-0003"}]"#
     } else {
         ""
     };
     let record = format!(
-        r#"{{"run_name":"sample","run_id":1,"status":"completed","custom":18446744073709551618{history}}}"#
+        r#"{{"run_name":"sample","run_id":1,"status":"completed","scan_results":{{"executive_summary":"Scan complete. No critical issues."}},"custom":18446744073709551618{history}}}"#
     );
     let result = handle(&format!(
-        "publish-run\t{path}\t{record}\t{options}\t{reports}\t{coverage}"
+        "publish-run\t{path}\t{record}\t{version}\t{reports}\t{coverage}"
     ))?;
     Ok(serde_json::from_str(&result)?)
 }
@@ -230,6 +230,14 @@ fn run_publication_replaces_indexes_sarif_and_coverage() -> Result<()> {
         let coverage = load("coverage.json")?;
         assert_eq!(coverage["run_name"], "sample");
         assert_eq!(coverage["schema_version"], 1);
+        assert_eq!(coverage["entries"], json!([]));
+        assert!(root.0.join("penetration_test_report.md").is_file());
+        for section in ["summary", "machine_observed"] {
+            assert_eq!(
+                coverage[section]["findings_filed"],
+                reports.as_array().unwrap().len()
+            );
+        }
         let sarif = load("findings.sarif")?;
         assert_eq!(
             sarif,
@@ -305,13 +313,8 @@ fn failure_to_commit_run_record_fails_publication() -> Result<()> {
 fn report_snapshot_restores_both_files_and_keeps_numeric_lexemes() -> Result<()> {
     let root = Fixture::new();
     let file = root.0.join("run.json");
-    let request = format!("snapshot\t{}", serde_json::to_string(&file)?);
-    let missing: serde_json::Value =
-        serde_json::from_str(handle(&request)?.strip_prefix("{}\t").unwrap())?;
-    assert_eq!(
-        missing,
-        json!({"record":{},"times":[null,null],"markdown":null,"findings":null})
-    );
+    let missing: serde_json::Value = serde_json::from_str(&super::snapshot(&file)?)?;
+    assert_eq!(missing, json!({"record":{}}));
     fs::write(
         &file,
         r#"{"large":123456789012345678901234567890123,"scan_results":{"executive_summary":"Summary containing \"quotes\""}} "#,
@@ -320,14 +323,37 @@ fn report_snapshot_restores_both_files_and_keeps_numeric_lexemes() -> Result<()>
         root.0.join("vulnerabilities.json"),
         r#"[{"id":"vuln-0001","title":"Old\n name"},{"id":"vuln-0002","title":"Stable"}]"#,
     )?;
-    let output = handle(&request)?;
+    let output = super::snapshot(&file)?;
     assert!(output.contains("123456789012345678901234567890123"));
-    let snapshot: serde_json::Value = serde_json::from_str(output.strip_prefix("{}\t").unwrap())?;
+    let snapshot: serde_json::Value = serde_json::from_str(&output)?;
     assert!(snapshot["markdown"]
         .as_str()
         .unwrap()
         .contains("Summary containing \"quotes\""));
     assert_eq!(snapshot["findings"][0]["title"], "Old name");
+    Ok(())
+}
+
+#[test]
+fn findings_only_restore_repairs_legacy_headings_on_publication() -> Result<()> {
+    let root = Fixture::new();
+    let file = root.0.join("run.json");
+    let index = root.0.join("vulnerabilities.json");
+    let md = root.0.join("vulnerabilities/vuln-0001.md");
+    fs::create_dir(md.parent().unwrap())?;
+    let rows = json!([{"id":"vuln-0001","title":"XSS in\r\n search\tform",
+        "severity":"medium","timestamp":"2026-01-01 00:00:00 UTC"}]);
+    fs::write(&index, rows.to_string())?;
+    fs::write(&md, "# XSS in\r\n search\tform\n")?;
+    let saved: serde_json::Value = serde_json::from_str(&super::snapshot(&file)?)?;
+    assert_eq!(saved["record"], json!({}));
+    assert_eq!(saved["findings"][0]["title"], "XSS in search form");
+    assert!(!file.exists());
+    snapshot(&root, &saved["findings"], false)?;
+    assert!(fs::read_to_string(&md)?.starts_with("# XSS in search form\n"));
+    fs::write(index, "[]")?;
+    let empty: serde_json::Value = serde_json::from_str(&super::snapshot(&file)?)?;
+    assert_eq!(empty["findings"], json!([]));
     Ok(())
 }
 
@@ -361,14 +387,13 @@ fn restore_separates_usage_without_reencoding_or_confusing_nested_fields() -> Re
     let source = format!("{{\n\t\"nested\":{{\"llm_usage\":{usage}}},\"llm_\\u0075sage\":\t{usage},\"start_time\":\"then\",\"end_time\":false,\"scan_results\":[]}}");
     fs::write(&file, &source)?;
     let reply = super::snapshot(&file)?;
-    assert_eq!(reply.matches('\t').count(), 1);
-    let (raw, body) = reply.split_once('\t').unwrap();
-    assert_eq!(raw, usage);
-    let view: serde_json::Value = serde_json::from_str(body)?;
-    assert_eq!(view["times"], json!(["then", null]));
-    assert!(view["markdown"].is_null());
-    assert!(view["record"]["llm_usage"].is_null());
-    assert!(body.contains(usage));
+    let view: serde_json::Value = serde_json::from_str(&reply)?;
+    assert_eq!(view["start_time"], "then");
+    assert!(view.get("end_time").is_none());
+    assert!(view.get("markdown").is_none());
+    assert_eq!(view["record"]["llm_usage"]["cost"], 0.123);
+    assert!(view["record"]["llm_usage"].get("large").is_none());
+    assert!(reply.contains(usage));
     assert_eq!(fs::read_to_string(file)?, source);
     Ok(())
 }
@@ -380,9 +405,10 @@ fn restore_accepts_only_usage_objects_and_rejects_ambiguous_bills() -> Result<()
     for raw in ["null", "17", "[]", r#""invalid""#] {
         fs::write(&file, format!(r#"{{"llm_usage":{raw},"end_time":"now"}}"#))?;
         let output = super::snapshot(&file)?;
-        let view: serde_json::Value = serde_json::from_str(output.strip_prefix("{}\t").unwrap())?;
-        assert_eq!(view["times"], json!([null, "now"]));
-        assert!(view["record"]["llm_usage"].is_null());
+        let view: serde_json::Value = serde_json::from_str(&output)?;
+        assert_eq!(view["end_time"], "now");
+        assert!(view.get("start_time").is_none());
+        assert_eq!(view["record"]["llm_usage"]["cost"], 0.0);
     }
     fs::write(&file, r#"{"llm_usage":{},"llm_usage":{"cost":5}}"#)?;
     assert!(super::snapshot(&file).is_err());
@@ -395,7 +421,7 @@ fn saved_ledger_matches_compact_input_after_pretty_printing() -> Result<()> {
     let file = root.0.join("run.json");
     let usage = r#"{"label":" a  b \" \\ \t ","provider":"x y","cost":2.25}"#;
     replace(&file, &format!(r#"{{"llm_usage":{usage}}}"#))?;
-    assert_eq!(super::snapshot(&file)?.split_once('\t').unwrap().0, usage);
+    assert_eq!(read(&file)?, format!(r#"{{"llm_usage":{usage}}}"#));
     Ok(())
 }
 
@@ -450,5 +476,125 @@ fn markdown_sync_never_reads_through_a_link() -> Result<()> {
     assert!(snapshot(&root, &reports, false).is_err());
     assert!(md.is_symlink());
     assert!(fs::read_to_string(other)?.starts_with("# First"));
+    Ok(())
+}
+
+#[test]
+fn publishing_uses_only_the_current_records_sections_and_provenance() -> Result<()> {
+    let root = Fixture::new();
+    let path = json!(root.0.join("run.json"));
+    let mut cache = provenance::Cache::default();
+    for name in ["first", "other"] {
+        let record = json!({"run_id":"same","scan_results":{"executive_summary":name},
+            "targets_info":[{"type":"repository","details":{"target_repo":format!("https://example.org/team/{name}.git")}}]});
+        let request = format!("publish-run\t{path}\t{record}\tnull\t[]\tnull");
+        dispatch(&request, &mut cache)?;
+        let sarif: serde_json::Value =
+            serde_json::from_slice(&fs::read(root.0.join("findings.sarif"))?)?;
+        assert_eq!(
+            sarif["runs"][0]["properties"]["repository"],
+            format!("team/{name}")
+        );
+        let report = fs::read_to_string(root.0.join("penetration_test_report.md"))?;
+        assert!(report.ends_with(&format!(
+            "{}\n",
+            crate::render::sections(&record["scan_results"])
+        )));
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&read(&root.0.join("run.json"))?)?,
+            record
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn invalid_late_finding_leaves_the_published_batch_untouched() -> Result<()> {
+    let root = Fixture::new();
+    snapshot(&root, &json!([{"id":"original","title":"Saved"}]), false)?;
+    let file = root.0.join("vulnerabilities.json");
+    let before = fs::read(&file)?;
+    let bad = json!([{"id":"new","title":"Valid"},{"id":"../bad","title":"Invalid"}]);
+    assert!(snapshot(&root, &bad, false).is_err());
+    assert_eq!(fs::read(file)?, before);
+    assert!(!root.0.join("vulnerabilities/new.md").exists());
+    Ok(())
+}
+
+#[test]
+fn publication_and_restore_redact_the_roster_without_rounding_other_fields() -> Result<()> {
+    let root = Fixture::new();
+    let file = root.0.join("run.json");
+    let path = json!(file);
+    let record = r#"{"mcp_connections":["example",{"key":"private"}],"mcp_connection_status":[{"name":"example","tool_count":2,"dead":false,"config":"private"}],"large":100000000000000000000000000000000000019}"#;
+    fs::write(&file, record)?;
+    assert!(!super::snapshot(&file)?.contains("private"));
+    assert_eq!(fs::read_to_string(&file)?, record);
+    let reply = handle(&format!("publish-run\t{path}\t{record}\tnull\t[]\tnull"))?;
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&reply)?["warnings"],
+        json!([])
+    );
+    let saved = read(&file)?;
+    assert!(!saved.contains("private"));
+    assert!(saved.contains("100000000000000000000000000000000000019"));
+    let value: serde_json::Value = serde_json::from_str(&saved)?;
+    assert_eq!(value["mcp_connections"], json!(["example"]));
+    assert_eq!(
+        value["mcp_connection_status"],
+        json!([{"name":"example","tool_count":2,"dead":false}])
+    );
+    Ok(())
+}
+
+#[test]
+fn publication_reads_the_roster_locally_and_rechecks_each_save() -> Result<()> {
+    let root = Fixture::new();
+    let state = root.0.join(".state");
+    fs::create_dir(&state)?;
+    let graph = state.join("agents.json");
+    let path = json!(root.0.join("run.json"));
+    let payload = json!({"entries":[{"agent_id":"child","risk_area":"Review","surface":"Sample","outcome":"no_issue_found"}],
+        "risk_phrasings":{"sample_class":["sample class"]}});
+    let save = || -> Result<(serde_json::Value, serde_json::Value)> {
+        let result = handle(&format!("publish-run\t{path}\t{{}}\tnull\t[]\t{payload}"))?;
+        let receipt: serde_json::Value = serde_json::from_str(&result)?;
+        let body = fs::read_to_string(root.0.join("coverage.json"))?;
+        assert!(!body.contains("private") && !body.contains("risk_phrasings"));
+        Ok((receipt["warnings"].clone(), serde_json::from_str(&body)?))
+    };
+    let mut roster = json!({"statuses":{"root":"completed","child":"completed"},
+        "parent_of":{"child":"root"},"names":{"root":"Zed","child":"Anne"},
+        "metadata":{"root":{"skills":["sample_class"]},"child":{"task":"Review","notes":"private",
+        "skills":["sample_class","sample_class",{"name":"private"}]}},"messages":["private"]});
+    fs::write(&graph, roster.to_string())?;
+    let (warnings, doc) = save()?;
+    assert_eq!(warnings, json!([]));
+    let agents = &doc["machine_observed"]["agents"];
+    assert_eq!(agents[0]["agent_name"], "Anne");
+    assert_eq!(agents[0]["task"], "Review");
+    assert_eq!(agents[1]["is_root"], true);
+    assert_eq!(doc["summary"]["gaps"], 1);
+    assert_eq!(doc["summary"]["surfaces_reviewed"], 1);
+    let sarif: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.0.join("findings.sarif"))?)?;
+    assert_eq!(sarif["runs"][0]["results"][0]["kind"], "pass");
+    assert!(doc["gaps"][0]["detail"]
+        .as_str()
+        .unwrap()
+        .starts_with("Agent(s) Anne, Zed were assigned"));
+    roster["parent_of"] = json!({});
+    fs::write(&graph, roster.to_string())?;
+    let (_, doc) = save()?;
+    assert_eq!(doc["gaps"][1]["agent_name"], "Zed");
+    fs::write(&graph, "{")?;
+    let (warnings, doc) = save()?;
+    assert_eq!(warnings, json!(["coverage roster"]));
+    assert_eq!(doc["machine_observed"]["agents"], json!([]));
+    assert_eq!(doc["entries"][0]["outcome"], "no_issue_found");
+    assert!(root.0.join("findings.sarif").is_file());
+    assert!(root.0.join("run.json").is_file());
+    fs::remove_file(graph)?;
+    assert_eq!(save()?.0, json!([]));
     Ok(())
 }

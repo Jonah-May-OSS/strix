@@ -224,7 +224,14 @@ fn terminal_distinguishes_typed_text_from_tasks_for_each_agent() -> Result<()> {
         ("root", "assistant", "starting"),
         ("child", "user", "child task"),
         ("root", "user", "[NOTICE] Turn budget: 2"),
+        ("root","user","[Message from system (system) | type=auto_resume | priority=normal]\nWaiting timeout reached."),
+        ("root","user","[Message from recon (a1) | type=stalled | priority=high]\n[Agent stalled] recon (a1) kept ending turns"),
+        ("root","user","Your previous message ended a turn without a tool call. Plain text never ends execution."),
+        ("root","assistant","continuing"),
         ("child", "user", "typed follow-up"),
+        ("root","user","check the coupon endpoint next"),
+        ("root","assistant","on it"),
+        ("root","user","[NOTICE] Turn budget: 350/500 used (70%)."),
         ("root", "user", "[URGENT] stop"),
     ] {
         replay.ingest(agent, json!({"role":role,"content":content}), "now")?;
@@ -233,11 +240,27 @@ fn terminal_distinguishes_typed_text_from_tasks_for_each_agent() -> Result<()> {
     replay.write(&mut out, vec![])?;
     let body: Value = serde_json::from_slice(&out)?;
     let events = body[1].as_array().unwrap();
-    assert_eq!(events.len(), 3);
-    assert_eq!(events[0]["data"]["content"], "starting");
-    assert_eq!(events[1]["agent_id"], "child");
-    assert_eq!(events[1]["data"]["content"], "typed follow-up");
-    assert_eq!(events[2]["data"]["content"], "[URGENT] stop");
+    let messages: Vec<_> = events
+        .iter()
+        .map(|e| {
+            (
+                e["agent_id"].as_str().unwrap(),
+                e["data"]["role"].as_str().unwrap(),
+                e["data"]["content"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        messages,
+        [
+            ("root", "assistant", "starting"),
+            ("root", "assistant", "continuing"),
+            ("child", "user", "typed follow-up"),
+            ("root", "user", "check the coupon endpoint next"),
+            ("root", "assistant", "on it"),
+            ("root", "user", "[URGENT] stop"),
+        ]
+    );
     assert_eq!(body[3], false);
     Ok(())
 }
@@ -274,5 +297,139 @@ fn repeated_call_ids_keep_arguments_and_results_scoped_to_their_agent() -> Resul
         assert_eq!(event["data"]["args"]["text"], agent);
         assert_eq!(event["data"]["result"]["output"], agent);
     }
+    Ok(())
+}
+
+#[test]
+fn open_wal_preserves_event_order_and_scopes_tool_results() -> Result<()> {
+    let dir = std::env::temp_dir().join(format!("transcript-events-{}", std::process::id()));
+    let state = dir.join(".state");
+    fs::create_dir_all(&state)?;
+    fs::write(
+        dir.join("run.json"),
+        r#"{"user_instruction":" Start ","start_time":"today"}"#,
+    )?;
+    fs::write(
+        state.join("agents.json"),
+        r#"{"statuses":{"z":"running","a":"completed"},"names":{"z":"Root"},"parent_of":{"a":"z"},"errors":{"a":"Example"}}"#,
+    )?;
+    let db = Connection::open(state.join("agents.db"))?;
+    db.execute_batch("PRAGMA journal_mode=WAL;
+        CREATE TABLE agent_messages(id INTEGER PRIMARY KEY, session_id TEXT, message_data TEXT, created_at TEXT);")?;
+    for (agent, row) in [
+        ("z", json!({"role":"user","content":"internal"})),
+        (
+            "z",
+            json!({"role":"user","content":"[NOTICE] Turn budget: 1"}),
+        ),
+        (
+            "z",
+            json!({"role":"user","content":["hello",{"text":" world"}]}),
+        ),
+        ("unknown", json!({"role":"assistant","content":"ignored"})),
+        (
+            "z",
+            json!({"type":"function_call","name":"call_mcp","arguments":r#"{"connection":"demo","tool":"lookup"}"#,"call_id":"1"}),
+        ),
+        (
+            "a",
+            json!({"type":"function_call","name":"example","arguments":{},"call_id":"1"}),
+        ),
+        ("a", json!({"role":"assistant","content":"reply"})),
+        (
+            "z",
+            json!({"type":"function_call_output","call_id":"1","output":r#"{"success":false}"#}),
+        ),
+        (
+            "a",
+            json!({"type":"function_call_output","call_id":"1","output":[{"type":"input_image","image_url":"data:image/png;base64,AA=="}]}),
+        ),
+        (
+            "z",
+            json!({"type":"function_call_output","call_id":"orphan","output":"text"}),
+        ),
+    ] {
+        db.execute("INSERT INTO agent_messages(session_id,message_data,created_at) VALUES(?,?,'2026-12-03T05:06:07.12-05:00')",[agent,&row.to_string()])?;
+    }
+    db.execute("INSERT INTO agent_messages(session_id,message_data,created_at) VALUES('z','invalid','now')",[])?;
+    let mut out = Vec::new();
+    replay(&dir, &mut out)?;
+    let mut terminal = Vec::new();
+    terminal_history(&dir, 0, &mut terminal)?;
+    drop(db);
+    fs::remove_dir_all(dir)?;
+    let mut data: Value = serde_json::from_slice(&out)?;
+    let mut tui: Value = serde_json::from_slice(&terminal)?;
+    for agents in [&mut data["agents"], &mut tui[0]] {
+        for agent in agents.as_array_mut().unwrap() {
+            let fields = agent.as_object_mut().unwrap();
+            fields.remove("created_at");
+            fields.remove("updated_at");
+        }
+    }
+    assert_eq!(data["agents"], tui[0]);
+    assert_eq!(data["agents"][0]["id"], "z");
+    assert_eq!(data["agents"][1]["id"], "a");
+    let events = &data["events"];
+    assert_eq!(events, &tui[1]);
+    let ids: Vec<_> = events
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        ids,
+        ["chat_1", "chat_2", "tool_3", "tool_4", "chat_5", "tool_6"]
+    );
+    assert_eq!(events[0]["data"]["content"], "Start");
+    assert_eq!(events[1]["data"]["content"], "hello world");
+    assert_eq!(events[1]["timestamp"], "2026-12-03T10:06:07.120000+00:00");
+    assert_eq!(events[2]["data"]["mcp_connection"], "demo");
+    assert_eq!(events[2]["data"]["status"], "failed");
+    assert_eq!(events[3]["data"]["result"]["type"], "image");
+    assert_eq!(events[5]["data"]["result"], "text");
+    Ok(())
+}
+
+#[test]
+fn only_user_instruction_opens_saved_history_before_typed_messages() -> Result<()> {
+    let dir = std::env::temp_dir().join(format!("transcript-opening-{}", std::process::id()));
+    let state = dir.join(".state");
+    fs::create_dir_all(&state)?;
+    fs::write(
+        state.join("agents.json"),
+        r#"{"statuses":{"root":"completed"}}"#,
+    )?;
+    let db = Connection::open(state.join("agents.db"))?;
+    db.execute_batch(r#"CREATE TABLE agent_messages(id INTEGER PRIMARY KEY, session_id TEXT,message_data TEXT,created_at TEXT);
+        INSERT INTO agent_messages VALUES
+        (1,'root','{"role":"user","content":"task"}','first'),
+        (2,'root','{"role":"assistant","content":"starting"}','second'),
+        (3,'root','{"role":"user","content":"also check coupons"}','third');"#)?;
+    drop(db);
+    let start = "2026-01-01T00:00:00+00:00";
+    let mut run =
+        json!({"start_time":start,"instruction":"[diff-scope preamble]\n\naudit the auth flow"});
+    for has_opening in [false, true] {
+        if has_opening {
+            run["user_instruction"] = json!("audit the auth flow");
+        }
+        fs::write(dir.join("run.json"), serde_json::to_vec(&run)?)?;
+        let mut out = vec![];
+        terminal_history(&dir, 0, &mut out)?;
+        let data: Value = serde_json::from_slice(&out)?;
+        assert_eq!(data[3], has_opening);
+        let rows = data[1].as_array().unwrap();
+        let offset = usize::from(has_opening);
+        assert_eq!(rows.len(), offset + 2);
+        if has_opening {
+            assert_eq!(rows[0]["data"]["content"], "audit the auth flow");
+            assert_eq!(rows[0]["timestamp"], start);
+        }
+        assert_eq!(rows[offset]["data"]["content"], "starting");
+        assert_eq!(rows[offset + 1]["data"]["content"], "also check coupons");
+    }
+    fs::remove_dir_all(dir)?;
     Ok(())
 }

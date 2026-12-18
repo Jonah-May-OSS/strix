@@ -93,46 +93,10 @@ def _coverage_summary(agent_graph: dict[str, Any]) -> dict[str, Any]:
     can still dispatch work or record the class as unresolved instead of
     letting the report imply it was clean.
     """
-    from strix.report.coverage import agents_from_graph, skill_coverage_gaps
-    from strix.tools.coverage.tools import get_coverage_entries, outcome_counts
+    from strix.report.coverage import coverage_summary
+    from strix.tools.coverage.tools import get_coverage_entries
 
-    entries = get_coverage_entries()
-    if not entries:
-        return {
-            "coverage_recorded": 0,
-            "coverage_warning": (
-                "No coverage was recorded for this scan. The report cannot show which "
-                "surfaces were reviewed and cleared — only what was found. Use "
-                "record_coverage during testing so future scans can report negative space."
-            ),
-        }
-
-    counts = outcome_counts()
-    summary: dict[str, Any] = {
-        "coverage_recorded": len(entries),
-        "coverage_outcomes": counts,
-    }
-    unresolved = [e for e in entries if e.get("outcome") == "needs_follow_up"]
-    if unresolved:
-        summary["coverage_warning"] = (
-            f"{len(unresolved)} surface(s) closed as 'needs_follow_up' and remain "
-            "unresolved. These should be represented in the report as areas requiring "
-            "further review rather than omitted."
-        )
-        summary["unresolved_surfaces"] = [
-            {"surface": e.get("surface", ""), "risk_area": e.get("risk_area", "")}
-            for e in unresolved
-        ]
-
-    gaps = skill_coverage_gaps(entries, agents_from_graph(agent_graph))
-    if gaps:
-        summary["coverage_gaps"] = [gap["detail"] for gap in gaps]
-        summary["coverage_gap_warning"] = (
-            f"{len(gaps)} risk class(es) assigned to agents have no coverage entry and "
-            "will be published as unexamined. Record them (or a needs_follow_up row) "
-            "before the report goes out."
-        )
-    return summary
+    return coverage_summary(agent_graph, get_coverage_entries())
 
 
 @function_tool(timeout=60)

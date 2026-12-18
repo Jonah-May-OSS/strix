@@ -22,7 +22,6 @@ from strix.runtime import session_manager
 from .utils import (
     build_live_stats_text,
     format_vulnerability_report,
-    has_model_response,
     read_workspace_files,
 )
 
@@ -198,11 +197,7 @@ async def run_cli(args: Any) -> None:  # noqa: PLR0915
             status_text.append("Penetration test in progress", style="bold #22c55e")
             status_text.append("\n\n")
 
-        if not has_model_response(report_state):
-            status_text.append(f"{startup_phase[0]}...", style="dim")
-            status_text.append("\n\n")
-
-        stats_text = build_live_stats_text(report_state)
+        stats_text = build_live_stats_text(report_state, startup_phase=startup_phase[0])
         if stats_text:
             status_text.append(stats_text)
 

@@ -5,12 +5,12 @@ use super::*;
 use std::io::Write;
 use std::sync::Arc;
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Clone, Copy, Default, Deserialize, Serialize, Eq, Hash, PartialEq)]
 struct Input {
     cached_tokens: u64,
     cache_write_tokens: u64,
 }
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Clone, Copy, Default, Deserialize, Serialize, Eq, Hash, PartialEq)]
 struct Output {
     reasoning_tokens: u64,
 }
@@ -30,7 +30,7 @@ fn increment(value: &mut u64, delta: u64) -> Result<()> {
 }
 
 #[derive(Default, Deserialize, Serialize)]
-struct Counts {
+pub(crate) struct Counts {
     requests: u64,
     tokens: Entry,
     #[serde(with = "checkpoint")]
@@ -68,7 +68,7 @@ impl Entry {
     }
 }
 impl Counts {
-    fn read(v: &Value, new_request: bool) -> Self {
+    pub(super) fn read(v: &Value, new_request: bool) -> Self {
         let requests = count(&v["requests"]);
         let tokens = Entry::read(v);
         let mut entries: Vec<_> = v["request_usage_entries"]
@@ -155,7 +155,7 @@ struct AccountView<'a> {
 }
 
 #[derive(Serialize)]
-struct Record<'a> {
+pub(crate) struct Record<'a> {
     #[serde(flatten)]
     usage: UsageView<'a>,
     cost: f64,
@@ -184,7 +184,7 @@ struct Query {
     // The two samples come from the same host monotonic clock. They are
     // request-local so checkpoint replay never inherits a previous duration.
     clock_ns: Option<[u64; 2]>,
-    priced: Option<std::collections::BTreeSet<usize>>,
+    quotes: Option<Vec<Option<f64>>>,
     model: Option<String>,
     rates: Option<Rates>,
     subscription: bool,
@@ -199,6 +199,13 @@ enum Mode {
 }
 
 #[derive(Deserialize)]
+#[serde(untagged)]
+enum Receipt {
+    Prepared(Counts),
+    Buffered(Value),
+}
+
+#[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 enum Event {
     Add {
@@ -206,12 +213,16 @@ enum Event {
         name: Option<String>,
         model: Option<String>,
         estimate: estimate::Estimates,
-        usage: Value,
+        usage: Receipt,
     },
     Observed {
         cost: f64,
     },
     Provider(Call),
+    Compact {
+        baseline: Value,
+        ledger: Box<Ledger>,
+    },
     Checkpoint {
         cost: f64,
         ledger: Box<Ledger>,
@@ -276,8 +287,24 @@ impl Ledger {
                 estimate,
                 usage,
             } => {
+                let counts = match usage {
+                    Receipt::Prepared(counts) => counts,
+                    // An unpriced event buffered during an outage still has
+                    // the original SDK fields. Apply the same admission rule.
+                    Receipt::Buffered(raw)
+                        if raw.get("tokens").is_some() || raw.get("entries").is_some() =>
+                    {
+                        return Err("malformed prepared usage".into());
+                    }
+                    Receipt::Buffered(raw) if estimate::active(&raw) => Counts::read(&raw, true),
+                    Receipt::Buffered(_) => return Ok(()),
+                };
+                let id = if id.is_empty() {
+                    "unknown".to_owned()
+                } else {
+                    id
+                };
                 let estimate = estimate.total()?;
-                let counts = Counts::read(&usage, true);
                 self.total.add(&counts)?;
                 let account = self.agents.entry(id).or_default();
                 account.counts.add(&counts)?;
@@ -296,6 +323,10 @@ impl Ledger {
                 }
             }
             Event::Provider(call) => self.providers.calls.push(call),
+            Event::Compact { baseline, ledger } => {
+                *self = *ledger;
+                self.baseline = baseline;
+            }
             Event::Checkpoint { cost, ledger } => {
                 *self = *ledger;
                 self.checkpoint(cost)?;
@@ -304,9 +335,15 @@ impl Ledger {
         Ok(())
     }
     fn allocation(&self, q: &mut Query) -> Result<Allocation> {
+        // A configured zero is a real override. An entirely absent rate
+        // vector must leave the SDK and observed prices in effect.
+        let model = q.model.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let rates = q.rates.take().filter(|Rates(input, output, cached)| {
+            input.is_some() || output.is_some() || cached.is_some()
+        });
         Snapshot {
             subscription: q.subscription,
-            rates: q.rates.take(),
+            rates,
             observed: self.observed,
             estimated: self.estimated,
             agents: self
@@ -320,7 +357,7 @@ impl Ledger {
                         total: t.total_tokens,
                         cached: t.input_tokens_details.cached_tokens,
                         estimate: account.estimate,
-                        configured: account.model == q.model,
+                        configured: account.model.as_deref() == model,
                     }
                 })
                 .collect(),
@@ -371,6 +408,14 @@ impl Ledger {
     }
 }
 
+pub(crate) fn empty_record() -> Result<Value> {
+    let empty = Ledger::default();
+    Ok(serde_json::to_value(empty.record(Allocation {
+        total: 0.0,
+        agents: Vec::new(),
+    }))?)
+}
+
 fn subtract(row: &mut Value, baseline: &Value) {
     if let Some(fields) = row.as_object_mut() {
         for (key, v) in fields {
@@ -383,15 +428,52 @@ fn subtract(row: &mut Value, baseline: &Value) {
 pub(crate) struct Worker {
     id: String,
     offset: usize,
+    journal_bytes: usize,
+    compact_at: usize,
     ledger: Ledger,
 }
 
 impl Worker {
-    pub(crate) fn reply(&mut self, input: &str, mut out: impl Write) -> Result<()> {
+    pub(crate) fn restore<W: Write>(
+        &mut self,
+        header: &str,
+        usage: &str,
+        confirmed: bool,
+        out: W,
+        write_document: impl FnOnce(&mut W, Record<'_>) -> Result<()>,
+    ) -> Result<()> {
+        let query: Query = serde_json::from_str(header)?;
+        if !matches!(query.mode, Mode::Import) || query.quotes.is_some() != confirmed {
+            return Err("invalid saved accounting request".into());
+        }
+        self.import(query, usage, out, write_document)
+    }
+
+    pub(crate) fn publication(&mut self, input: &str, out: impl Write) -> Result<()> {
+        self.respond(input, out, true)
+    }
+
+    pub(crate) fn reply(&mut self, input: &str, out: impl Write) -> Result<()> {
+        self.respond(input, out, false)
+    }
+
+    fn respond(&mut self, input: &str, mut out: impl Write, publication: bool) -> Result<()> {
         let (query, updates) = input.split_once('\t').ok_or("missing updates")?;
         let mut query: Query = serde_json::from_str(query)?;
+        if publication && !matches!(query.mode, Mode::Record) {
+            return Err("publication requires a usage record".into());
+        }
         if matches!(query.mode, Mode::Import) {
-            return self.import(query, updates, out);
+            return self.import(query, updates, out, |out, record| {
+                // Standalone callers can reuse an identical input document.
+                let document = serde_json::to_vec(&record)?;
+                out.write_all(if document == updates.as_bytes() {
+                    b"same"
+                } else {
+                    &document
+                })?;
+                Ok(())
+            });
         }
         if query.offset == 0 {
             *self = Self {
@@ -407,11 +489,39 @@ impl Worker {
         let mut next = self.offset;
         self.offset = 0;
         for raw in updates.split('\t').filter(|s| !s.is_empty()) {
-            self.ledger.apply(serde_json::from_str(raw)?)?;
+            let event = if raw.starts_with('[') {
+                // Attribution and counters travel together from preparation.
+                // The host supplies only the local SDK quotes.
+                let (estimate::Prepared(counts, id, name, model), estimate) =
+                    serde_json::from_str(raw)?;
+                Event::Add {
+                    id,
+                    name,
+                    model,
+                    estimate,
+                    usage: Receipt::Prepared(counts),
+                }
+            } else {
+                serde_json::from_str(raw)?
+            };
+            if matches!(event, Event::Compact { .. } | Event::Checkpoint { .. }) {
+                if next != 0 {
+                    return Err("unexpected checkpoint after usage events".into());
+                }
+                self.compact_at = raw.len().saturating_mul(2);
+            }
+            self.journal_bytes = self.journal_bytes.saturating_add(raw.len());
+            self.ledger.apply(event)?;
             next = next.checked_add(1).ok_or("journal overflow")?;
         }
         self.ledger.providers = std::mem::take(&mut self.ledger.providers).accumulate()?;
         let allocation = self.ledger.allocation(&mut query)?;
+        if next > 1
+            && self.journal_bytes >= self.compact_at.max(64 * 1024)
+            && self.compact(&mut out)?
+        {
+            next = 1;
+        }
         match query.mode {
             Mode::Import => unreachable!(),
             Mode::Cost => serde_json::to_writer(&mut out, &allocation.total)?,

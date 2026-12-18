@@ -878,7 +878,7 @@ def _install_openrouter_stream_cost_capture() -> None:
         OpenrouterConfig,
     )
 
-    from strix.report.state import record_openrouter_provider, streamed_openrouter_costs
+    from strix.report.state import record_openrouter_provider
 
     class _StrixOpenRouterStreamingHandler(OpenRouterChatCompletionStreamingHandler):
         def chunk_parser(self, chunk: dict[str, Any]) -> Any:
@@ -890,9 +890,8 @@ def _install_openrouter_stream_cost_capture() -> None:
             stream = super().chunk_parser(chunk)
             usage = chunk.get("usage")
             response_id = chunk.get("id") or getattr(stream, "id", None)
-            streamed_openrouter_costs.remember(response_id, usage)
             if usage:
-                record_openrouter_provider(chunk.get("provider"), usage)
+                record_openrouter_provider(chunk.get("provider"), usage, response_id)
             return stream
 
     class _StrixOpenrouterConfig(OpenrouterConfig):

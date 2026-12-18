@@ -23,6 +23,7 @@ struct Accounting {
     restores: [u64; 6],
     reloads: [u64; 6],
     journal: u64,
+    active_journal: u64,
     rss: [u64; 6],
 }
 
@@ -122,7 +123,7 @@ pub(super) fn run(accounting: bool) -> Result {
                 "snapshot_ms":warm(&mut data.reads),"snapshot_mib":snapshot,
                 "save_ms":warm(&mut data.writes),"saved_mib":saved,
                 "reload_ms":warm(&mut data.reloads),"reloaded_mib":reloaded,
-                "restore_ms":warm(&mut data.restores),"restored_mib":restored,"journal_bytes":data.journal})
+                "restore_ms":warm(&mut data.restores),"restored_mib":restored,"journal_bytes":data.journal,"active_journal_bytes":data.active_journal})
         } else {
             let mut data: Display = serde_json::from_slice(&result.stdout)?;
             json!({"first_ms":ms(data.times[0]),"repeat_ms":warm(&mut data.times),"combined_mib":mib(data.rss)})

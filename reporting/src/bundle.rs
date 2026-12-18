@@ -36,19 +36,23 @@ pub fn write(input: &Path, dest: &Path) -> Result<()> {
     if reader.fill_buf()?.starts_with(&[0xef, 0xbb, 0xbf]) {
         reader.consume(3);
     }
-    produce(reader, Some(input), dest, Markdown::Export)
+    produce(reader, Some(input), dest, Markdown::Export).map(|_| ())
 }
 
 /// The private pipe carries one line of previously published IDs, then the
 /// complete JSON array. Only the new Markdown files are staged.
-pub fn stage(mut input: impl BufRead, dest: &Path) -> Result<()> {
+pub fn stage(mut input: impl BufRead, dest: &Path) -> Result<usize> {
     let mut first = String::new();
     input.read_line(&mut first)?;
     let saved: HashSet<String> = serde_json::from_str(&first)?;
     produce(input, None, dest, Markdown::Except(saved))
 }
 
-pub(crate) fn stage_changes(input: impl BufRead, dest: &Path, root: Option<&Path>) -> Result<()> {
+pub(crate) fn stage_changes(
+    input: impl BufRead,
+    dest: &Path,
+    root: Option<&Path>,
+) -> Result<usize> {
     let plan = match root {
         Some(root) => Markdown::Compare(root),
         None => Markdown::Except(HashSet::new()),
@@ -105,7 +109,7 @@ fn produce(
     input: Option<&Path>,
     dest: &Path,
     markdown: Markdown<'_>,
-) -> Result<()> {
+) -> Result<usize> {
     let dir = &mut fs::DirBuilder::new();
     #[cfg(unix)]
     {
@@ -113,7 +117,7 @@ fn produce(
         dir.mode(0o700);
     }
     dir.create(dest)?;
-    let result = (|| -> Result<()> {
+    let result = (|| -> Result<usize> {
         dir.create(dest.join("vulnerabilities"))?;
         let mut saved_sarif = false;
         if let Some(input) = input {
@@ -134,13 +138,13 @@ fn produce(
             }
         }
         let mut de = serde_json::Deserializer::from_reader(reader);
-        de.deserialize_seq(Bundle {
+        let count = de.deserialize_seq(Bundle {
             dest,
             saved_sarif,
             markdown,
         })?;
         de.end()?;
-        Ok(())
+        Ok(count)
     })();
     if result.is_err() {
         // Only reached after exclusive creation of this private directory.
@@ -168,12 +172,12 @@ pub(crate) fn valid_id(id: &str) -> bool {
 }
 
 impl<'de> Visitor<'de> for Bundle<'_> {
-    type Value = ();
+    type Value = usize;
     fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.write_str("an array of saved findings")
     }
 
-    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> std::result::Result<(), A::Error> {
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> std::result::Result<usize, A::Error> {
         let mut index = Vec::new();
         let mut ids = HashSet::new();
         let mut counts = [0; 4];
@@ -234,7 +238,8 @@ impl<'de> Visitor<'de> for Bundle<'_> {
         for (_, _, line) in index {
             write!(file, "{line}\r\n").map_err(A::Error::custom)?;
         }
-        file.flush().map_err(A::Error::custom)
+        file.flush().map_err(A::Error::custom)?;
+        Ok(ids.len())
     }
 }
 

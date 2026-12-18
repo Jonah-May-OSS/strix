@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
-import sqlite3
 import sys
 from http.client import HTTPConnection
 from typing import TYPE_CHECKING
@@ -74,97 +72,27 @@ def test_native_response(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
         httpd.server_close()
 
 
-@pytest.mark.skipif(
-    not os.getenv("STRIX_REPORT_BIN"),
-    reason="requires Rust reporter",
-)
-def test_native_transcript_with_open_wal(tmp_path: Path) -> None:
+def test_viewer_and_terminal_load_the_same_saved_messages(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(approval_history, "HISTORY_DIR", tmp_path / "private")
     state = tmp_path / ".state"
     state.mkdir()
-    (tmp_path / "run.json").write_text(
-        json.dumps({"user_instruction": " Start ", "start_time": "today"})
-    )
-    (state / "agents.json").write_text(
-        json.dumps(
-            {
-                "statuses": {"z": "running", "a": "completed"},
-                "names": {"z": "Root"},
-                "parent_of": {"a": "z"},
-                "errors": {"a": "Example"},
-            }
-        )
-    )
-    rows = [
-        ("z", {"role": "user", "content": "internal"}),
-        ("z", {"role": "user", "content": "[NOTICE] Turn budget: 1"}),
-        ("z", {"role": "user", "content": ["hello", {"text": " world"}]}),
-        ("unknown", {"role": "assistant", "content": "ignored"}),
-        (
-            "z",
-            {
-                "type": "function_call",
-                "name": "call_mcp",
-                "arguments": '{"connection":"demo","tool":"lookup"}',
-                "call_id": "1",
-            },
-        ),
-        ("a", {"type": "function_call", "name": "example", "arguments": {}, "call_id": "1"}),
-        ("a", {"role": "assistant", "content": "reply"}),
-        ("z", {"type": "function_call_output", "call_id": "1", "output": '{"success":false}'}),
-        (
-            "a",
-            {
-                "type": "function_call_output",
-                "call_id": "1",
-                "output": [{"type": "input_image", "image_url": "data:image/png;base64,AA=="}],
-            },
-        ),
-        ("z", {"type": "function_call_output", "call_id": "orphan", "output": "text"}),
-    ]
-    conn = sqlite3.connect(state / "agents.db")
+    (tmp_path / "run.json").write_text('{"user_instruction":"Start","start_time":"today"}')
+    (state / "agents.json").write_text('{"statuses":{"z":"running"},"names":{"z":"Root"}}')
+    reader = native.ReportReader()
     try:
-        conn.execute("pragma journal_mode=wal")
-        conn.execute(
-            "create table agent_messages(id integer primary key, session_id text, "
-            "message_data text, created_at text)"
-        )
-        conn.executemany(
-            "insert into agent_messages(session_id,message_data,created_at) "
-            "values(?,?,'2026-12-03T05:06:07.12-05:00')",
-            [(a, json.dumps(r)) for a, r in rows] + [("z", "invalid")],
-        )
-        conn.commit()
-        _, body = native.ReportReader().snapshot(tmp_path, "transcript", None)
-        assert body
-        actual = json.loads(body)
-        assert actual["approval_history"] == []
-        assert [a["id"] for a in actual["agents"]] == ["z", "a"]
-        events = actual["events"]
-        assert [e["id"] for e in events] == [
-            "chat_1",
-            "chat_2",
-            "tool_3",
-            "tool_4",
-            "chat_5",
-            "tool_6",
-        ]
-        assert events[0]["data"]["content"] == "Start"
-        assert events[1]["data"]["content"] == "hello world"
-        assert events[1]["timestamp"] == "2026-12-03T10:06:07.120000+00:00"
-        assert events[2]["data"]["mcp_connection"] == "demo"
-        assert events[2]["data"]["status"] == "failed"
-        assert events[3]["data"]["result"]["type"] == "image"
-        assert events[5]["data"]["result"] == "text"
-        view = TuiLiveView()
-        view.hydrate_from_run_dir(tmp_path)
-        expected = {"agents": list(view.agents.values()), "events": view.events}
-        for data in (actual, expected):
-            for agent in data["agents"]:
-                del agent["created_at"], agent["updated_at"]
-        assert actual["agents"] == expected["agents"]
-        assert actual["events"] == expected["events"]
+        _, body = reader.snapshot(tmp_path, "transcript", None)
     finally:
-        conn.close()
+        reader.close()
+    assert body
+    snapshot = json.loads(body)
+    assert snapshot["approval_history"] == []
+    view = TuiLiveView()
+    view.hydrate_from_run_dir(tmp_path)
+    assert snapshot["events"] == view.events
+    assert snapshot["events"][0]["data"]["content"] == "Start"
+    assert [agent["id"] for agent in snapshot["agents"]] == list(view.agents)
 
 
 def test_private_history_reads_legacy_log_after_restart(

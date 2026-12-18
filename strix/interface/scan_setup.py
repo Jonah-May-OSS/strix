@@ -12,7 +12,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import unicodedata
-from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from strix.config import Settings, codex, load_settings
@@ -331,32 +330,25 @@ def telemetry_start(args: argparse.Namespace) -> None:
 
 
 def _persist_run_record(args: argparse.Namespace) -> None:
-    from strix.report.writer import write_run_record
+    from strix.report.writer import prepare_run_record
 
-    run_dir = run_dir_for(args.run_name)
-    run_dir.mkdir(parents=True, exist_ok=True)
-    run_record = {
-        "run_id": args.run_name,
-        "run_name": args.run_name,
-        "status": "running",
-        "start_time": datetime.now(UTC).isoformat(),
-        "end_time": None,
-        "auth_mode": codex.auth_mode(load_settings().llm.model),
-        "targets_info": args.targets_info,
-        "scan_mode": args.scan_mode,
-        "instruction": args.instruction,
-        # Kept apart from instruction, which carries the diff-scope preamble: the
-        # transcript replays this as the user's opening message.
-        "user_instruction": getattr(args, "user_instruction", None),
-        "non_interactive": args.non_interactive,
-        "local_sources": getattr(args, "local_sources", []),
-        # Persisted so --resume places the same workspace files again.
-        "workspace_files": getattr(args, "workspace_files", []),
-        # Persisted so --resume can remount the workspace: it is not a target,
-        # so it cannot be rebuilt from targets_info.
-        "workspace_mount": getattr(args, "workspace_mount", None),
-        "diff_scope": getattr(args, "diff_scope", {"active": False}),
-        "scope_mode": args.scope_mode,
-        "diff_base": args.diff_base,
-    }
-    write_run_record(run_dir, run_record)
+    # Keep credentials and unrelated CLI options outside the report process.
+    keys = (
+        "targets_info",
+        "scan_mode",
+        "instruction",
+        "user_instruction",
+        "non_interactive",
+        "local_sources",
+        "workspace_files",
+        "workspace_mount",
+        "diff_scope",
+        "scope_mode",
+        "diff_base",
+    )
+    prepare_run_record(
+        run_dir_for(args.run_name),
+        args.run_name,
+        codex.auth_mode(load_settings().llm.model),
+        {key: getattr(args, key) for key in keys if hasattr(args, key)},
+    )

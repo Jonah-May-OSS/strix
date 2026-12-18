@@ -56,9 +56,8 @@ dependencies = [
 strix = "strix.interface.entrypoint:main"
 
 [dependency-groups]
-benchmark = ["psutil>=6", "reportlab>=4.0"]
+benchmark = ["psutil>=6", "reportlab>=4.0", "pypdf>=5.0"]
 dev = [
-  "pypdf>=5.0",
   "mypy>=1.16.0",
   "ruff>=0.11.13",
   "pyright>=1.1.401",
@@ -74,6 +73,15 @@ dev = [
 asyncio_mode = "auto"
 
 [tool.uv]
+# Rebuild editable installs when the native report package changes.
+cache-keys = [
+  { file = "pyproject.toml" },
+  { file = "scripts/tui_sidecar_hook.py" },
+  { file = "strix/report/Cargo.toml" },
+  { file = "strix/report/Cargo.lock" },
+  { file = "strix/report/build.rs" },
+  { file = "strix/report/src/**/*.rs" },
+]
 # Supply-chain cooldown: resolve only distributions that have been on the index for
 # at least 5 days, so a poisoned release (litellm 1.107.0, 2026-10-21) is never
 # picked up by `uv lock` / `uv add` before it can be caught and yanked.
@@ -87,6 +95,7 @@ build-backend = "hatchling.build"
 packages = ["strix"]
 # Both viewers serve the SPA embedded in strix-report.
 exclude = [
+  "strix/report/**",
   "strix/interface/viewer/static/**",
   "strix/interface/viewer/frontend",
   "strix/interface/viewer/frontend/**",
@@ -106,6 +115,7 @@ path = "scripts/tui_sidecar_hook.py"
 # ============================================================================
 
 [tool.mypy]
+mypy_path = "typings"
 python_version = "3.12"
 strict = true
 strict_optional = true
@@ -136,7 +146,6 @@ module = [
     "docker.*",
     "caido_sdk_client.*",
     "pydantic_settings.*",
-    "pypdf.*",
     "yaml.*",
 ]
 ignore_missing_imports = true

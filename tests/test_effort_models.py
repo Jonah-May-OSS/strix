@@ -26,8 +26,6 @@ from strix.core.agents import AgentCoordinator
 from strix.core.execution import respawn_subagents, spawn_child_agent
 from strix.core.hooks import LLM_MODEL_KEY, ReportUsageHooks
 from strix.interface import scan_setup
-from strix.report import usage as usage_module
-from strix.report.usage import LLMUsageLedger
 from strix.tools.agents_graph.tools import create_agent
 
 
@@ -42,7 +40,9 @@ HIGH = "openai/gpt-5"
 
 def _settings(effort_models: Any, main: str = MAIN, api_base: str | None = None) -> Settings:
     return Settings(
-        llm=LlmSettings(STRIX_LLM=main, STRIX_EFFORT_LLMS=effort_models, LLM_API_BASE=api_base)
+        llm=LlmSettings.model_validate(
+            {"STRIX_LLM": main, "STRIX_EFFORT_LLMS": effort_models, "LLM_API_BASE": api_base}
+        )
     )
 
 
@@ -128,7 +128,9 @@ def test_an_effort_models_client_and_tools_use_its_own_api_route(
 ) -> None:
     """The process-wide route is the main model's; an effort model's is worked out for it."""
     monkeypatch.setenv("OPENAI_API_KEY", "main-key")
-    settings = Settings(llm=LlmSettings(STRIX_LLM=MAIN, STRIX_API_TYPE=api_type))
+    settings = Settings(
+        llm=LlmSettings.model_validate({"STRIX_LLM": MAIN, "STRIX_API_TYPE": api_type})
+    )
 
     model: Any = provider_for_model(name, settings).get_model(name)
     while hasattr(model, "_inner"):
@@ -363,9 +365,6 @@ async def test_compaction_summarizes_through_the_agents_own_provider(
 
 # --- usage and cost --------------------------------------------------------------
 
-_UNPRICED = "gateway/unpriced-model"
-_USAGE = Usage(requests=1, input_tokens=1000, output_tokens=1000, total_tokens=2000)
-
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
@@ -383,41 +382,6 @@ async def test_usage_is_recorded_against_the_model_the_agent_ran_on(
         await ReportUsageHooks(model=MAIN).on_llm_end(ctx, MagicMock(), MagicMock(usage=Usage()))
 
     assert state.record_sdk_usage.call_args.kwargs["model"] == expected
-
-
-def _ledger_with_an_unpriced_child(monkeypatch: pytest.MonkeyPatch) -> LLMUsageLedger:
-    """The main model is priced by hand; a child's effort model has no price at all."""
-    monkeypatch.setattr(usage_module, "_configured_prices", lambda: (MAIN, (1.0, 1.0, None)))
-    ledger = LLMUsageLedger()
-    ledger.record(agent_id="root", usage=_USAGE, model=MAIN)
-    ledger.record(agent_id="child", usage=_USAGE, model=_UNPRICED)
-    return ledger
-
-
-def test_an_unpriced_effort_model_gets_its_token_share_of_the_observed_cost(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    ledger = _ledger_with_an_unpriced_child(monkeypatch)
-    main_only = ledger.total_cost
-
-    ledger.record_observed_cost(4.0)
-
-    assert ledger.total_cost == pytest.approx(main_only + 2.0)
-
-
-def test_a_resumed_scan_keeps_charging_an_unpriced_effort_model(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    ledger = _ledger_with_an_unpriced_child(monkeypatch)
-    ledger.record_observed_cost(2.0)
-    resumed = LLMUsageLedger()
-    resumed.hydrate(ledger.to_record())
-    assert resumed.total_cost == ledger.total_cost
-
-    ledger.record_observed_cost(4.0)
-    resumed.record_observed_cost(4.0)
-
-    assert resumed.total_cost == ledger.total_cost == pytest.approx(3.002)
 
 
 # --- preflight -------------------------------------------------------------------

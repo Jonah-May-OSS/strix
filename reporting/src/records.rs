@@ -5,6 +5,8 @@ mod lifecycle;
 mod provenance;
 mod publication;
 mod roster;
+mod session;
+mod timing;
 mod withdrawal;
 use crate::{bundle, coverage, export, publish, sarif, Result};
 use serde::de::IgnoredAny;
@@ -189,76 +191,50 @@ fn artifact(op: &str, input: &str) -> Result<String> {
     Ok("null".into())
 }
 
-// Validate both saved files before allowing the host to apply either.
-// Preserve the original record (including integers beyond u64) and only
-// deserialize the report sections needed to reconstruct the Markdown.
-fn snapshot(file: &Path) -> io::Result<String> {
-    use serde_json::{value::RawValue, Value};
-    #[derive(serde::Deserialize)]
-    struct Sections<'a> {
-        scan_results: Option<Value>,
-        #[serde(borrow)]
-        start_time: Option<&'a RawValue>,
-        #[serde(borrow)]
-        end_time: Option<&'a RawValue>,
-        #[serde(borrow)]
-        llm_usage: Option<&'a RawValue>,
-    }
-    let record = read(file).map_err(|e| {
-        io::Error::other(format!("run.json at {} is unreadable: {e}", file.display()))
-    })?;
-    if record == "null" {
-        return Ok(record);
-    }
-    let sections: Sections = serde_json::from_str(&record)?;
-    let markdown = sections
-        .scan_results
-        .as_ref()
-        .filter(|v| v.is_object())
-        .map(crate::render::sections);
-    let path = file.with_file_name("vulnerabilities.json");
-    let findings=findings::load(&path).map_err(|e|io::Error::other(format!(
-        "vulnerabilities.json at {} is corrupt or unreadable ({e}). Refusing to overwrite prior findings.",path.display()
-    )))?;
-    let mut out = Vec::with_capacity(record.len() + 128);
-    // A restore forwards the original usage object to the accounting worker.
-    // The host only needs the canonical counters returned by that worker.
-    let usage = sections
-        .llm_usage
-        .map(RawValue::get)
-        .filter(|v| v.starts_with('{'));
-    out.extend_from_slice(usage.unwrap_or("{}").as_bytes());
-    out.extend_from_slice(b"\t{\"times\":");
-    let times = [sections.start_time, sections.end_time]
-        .map(|v| v.filter(|raw| raw.get().starts_with('"')));
-    serde_json::to_writer(&mut out, &times)?;
-    out.extend_from_slice(br#","record":"#);
-    if let Some(raw) = sections.llm_usage {
-        let text = raw.get();
-        let start = text.as_ptr() as usize - record.as_ptr() as usize;
-        out.extend_from_slice(&record.as_bytes()[..start]);
-        out.extend_from_slice(b"null");
-        out.extend_from_slice(&record.as_bytes()[start + text.len()..]);
-    } else {
-        out.extend_from_slice(record.as_bytes());
-    }
-    out.extend_from_slice(br#","markdown":"#);
-    serde_json::to_writer(&mut out, &markdown)?;
-    out.extend_from_slice(br#","findings":"#);
-    serde_json::to_writer(&mut out, &findings)?;
-    out.push(b'}');
-    String::from_utf8(out).map_err(|_| io::ErrorKind::InvalidData.into())
+#[cfg(test)]
+fn snapshot(file: &Path) -> Result<String> {
+    let header = serde_json::json!({"mode":"import","id":"test","offset":0,"subscription":false});
+    let reply = session::Session::default().request(&format!(
+        "restore\t{}\t{header}",
+        serde_json::to_string(file)?
+    ))?;
+    Ok(reply.rsplit('\t').next().unwrap().to_owned())
 }
 
+#[cfg(test)]
 fn handle(request: &str) -> io::Result<String> {
+    dispatch(request, &mut provenance::Cache::default())
+}
+
+fn dispatch(request: &str, cache: &mut provenance::Cache) -> io::Result<String> {
     let invalid = io::ErrorKind::InvalidInput;
     let (op, input) = request.split_once('\t').ok_or(invalid)?;
     match op {
         "read" => read(&path(input)?),
-        "snapshot" => snapshot(&path(input)?),
+        "timing" => timing::project(input),
+        "fail-on" => {
+            let (threshold, levels): (Option<String>, Vec<serde_json::Value>) =
+                serde_json::from_str(input)?;
+            Ok(crate::terminal::fails_build(threshold.as_deref(), &levels)?.to_string())
+        }
+        "initial-record" => {
+            let initial: lifecycle::Initial = serde_json::from_str(input)?;
+            initial
+                .record()
+                .map(|record| record.to_string())
+                .map_err(|e| io::Error::other(e.to_string()))
+        }
         "report-state" => {
             let change: lifecycle::Change = serde_json::from_str(input)?;
+            if matches!(change, lifecycle::Change::Begin) {
+                *cache = provenance::Cache::default();
+            }
             Ok(serde_json::to_string(&change.patch())?)
+        }
+        "coverage-summary" => {
+            let summary = coverage::summary(&serde_json::from_str(input)?)
+                .map_err(|e| io::Error::other(e.to_string()))?;
+            Ok(summary.to_string())
         }
         "report-compare" | "report-decision" => {
             comparison::request(op, input).map_err(|e| io::Error::other(e.to_string()))
@@ -270,14 +246,16 @@ fn handle(request: &str) -> io::Result<String> {
             withdrawal::finish(input).map_err(|e| io::Error::other(e.to_string()))?;
             Ok("null".into())
         }
-        "publish-run" => publication::save(input).map_err(|e| io::Error::other(e.to_string())),
-        "repo-context" => {
-            let git = std::env::var_os("STRIX_LOCAL_GIT").map(PathBuf::from);
-            let targets = serde_json::from_str(input)?;
-            Ok(serde_json::to_string(&provenance::context(
-                &targets,
-                git.as_deref(),
-            ))?)
+        "publish-run" => {
+            publication::save(input, cache, None).map_err(|e| io::Error::other(e.to_string()))
+        }
+        "prepare-record" => {
+            let (target, rest) = input.split_once('\t').ok_or(invalid)?;
+            let (header, options) = rest.split_once('\t').ok_or(invalid)?;
+            let record =
+                lifecycle::prepare(header, options).map_err(|e| io::Error::other(e.to_string()))?;
+            replace(&path(target)?, &record)?;
+            Ok("null".to_owned())
         }
         "write" => {
             let (target, record) = input.split_once('\t').ok_or(invalid)?;
@@ -297,8 +275,9 @@ fn handle(request: &str) -> io::Result<String> {
 }
 
 pub fn stream(reader: impl BufRead, mut writer: impl Write) -> Result<()> {
+    let mut worker = session::Session::default();
     for line in reader.lines() {
-        match handle(&line?) {
+        match worker.request(&line?) {
             Ok(value) => writeln!(writer, "ok\t{value}")?,
             Err(e) => writeln!(writer, "error\t{}", serde_json::to_string(&e.to_string())?)?,
         }

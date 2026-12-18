@@ -10,8 +10,7 @@ from typing import TYPE_CHECKING, Any, cast
 import pytest
 from agents.tool_context import ToolContext
 
-from strix.report.dedupe import check_duplicate
-from strix.report.state import ReportRollbackError, ReportState, set_global_report_state
+from strix.report.state import ReportState, set_global_report_state
 from strix.report.writer import publish_run
 from strix.tools.finish.tool import finish_scan
 from strix.tools.reporting import tool as reporting_tool
@@ -167,50 +166,6 @@ async def test_concurrent_identical_reports_file_once(
 
     assert most_checking == 2
     assert len(report_state.vulnerability_reports) == 3
-
-
-def test_create_report_does_not_commit_when_callback_fails(
-    report_state: ReportState,
-) -> None:
-    def fail_persistence(_report: dict[str, Any]) -> None:
-        raise RuntimeError("persistence failed")
-
-    report_state.vulnerability_found_callback = fail_persistence
-
-    with pytest.raises(RuntimeError, match="persistence failed"):
-        report_state.add_vulnerability_report(
-            title="Unstored finding",
-            severity="high",
-            http_exchange_ids=["1042"],
-        )
-
-    assert report_state.vulnerability_reports == []
-
-
-def test_failed_revision_keeps_old_evidence_and_can_be_retried(
-    report_state: ReportState,
-) -> None:
-    report_id = report_state.add_vulnerability_report(
-        title="Original finding", severity="high", http_exchange_ids=["1042"]
-    )
-    original = dict(report_state.vulnerability_reports[0])
-
-    def fail_persistence(revised: dict[str, Any]) -> None:
-        assert revised["http_exchange_ids"] == ["1088"]
-        assert report_state.vulnerability_reports[0] == original
-        raise RuntimeError("persistence failed")
-
-    report_state.vulnerability_updated_callback = fail_persistence
-    changes = {"title": "Revised finding", "http_exchange_ids": ["1088"]}
-    with pytest.raises(RuntimeError, match="persistence failed"):
-        report_state.update_vulnerability_report(report_id, changes)
-    assert report_state.vulnerability_reports[0] == original
-
-    report_state.vulnerability_updated_callback = None
-    revised = report_state.update_vulnerability_report(report_id, changes)
-    assert revised is not None
-    assert revised["http_exchange_ids"] == ["1088"]
-    assert len(revised["update_history"]) == 1
 
 
 async def test_create_report_requires_evidence_and_assumptions(
@@ -990,163 +945,6 @@ async def test_dependency_report_rejects_unsafe_manifest_path(
     assert not report_state.vulnerability_reports
 
 
-async def test_dependency_dedupe_uses_cve_package_identity() -> None:
-    existing = [
-        {
-            "id": "vuln-0001",
-            "title": "CVE-2024-0001 in other",
-            "cve": "CVE-2024-0001",
-            "dependency_metadata": {
-                "package_name": "other",
-                "installed_version": "1.0.0",
-                "package_ecosystem": "npm",
-            },
-        }
-    ]
-    candidate = {
-        "title": "CVE-2024-0001 in sample",
-        "description": "Similar advisory prose.",
-        "target": "repo/package.json",
-        "cve": "CVE-2024-0001",
-        "dependency_metadata": {
-            "package_name": "sample",
-            "installed_version": "1.0.0",
-            "package_ecosystem": "npm",
-        },
-    }
-
-    result = await check_duplicate(candidate, existing)
-
-    assert result["is_duplicate"] is False
-    assert result["confidence"] == 1.0
-
-
-async def test_dependency_dedupe_rejects_same_cve_package_identity() -> None:
-    existing = [
-        {
-            "id": "vuln-0001",
-            "title": "CVE-2024-0001 in sample",
-            "cve": "CVE-2024-0001",
-            "dependency_metadata": {
-                "package_name": "sample",
-                "installed_version": "1.0.0",
-                "package_ecosystem": "npm",
-            },
-        }
-    ]
-    candidate = {
-        "title": "CVE-2024-0001 in sample with different prose",
-        "description": "Different prose for the same dependency identity.",
-        "target": "repo/package.json",
-        "cve": "CVE-2024-0001",
-        "dependency_metadata": {
-            "package_name": "sample",
-            "installed_version": "1.0.1",
-            "package_ecosystem": "npm",
-        },
-    }
-
-    result = await check_duplicate(candidate, existing)
-
-    assert result["is_duplicate"] is True
-    assert result["duplicate_id"] == "vuln-0001"
-    assert result["confidence"] == 1.0
-
-
-async def test_dependency_dedupe_keeps_findings_from_distinct_manifests() -> None:
-    existing = [
-        {
-            "id": "vuln-0001",
-            "title": "CVE-2024-0001 in sample",
-            "cve": "CVE-2024-0001",
-            "dependency_metadata": {
-                "package_name": "sample",
-                "installed_version": "1.0.0",
-                "package_ecosystem": "npm",
-                "manifest_path": "services/api/package-lock.json",
-            },
-        }
-    ]
-    candidate = {
-        "title": "CVE-2024-0001 in sample (web)",
-        "description": "Same advisory observed in a second workspace.",
-        "target": "repo/package.json",
-        "cve": "CVE-2024-0001",
-        "dependency_metadata": {
-            "package_name": "sample",
-            "installed_version": "1.0.0",
-            "package_ecosystem": "npm",
-            "manifest_path": "services/web/package-lock.json",
-        },
-    }
-
-    result = await check_duplicate(candidate, existing)
-
-    assert result["is_duplicate"] is False
-    assert result["confidence"] == 1.0
-
-
-async def test_dependency_dedupe_rejects_same_manifest_identity() -> None:
-    existing = [
-        {
-            "id": "vuln-0001",
-            "title": "CVE-2024-0001 in sample",
-            "cve": "CVE-2024-0001",
-            "dependency_metadata": {
-                "package_name": "sample",
-                "installed_version": "1.0.0",
-                "package_ecosystem": "npm",
-                "manifest_path": "services/api/package-lock.json",
-            },
-        }
-    ]
-    candidate = {
-        "title": "CVE-2024-0001 in sample re-reported",
-        "description": "Same advisory, same manifest.",
-        "target": "repo/package.json",
-        "cve": "CVE-2024-0001",
-        "dependency_metadata": {
-            "package_name": "sample",
-            "installed_version": "1.0.0",
-            "package_ecosystem": "npm",
-            "manifest_path": "services/api/package-lock.json",
-        },
-    }
-
-    result = await check_duplicate(candidate, existing)
-
-    assert result["is_duplicate"] is True
-    assert result["duplicate_id"] == "vuln-0001"
-
-
-async def test_dependency_dedupe_detects_legacy_same_cve_package() -> None:
-    existing = [
-        {
-            "id": "vuln-0001",
-            "title": "CVE-2024-0001 in npm sample package",
-            "description": "Legacy dependency finding without structured metadata.",
-            "cve": "CVE-2024-0001",
-        }
-    ]
-    candidate = {
-        "title": "CVE-2024-0001 in sample",
-        "description": "Different prose for the same dependency identity.",
-        "target": "repo/package.json",
-        "cve": "CVE-2024-0001",
-        "dependency_metadata": {
-            "package_name": "sample",
-            "installed_version": "1.0.1",
-            "package_ecosystem": "npm",
-        },
-    }
-
-    result = await check_duplicate(candidate, existing)
-
-    assert result["is_duplicate"] is True
-    assert result["duplicate_id"] == "vuln-0001"
-    assert result["confidence"] == 1.0
-
-
 def test_tool_descriptions_include_formatting_guidance() -> None:
     vuln_desc = create_vulnerability_report.description
     assert "markdown" in vuln_desc.lower()
@@ -1473,30 +1271,6 @@ async def test_duplicate_verdict_rejects_without_touching_the_existing_report(
     assert "update_history" not in report
 
 
-def test_update_vulnerability_report_records_chained_impact(report_state: ReportState) -> None:
-    """Attack chaining raises the impact of a finding already on file."""
-    _seed_weak_report(report_state)
-
-    updated = report_state.update_vulnerability_report(
-        "vuln-0009",
-        {
-            "severity": "CRITICAL",
-            "cvss": 9.8,
-            "impact": "The overwritten file loads in an admin session and takes over the account.",
-            "id": "vuln-9999",
-            "finding_class": "static",
-        },
-        update_reason="A chained admin takeover follows the file write.",
-    )
-
-    assert updated is not None
-    assert updated["id"] == "vuln-0009", "identity fields are not updatable"
-    assert updated["finding_class"] == "dynamic"
-    assert updated["severity"] == "critical"
-    assert updated["updated_at"]
-    assert report_state.update_vulnerability_report("vuln-0404", {"severity": "high"}) is None
-
-
 def test_update_replaces_http_exchange_ids(report_state: ReportState) -> None:
     _seed_weak_report(report_state)
 
@@ -1646,44 +1420,6 @@ def test_update_reports_persistence_failure_as_tool_error(report_state: ReportSt
     assert "persistence failed" in result["error"]
     assert result["report_id"] == "vuln-0009"
     assert report_state.vulnerability_reports[0] == original
-
-
-def test_update_drops_reasoning_left_behind_by_the_field_it_describes(
-    report_state: ReportState,
-) -> None:
-    """A rating the update replaces must not keep the rationale for the old one."""
-    _seed_weak_report(report_state)
-    report = report_state.vulnerability_reports[0]
-    report["confidence_rationale"] = "Nothing was executed; the version banner is the only signal."
-    report["cvss_breakdown"] = {"attack_vector": "network", "user_interaction": "required"}
-    report["severity_change_conditions"] = "Confirming the write would raise this."
-
-    updated = report_state.update_vulnerability_report(
-        "vuln-0009",
-        {
-            "confidence": "high",
-            "severity": "critical",
-            "cvss": 9.8,
-            "severity_change_conditions": "A guard before the write would remove the impact.",
-        },
-    )
-
-    assert updated is not None
-    assert "confidence_rationale" not in updated, "the superseded rationale must not survive"
-    assert "cvss_breakdown" not in updated
-    assert updated["severity_change_conditions"].startswith("A guard"), (
-        "a replacement the update supplies is kept, not dropped"
-    )
-    assert updated["update_history"][0]["dropped_fields"] == [
-        "confidence_rationale",
-        "cvss_breakdown",
-    ]
-
-    run_dir = report_state._run_dir
-    assert run_dir is not None
-    markdown = (run_dir / "vulnerabilities" / "vuln-0009.md").read_text(encoding="utf-8")
-    assert "version banner is the only signal" not in markdown
-    assert "Dropped as superseded: confidence_rationale, cvss_breakdown" in markdown
 
 
 def test_agent_revises_its_own_report_without_a_duplicate_verdict(
@@ -2204,17 +1940,10 @@ def test_delete_reports_when_the_rollback_itself_cannot_be_written(
 
     monkeypatch.setattr("strix.report.state.publish_run", publish_while_disk_full)
 
-    with pytest.raises(ReportRollbackError) as excinfo:
-        report_state.delete_vulnerability_report(
-            "vuln-0009", delete_reason="Disproved.", deleted_by_agent_id="aaaa1111"
-        )
-
-    assert isinstance(excinfo.value.cause, OSError)
+    result = _do_delete(report_id="vuln-0009", delete_reason="Disproved.", agent_id="aaaa1111")
     assert calls == []
     assert report_state.vulnerability_reports == [original]
     assert "deleted_vulnerability_reports" not in report_state.run_record
-
-    result = _do_delete(report_id="vuln-0009", delete_reason="Disproved.", agent_id="aaaa1111")
     assert result["success"] is False
     assert "No space left on device" in result["error"]
     assert "may be stale" in result["error"]

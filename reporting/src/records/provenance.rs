@@ -1,11 +1,42 @@
 //! SARIF provenance is meaningful only when a report has one repository.
 use serde_json::{json, Value};
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
+
+// Keep only the most recent report's attribution in this private worker.
+// The hash avoids retaining unrelated target details after publication.
+#[derive(Default)]
+pub(super) struct Cache {
+    current: Option<(PathBuf, [u8; 32], Option<Value>)>,
+}
+
+impl Cache {
+    pub(super) fn resolve(
+        &mut self,
+        file: &Path,
+        run: &Value,
+        started: &Value,
+        targets: &Value,
+        git: Option<&Path>,
+    ) -> crate::Result<Option<Value>> {
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        serde_json::to_writer(&mut hash, &(run, started, targets))?;
+        let key: [u8; 32] = hash.finalize().into();
+        if let Some((saved, fingerprint, value)) = &self.current {
+            if saved == file && *fingerprint == key {
+                return Ok(value.clone());
+            }
+        }
+        let value = context(targets, git);
+        self.current = Some((file.to_owned(), key, value.clone()));
+        Ok(value)
+    }
+}
 
 fn full_name(uri: &str) -> Option<String> {
     let uri = uri.trim().trim_end_matches('/');
@@ -120,5 +151,61 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn git_attribution_is_pinned_for_one_run_and_refreshes_on_reset() -> crate::Result<()> {
+        use crate::records::tests::Fixture;
+        let root = Fixture::new();
+        let git = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .map(|dir| dir.join(format!("git{}", std::env::consts::EXE_SUFFIX)))
+            .find(|path| path.is_absolute() && path.is_file())
+            .ok_or("git missing")?;
+        let run = |args: &[&str]| -> crate::Result<String> {
+            let out = Command::new(&git)
+                .current_dir(&root.0)
+                .args([
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=t@example.com",
+                    "-c",
+                    "commit.gpgsign=false",
+                    "-c",
+                    "core.hooksPath=empty-hooks",
+                ])
+                .args(args)
+                .output()?;
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            Ok(String::from_utf8(out.stdout)?.trim().to_owned())
+        };
+        run(&["init", "-b", "main"])?;
+        run(&["commit", "--allow-empty", "-m", "fixture"])?;
+        let head = run(&["rev-parse", "HEAD"])?;
+        let targets = json!([{"type":"repository","details":{"target_repo":"https://github.com/acme/widget","cloned_repo_path":root.0}}]);
+        let file = root.0.join("run.json");
+        let mut cache = Cache::default();
+        let lookup = |cache: &mut Cache, start: &str| {
+            cache.resolve(&file, &json!("t"), &json!(start), &targets, Some(&git))
+        };
+        let ctx = lookup(&mut cache, "then")?.unwrap();
+        assert_eq!(
+            ctx,
+            json!({"repositoryUri":"https://github.com/acme/widget",
+            "repositoryFullName":"acme/widget","commitSha":head,"branch":"main","ref":"refs/heads/main"})
+        );
+        run(&["checkout", "--detach", &head])?;
+        assert_eq!(lookup(&mut cache, "then")?, Some(ctx));
+        super::super::dispatch("report-state\t{\"action\":\"begin\"}", &mut cache)?;
+        let detached = lookup(&mut cache, "then")?.unwrap();
+        assert_eq!(detached["commitSha"], head);
+        assert!(detached.get("branch").is_none() && detached.get("ref").is_none());
+        run(&["checkout", "main"])?;
+        assert_eq!(lookup(&mut cache, "later")?.unwrap()["branch"], "main");
+        Ok(())
     }
 }

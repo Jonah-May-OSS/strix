@@ -310,14 +310,6 @@ class ReportReader:
             return None
         return Path(path) if isinstance(path, str) else None
 
-    def page(
-        self, root: Path, page: int, selected: str | None, previous: str | None
-    ) -> tuple[str, bytes | None]:
-        return self._read(root, previous, page=page, selected=selected)
-
-    def snapshot(self, root: Path, kind: str, previous: str | None) -> tuple[str, bytes | None]:
-        return self._read(root, previous, kind=kind)
-
     def document(
         self, root: Path, path: str, query: dict[str, list[str]], previous: str | None
     ) -> tuple[str, bytes | None]:
@@ -341,20 +333,25 @@ class ReportReader:
             return False
         return data == b'{"running":true}'
 
-    def _read(self, root: Path, previous: str | None, **query: object) -> tuple[str, bytes | None]:
+    def snapshot(self, root: Path, kind: str, previous: str | None) -> tuple[str, bytes | None]:
         """Return the Rust validator and serialized body without decoding the report."""
         if self.binary is None:
             raise FileNotFoundError("Install strix-report or configure STRIX_REPORT_BIN")
-        if query.get("kind") == "transcript":
+        if kind == "transcript":
             from strix.interface.tui.approval_history import transcript_frame  # noqa: PLC0415
 
             frame = transcript_frame(root, previous)
         else:
             request = json.dumps(
-                {"root": str(root.absolute()), "conditional": True, "previous": previous, **query}
+                {
+                    "root": str(root.absolute()),
+                    "conditional": True,
+                    "previous": previous,
+                    "kind": kind,
+                }
             )
             frame = self.pipe.exchange(self.binary, request.encode())
-        return self._decode(frame, previous, query.get("kind") == "vulnerabilities")
+        return self._decode(frame, previous, kind == "vulnerabilities")
 
     def _decode(self, frame: bytes, previous: str | None, array: bool) -> tuple[str, bytes | None]:
         tag, separator, body = frame.removesuffix(b"\n").partition(b"\t")

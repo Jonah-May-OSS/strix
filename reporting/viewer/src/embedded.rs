@@ -36,6 +36,25 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn missing_saved_artifacts_have_empty_defaults() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("viewer-defaults-{}", std::process::id()));
+        fs::create_dir(&root)?;
+        for (kind, expected) in [
+            ("vulnerabilities", serde_json::json!([])),
+            ("report", serde_json::json!({"markdown":""})),
+        ] {
+            let mut bytes = Vec::new();
+            crate::saved(&root, kind, &mut bytes)?;
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&bytes)?,
+                expected
+            );
+        }
+        fs::remove_dir(root)?;
+        Ok(())
+    }
+
+    #[test]
     fn only_direct_runs_with_real_records_are_visible() -> Result<()> {
         let base = std::env::temp_dir().join(format!("viewer-direct-{}", std::process::id()));
         fs::create_dir(&base)?;
@@ -80,6 +99,17 @@ mod tests {
         assert!(output.ends_with(bytes));
         let home = session_asset("/").unwrap();
         assert!(home.0.starts_with("text/html"));
+        let html = std::str::from_utf8(home.1)?;
+        assert!(html.contains("<!doctype html>"));
+        let (_, tail) = html.split_once("src=\"./").ok_or("missing script")?;
+        let (script, _) = tail.split_once('"').ok_or("invalid script path")?;
+        let (mime, js) = session_asset(script).ok_or("missing script asset")?;
+        assert_eq!(mime, "text/javascript");
+        assert!(js.len() > 1024);
+        output.clear();
+        asset_frame(script, &mut output)?;
+        assert!(output.starts_with(format!("{mime}\t{}\n", js.len()).as_bytes()));
+        assert!(output.ends_with(js));
         for path in ["/agents/root", "/../../secret.txt", "/../run.json"] {
             assert_eq!(session_asset(path), Some(home));
         }

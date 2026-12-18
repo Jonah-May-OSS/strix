@@ -25,7 +25,13 @@ def measure_pages(root: Path, native: bool) -> None:
     try:
         for number, selected in json.load(sys.stdin):
             start = time.perf_counter()
-            _, data = cache.page(root, number, selected, None)
+            if native:
+                query = {"page": [str(number)]}
+                if selected is not None:
+                    query["selected"] = [selected]
+                _, data = cache.document(root, "/api/findings", query, None)
+            else:
+                _, data = cache.page(root, number, selected, None)
             times.append((time.perf_counter() - start) * 1000)
             results.append(json.loads(data) if isinstance(data, bytes) else data)
     finally:

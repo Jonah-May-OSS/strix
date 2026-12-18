@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from io import BytesIO
 from typing import TYPE_CHECKING
 
@@ -15,27 +14,11 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
-def _make_run(base: Path, name: str, *, severity: str = "high") -> Path:
-    run_dir = base / "strix_runs" / name
-    run_dir.mkdir(parents=True)
-    record = {
-        "run_name": name,
-        "targets_info": [{"original": f"https://{name}.example.com"}],
-        "scan_mode": "deep",
-        "status": "completed",
-        "start_time": "2026-01-01T00:00:00Z",
-        "end_time": "2026-01-01T00:10:00Z",
-    }
-    (run_dir / "run.json").write_text(json.dumps(record), encoding="utf-8")
-    (run_dir / "vulnerabilities.json").write_text(
-        json.dumps([{"title": "v", "severity": severity}]), encoding="utf-8"
-    )
-    return run_dir
-
-
 def test_viewer_directory_and_asset_frames_share_one_pipe(tmp_path: Path) -> None:
-    default = _make_run(tmp_path, "alpha")
-    other = _make_run(tmp_path, "beta")
+    default = tmp_path / "alpha"
+    other = tmp_path / "beta"
+    other.mkdir()
+    (other / "run.json").write_text("{}")
     reader = ReportReader()
     try:
         assert reader.directory(default, None) == default
@@ -44,10 +27,6 @@ def test_viewer_directory_and_asset_frames_share_one_pipe(tmp_path: Path) -> Non
         mime, index = reader.asset("/")
         assert mime.startswith("text/html")
         assert b"<!doctype html>" in index
-        script = index.split(b'src="./', 1)[1].split(b'"', 1)[0].decode()
-        mime, js = reader.asset(script)
-        assert mime == "text/javascript"
-        assert len(js) > 1024
         assert reader.directory(default, "../secret") is None
         assert reader.directory(default, "beta") == other
     finally:

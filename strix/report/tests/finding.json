@@ -1,0 +1,31 @@
+{
+  "title": "New finding",
+  "description": "The endpoint reflects unencoded input.",
+  "impact": "The reflected script executes in a victim's browser.",
+  "target": "https://example.invalid",
+  "technical_analysis": "Input is interpolated into HTML without encoding.",
+  "poc_description": "Open the endpoint with the reflected parameter.",
+  "poc_script_code": "print('synthetic reproduction')",
+  "remediation_steps": "Encode output for its HTML context.",
+  "evidence": "The synthetic response contains the unencoded parameter.",
+  "assumptions": "A victim follows the crafted link.",
+  "counterevidence": "No encoding or content security policy is present.",
+  "confidence": "high",
+  "severity_change_conditions": "A strict content security policy would lower the impact.",
+  "fix_effort": "low",
+  "cvss_breakdown": {
+    "attack_vector": "N",
+    "attack_complexity": "L",
+    "privileges_required": "N",
+    "user_interaction": "R",
+    "scope": "U",
+    "confidentiality": "L",
+    "integrity": "L",
+    "availability": "N"
+  },
+  "endpoint": "/search",
+  "method": "GET",
+  "cve": null,
+  "cwe": "CWE-79",
+  "code_locations": null
+}

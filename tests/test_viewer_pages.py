@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import json
 from http.client import HTTPConnection
-from typing import TYPE_CHECKING, Any
+from pathlib import Path
+from typing import Any
 from urllib.parse import urlsplit
 
 import pytest
@@ -10,38 +11,10 @@ import pytest
 from strix.interface.viewer import native, server
 
 
-if TYPE_CHECKING:
-    from pathlib import Path
-
-
 def put(directory: Path, rows: list[dict[str, Any]]) -> None:
     tmp = directory / "new.json"
     tmp.write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8")
     tmp.replace(directory / "vulnerabilities.json")
-
-
-def test_native_page_validation_and_recovery(tmp_path: Path) -> None:
-    cache = native.ReportReader()
-    try:
-        path = tmp_path / "vulnerabilities.json"
-        path.write_text("invalid", encoding="utf-8")
-        with pytest.raises(ValueError):
-            cache.page(tmp_path, 1, None, None)
-        put(tmp_path, [{"id": "a", "title": "before"}, {"id": "b", "title": "second"}])
-        tag, one = cache.page(tmp_path, 1, "a", None)
-        assert one and json.loads(one)["detail"]["title"] == "before"
-        assert cache.page(tmp_path, 1, "a", tag) == (tag, None)
-        other, two = cache.page(tmp_path, 1, "b", tag)
-        assert other != tag and two and json.loads(two)["detail"]["id"] == "b"
-        assert cache.page(tmp_path, 2, "a", tag)[0] != tag
-        put(tmp_path, [{"id": "a", "title": "change"}, {"id": "b", "title": "second"}])
-        changed, body = cache.page(tmp_path, 1, "a", tag)
-        assert changed != tag and body and json.loads(body)["detail"]["title"] == "change"
-        path.unlink()
-        _, empty = cache.page(tmp_path, 1, "a", changed)
-        assert empty and json.loads(empty)["total"] == 0
-    finally:
-        cache.close()
 
 
 @pytest.mark.parametrize(
@@ -53,7 +26,7 @@ def test_rejects_invalid_page_frames(
     pages = native.ReportReader()
     monkeypatch.setattr(pages.pipe, "exchange", lambda *_: bad)
     with pytest.raises(ValueError):
-        pages.page(tmp_path, 1, None, None)
+        pages.document(tmp_path, "/api/findings", {}, None)
 
 
 def test_etags_follow_access_checks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -130,7 +103,8 @@ def test_document_pipe_only_receives_selectors_and_recovers_after_bad_requests(
         return exchange(binary, request)
 
     monkeypatch.setattr(reader.pipe, "exchange", capture)
-    put(tmp_path, [{"id": "fixture"}])
+    put(tmp_path, [{"id": "fixture", "severity": "high"}])
+    monkeypatch.setattr(Path, "read_text", lambda *_: pytest.fail("Python parsed findings"))
     try:
         query = {
             "page": ["1"],
@@ -138,6 +112,8 @@ def test_document_pipe_only_receives_selectors_and_recovers_after_bad_requests(
             "token": ["private"],
             "unknown": ["private"],
         }
+        _, summary = reader.document(tmp_path, "/api/findings", {"page": ["0"]}, None)
+        assert summary and json.loads(summary)["counts"]["high"] == 1
         tag, body = reader.document(tmp_path, "/api/findings", query, None)
         assert body and json.loads(body)["items"][0]["id"] == "fixture"
         for path, page, status in [
@@ -149,38 +125,9 @@ def test_document_pipe_only_receives_selectors_and_recovers_after_bad_requests(
                 reader.document(tmp_path, path, {"page": [page]}, tag)
             assert caught.value.status == status
         assert reader.document(tmp_path, "/api/findings", query, tag) == (tag, None)
-        assert len(frames) == 5
-    finally:
-        reader.close()
-
-
-def test_shared_reader_invalidates_only_changed_snapshots(tmp_path: Path) -> None:
-    reader = native.ReportReader()
-    try:
-        record = tmp_path / "run.json"
-        record.write_text('{"status":"completed","end_time":"today"}')
-        (tmp_path / ".state").mkdir()
-        graph = tmp_path / ".state/agents.json"
-        graph.write_text('{"statuses":{}}')
-        base, _ = reader.snapshot(tmp_path, "run", None)
-        viewer, body = reader.snapshot(tmp_path, "viewer", base)
-        assert body and json.loads(body)["viewer_agent_count"] == 0
-        assert viewer != base
-        graph.write_text('{"statuses":{"one":"done"}}')
-        assert reader.snapshot(tmp_path, "run", base) == (base, None)
-        changed, body = reader.snapshot(tmp_path, "viewer", viewer)
-        assert changed != viewer and body and json.loads(body)["viewer_agent_count"] == 1
-        report = tmp_path / "penetration_test_report.md"
-        report.write_text("first", encoding="utf-8")
-        tag, _ = reader.snapshot(tmp_path, "report", None)
-        report.write_text("other", encoding="utf-8")
-        _, body = reader.snapshot(tmp_path, "report", tag)
-        assert body and json.loads(body) == {"markdown": "other"}
-        record.write_text("{")
-        with pytest.raises(ValueError):
-            reader.snapshot(tmp_path, "run", base)
-        record.write_text("{}")
-        _, body = reader.snapshot(tmp_path, "run", base)
-        assert body and json.loads(body) == {"finished": False}
+        put(tmp_path, [])
+        _, changed = reader.document(tmp_path, "/api/findings", query, tag)
+        assert changed and json.loads(changed)["total"] == 0
+        assert len(frames) == 7
     finally:
         reader.close()

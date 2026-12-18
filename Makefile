@@ -93,6 +93,7 @@ dev: format lint type-check
 	@echo "✅ Development cycle complete!"
 
 report-build:
+	uv sync --frozen --reinstall-package strix-agent
 	cargo build --locked --release --manifest-path reporting/Cargo.toml --target-dir reporting/target
 	mkdir -p build/sidecar
 	cp reporting/target/release/strix-report$(if $(filter Windows_NT,$(OS)),.exe) build/sidecar/

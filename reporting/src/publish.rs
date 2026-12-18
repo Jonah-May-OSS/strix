@@ -22,25 +22,31 @@ pub(crate) fn findings_directory(root: &Path) -> Result<bool> {
     }
 }
 
-pub fn run(kind: &str, destination: &Path, input: impl BufRead, out: impl Write) -> Result<()> {
-    publish(kind, destination, input, out, false)
+#[derive(Default)]
+pub(crate) struct Publication {
+    pub count: usize,
+    pub published: Vec<String>,
 }
 
-pub(crate) fn sync_findings(
-    destination: &Path,
-    input: impl BufRead,
-    out: impl Write,
-) -> Result<()> {
-    publish("findings", destination, input, out, true)
+pub fn run(kind: &str, destination: &Path, input: impl BufRead, mut out: impl Write) -> Result<()> {
+    let receipt = publish(kind, destination, input, false)?;
+    if kind == "findings" {
+        serde_json::to_writer(&mut out, &receipt.published)?;
+        out.flush()?;
+    }
+    Ok(())
+}
+
+pub(crate) fn sync_findings(destination: &Path, input: impl BufRead) -> Result<Publication> {
+    publish("findings", destination, input, true)
 }
 
 fn publish(
     kind: &str,
     destination: &Path,
     mut input: impl BufRead,
-    mut out: impl Write,
     compare: bool,
-) -> Result<()> {
+) -> Result<Publication> {
     if !matches!(kind, "findings" | "executive" | "coverage" | "sarif")
         || !destination.is_absolute()
     {
@@ -62,15 +68,15 @@ fn publish(
         dir.mode(0o700);
     }
     dir.create(&scratch)?;
-    let result = (|| -> Result<()> {
+    let result = (|| -> Result<Publication> {
         let staged = scratch.join("artifact");
         if kind == "findings" {
             let initial = !findings_directory(destination)?;
-            if compare {
-                bundle::stage_changes(input, &staged, (!initial).then_some(destination))?;
+            let count = if compare {
+                bundle::stage_changes(input, &staged, (!initial).then_some(destination))?
             } else {
-                bundle::stage(input, &staged)?;
-            }
+                bundle::stage(input, &staged)?
+            };
             let target = destination.join("vulnerabilities");
             let markdown = staged.join("vulnerabilities");
             // On first publication install the whole validated directory in one rename.
@@ -94,8 +100,7 @@ fn publish(
             for name in ["vulnerabilities.csv", "vulnerabilities.json"] {
                 fs::rename(staged.join(name), destination.join(name))?;
             }
-            serde_json::to_writer(&mut out, &published)?;
-            return Ok(out.flush()?);
+            return Ok(Publication { count, published });
         }
         let mut file = bundle::output(&staged)?;
         match kind {
@@ -119,7 +124,7 @@ fn publish(
         file.flush()?;
         drop(file);
         fs::rename(staged, destination)?;
-        Ok(())
+        Ok(Publication::default())
     })();
     // Only the directory created exclusively above is removed.
     fs::remove_dir_all(scratch)?;

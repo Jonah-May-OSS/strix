@@ -1,0 +1,6 @@
+from typing import Any
+
+def coverage_snapshot(
+    *, entries: list[dict[str, Any]], exit_reason: str | None = None
+) -> dict[str, Any]: ...
+def coverage_summary(graph: dict[str, Any], entries: list[dict[str, Any]]) -> dict[str, Any]: ...

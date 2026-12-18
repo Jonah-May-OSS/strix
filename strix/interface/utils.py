@@ -63,25 +63,13 @@ def is_subscription_run(report_state: Any) -> bool:
     return codex.auth_mode(load_settings().llm.model) == "subscription"
 
 
-def _int_stat(usage: dict[str, Any], key: str) -> int:
-    try:
-        return max(0, int(usage.get(key) or 0))
-    except (TypeError, ValueError):
-        return 0
-
-
-def has_model_response(report_state: Any) -> bool:
-    usage = _llm_usage(report_state)
-    return bool(usage) and _int_stat(usage, "requests") > 0
-
-
 @lru_cache(maxsize=1)
 def _stats_response(binary: str, payload: bytes) -> bytes:
     # Cache only the last display snapshot, never finding bodies or mutable Rich objects.
     return terminal_stats(binary, payload)
 
 
-def _stats_text(report_state: Any, *, live: bool) -> Text:
+def _stats_text(report_state: Any, *, live: bool, startup_phase: str | None = None) -> Text:
     if not report_state:
         return Text()
     usage = _llm_usage(report_state)
@@ -100,7 +88,11 @@ def _stats_text(report_state: Any, *, live: bool) -> Text:
     }
     if live:
         llm = load_settings().llm
-        request.update(model=llm.model or "unknown", effort_models=list(llm.effort_models or []))
+        request.update(
+            startup_phase=startup_phase,
+            model=llm.model or "unknown",
+            effort_models=list(llm.effort_models or []),
+        )
     payload = json.dumps(request, default=str).encode()
     return _terminal_text(_stats_response(reporter_path(), payload))
 
@@ -109,8 +101,8 @@ def build_final_stats_text(report_state: Any) -> Text:
     return _stats_text(report_state, live=False)
 
 
-def build_live_stats_text(report_state: Any) -> Text:
-    return _stats_text(report_state, live=True)
+def build_live_stats_text(report_state: Any, *, startup_phase: str | None = None) -> Text:
+    return _stats_text(report_state, live=True, startup_phase=startup_phase)
 
 
 def _slugify_for_run_name(text: str, max_length: int = 32) -> str:

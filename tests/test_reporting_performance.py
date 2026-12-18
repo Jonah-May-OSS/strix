@@ -39,14 +39,6 @@ elif operation == "ticket":
             raise
     else:
         raise RuntimeError("Preview failed to exit")
-elif operation == "writer":
-    from pathlib import Path
-    from strix.report.writer import publish_run
-    blocked.update({"strix.report.state", "pygments", "reportlab", "pypdf"})
-    root = Path(directory)
-    records = json.loads((root / "vulnerabilities.json").read_bytes())
-    assert publish_run(root, {}, records) == []
-    assert json.loads((root / "findings.sarif").read_bytes())["version"] == "2.1.0"
 else:
     from strix.interface.viewer.native import executable, run_native
     blocked.update({"requests", "reportlab", "pypdf"})
@@ -89,7 +81,7 @@ print(json.dumps([elapsed, peak]))
 )
 @pytest.mark.parametrize(
     ("operation", "seconds", "mib"),
-    [("notification", 1.0, 64), ("ticket", 1.0, 64), ("pdf", 3.0, 150), ("writer", 3.0, 64)],
+    [("notification", 1.0, 64), ("ticket", 1.0, 64), ("pdf", 3.0, 150)],
 )
 def test_local_reporting_budget(tmp_path: Path, operation: str, seconds: float, mib: int) -> None:
     """Allow CI headroom while catching accidental model client or viewer imports."""

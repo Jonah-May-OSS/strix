@@ -1,7 +1,7 @@
-//! Format a supplied coverage snapshot for offline review.
+//! Shared coverage projections for live summaries and saved reports.
 use crate::Result;
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 const LABELS: [(&str, &str); 5] = [
     ("reported", "Finding reported"),
@@ -51,9 +51,161 @@ fn completeness(run: &Value, agents: &[Value], reason: &Value) -> Value {
     json!({"complete":caveats.is_empty(),"scan_status":status,"exit_reason":reason,"caveats":caveats})
 }
 
+// The host identifies installed skills. New classes fall back to their own words.
+fn vocabulary(skills: &Value) -> Result<Value> {
+    static PHRASES: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
+        serde_json::from_str(include_str!("coverage_phrases.json"))
+            .expect("embedded coverage vocabulary")
+    });
+    let mut catalog = json!({});
+    for skill in skills.as_array().ok_or("expected risk skills")? {
+        let key = skill.as_str().ok_or("expected skill name")?;
+        catalog[key] = PHRASES.get(key).cloned().unwrap_or_else(|| json!([key]));
+    }
+    Ok(catalog)
+}
+
+pub(crate) fn summary(input: &Value) -> Result<Value> {
+    let entries = input["entries"].as_array().ok_or("expected entries")?;
+    let mut result = json!({"coverage_recorded":entries.len()});
+    if entries.is_empty() {
+        result["coverage_warning"] = json!(concat!(
+            "No coverage was recorded for this scan. The report cannot show which ",
+            "surfaces were reviewed and cleared — only what was found. Use ",
+            "record_coverage during testing so future scans can report negative space."
+        ));
+        return Ok(result);
+    }
+    let agents = input["agents"].as_array().ok_or("expected agents")?;
+    let gaps = skill_gaps(&vocabulary(&input["risk_skills"])?, agents, entries)?;
+    let mut unresolved = Vec::new();
+    let mut counts = [0; LABELS.len()];
+    for row in entries {
+        let outcome = row["outcome"].as_str().unwrap_or_default();
+        if let Some(i) = LABELS
+            .iter()
+            .position(|(key, _)| key.eq_ignore_ascii_case(outcome))
+        {
+            counts[i] += 1;
+        }
+        if outcome == "needs_follow_up" {
+            unresolved.push(
+                json!({"surface":row["surface"].as_str().unwrap_or_default(),
+                "risk_area":row["risk_area"].as_str().unwrap_or_default()}),
+            );
+        }
+    }
+    result["coverage_outcomes"] = outcomes(counts);
+    if !unresolved.is_empty() {
+        result["coverage_warning"] = json!(format!(
+            "{} surface(s) closed as 'needs_follow_up' and remain unresolved. These should be represented in the report as areas requiring further review rather than omitted.", unresolved.len()));
+        result["unresolved_surfaces"] = Value::Array(unresolved);
+    }
+    if !gaps.is_empty() {
+        result["coverage_gap_warning"] = json!(format!(
+            "{} risk class(es) assigned to agents have no coverage entry and will be published as unexamined. Record them (or a needs_follow_up row) before the report goes out.", gaps.len()));
+        result["coverage_gaps"] = Value::Array(
+            gaps.into_iter()
+                .map(|mut gap| gap["detail"].take())
+                .collect(),
+        );
+    }
+    Ok(result)
+}
+
+fn outcomes(counts: [usize; LABELS.len()]) -> Value {
+    let mut outcomes = json!({});
+    for ((key, _), count) in LABELS.into_iter().zip(counts) {
+        if count > 0 {
+            outcomes[key] = json!(count);
+        }
+    }
+    outcomes
+}
+
+fn normalized(text: &str) -> String {
+    text.to_lowercase()
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { ' ' })
+        .collect()
+}
+
+fn skill_leaf(skill: &str) -> String {
+    skill
+        .rsplit('/')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_lowercase()
+}
+
+fn skill_gaps(catalog: &Value, agents: &[Value], entries: &[Value]) -> Result<Vec<Value>> {
+    let catalog = catalog.as_object().ok_or("expected coverage vocabulary")?;
+    let mut carriers: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
+    for agent in agents {
+        let name = agent["agent_name"].as_str().ok_or("missing agent name")?;
+        for skill in agent["skills"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            let key = skill_leaf(skill);
+            if catalog.contains_key(&key) {
+                carriers.entry(key).or_default().insert(name);
+            }
+        }
+    }
+    if carriers.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rows: Vec<_> = entries
+        .iter()
+        .map(|row| {
+            let area = row["risk_area"].as_str().unwrap_or_default();
+            let surface = row["surface"].as_str().unwrap_or_default();
+            normalized(&format!("{area} {surface}"))
+        })
+        .collect();
+    let mut gaps = Vec::new();
+    for (skill, names) in carriers {
+        let phrases = catalog[&skill]
+            .as_array()
+            .ok_or("expected coverage phrases")?;
+        let mut covered = false;
+        for phrase in phrases {
+            let phrase = normalized(phrase.as_str().ok_or("expected coverage phrase")?);
+            let terms: Vec<_> = phrase.split_whitespace().collect();
+            if !terms.is_empty()
+                && rows
+                    .iter()
+                    .any(|row| terms.iter().all(|word| row.contains(*word)))
+            {
+                covered = true;
+                break;
+            }
+        }
+        if !covered {
+            let names = names.into_iter().collect::<Vec<_>>().join(", ");
+            gaps.push(json!({"kind":"unrecorded_risk_class","risk_area":skill.replace('_'," "),
+                "detail":format!("Agent(s) {names} were assigned the '{skill}' skill, but no coverage entry records this class being assessed. Treat it as unexamined, not as clean.")}));
+        }
+    }
+    Ok(gaps)
+}
+
 // Older callers send an already assembled gaps array. Never count those rows twice.
 fn report_gaps(input: &Value, agents: &[Value], entries: &[Value]) -> Result<Vec<Value>> {
-    let Some(skills) = input.get("skill_gaps") else {
+    let skills = if let Some(names) = input.get("risk_skills") {
+        skill_gaps(&vocabulary(names)?, agents, entries)?
+    } else if let Some(catalog) = input.get("risk_phrasings") {
+        skill_gaps(catalog, agents, entries)?
+    } else if let Some(skills) = input.get("skill_gaps") {
+        skills
+            .as_array()
+            .ok_or("expected skill gaps array")?
+            .clone()
+    } else {
         return input["gaps"]
             .as_array()
             .cloned()
@@ -79,7 +231,7 @@ fn report_gaps(input: &Value, agents: &[Value], entries: &[Value]) -> Result<Vec
             }));
         }
     }
-    gaps.extend_from_slice(skills.as_array().ok_or("expected skill gaps array")?);
+    gaps.extend(skills);
     for agent in agents {
         if (agents.len() > 1 && agent["is_root"] == true)
             || agent["agent_id"]
@@ -111,7 +263,7 @@ pub fn document(input: &Value) -> Result<Value> {
         .flat_map(|a| a["skills"].as_array().into_iter().flatten())
         .filter_map(Value::as_str)
         .filter(|s| !s.is_empty())
-        .map(|s| s.rsplit('/').next().unwrap().trim().to_lowercase())
+        .map(skill_leaf)
         .collect();
     let mut counts = [0usize; 5];
     let mut ledger = Vec::with_capacity(entries.len());
@@ -143,12 +295,7 @@ pub fn document(input: &Value) -> Result<Value> {
         );
         ledger.push(row);
     }
-    let mut outcomes = json!({});
-    for ((key, _), count) in LABELS.into_iter().zip(counts) {
-        if count > 0 {
-            outcomes[key] = json!(count);
-        }
-    }
+    let outcomes = outcomes(counts);
     let mut result = json!({"schema_version":1,"generated_at":crate::render::timestamp(time::OffsetDateTime::now_utc())?,
         "run_id":run["run_id"],"run_name":run["run_name"],
         "scope":{"targets":run["targets_info"].as_array().map(Vec::as_slice).unwrap_or_default(),"scan_mode":run["scan_mode"],"scope_mode":run["scope_mode"],"diff_scope":run["diff_scope"],"instruction":run["instruction"].as_str().unwrap_or_default()},
@@ -162,6 +309,85 @@ pub fn document(input: &Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn live_and_saved_reports_agree_on_unrecorded_classes() -> Result<()> {
+        let input = json!({
+            "agents":[{"agent_id":"one","agent_name":"Reviewer","skills":["group/IDOR","new_skill","other"]}],
+            "entries":[{"agent_id":"one","outcome":"needs_follow_up","risk_area":"BOLA","surface":"Example"}],
+            "risk_skills":["idor","new_skill"],"findings":0
+        });
+        let live = summary(&input)?;
+        let saved = document(&input)?;
+        assert_eq!(live["coverage_outcomes"], saved["summary"]["outcomes"]);
+        assert_eq!(
+            live["unresolved_surfaces"],
+            json!([{"risk_area":"BOLA","surface":"Example"}])
+        );
+        assert_eq!(live["coverage_gaps"].as_array().unwrap().len(), 1);
+        let gap = saved["gaps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|g| g["kind"] == "unrecorded_risk_class")
+            .unwrap();
+        assert_eq!(gap["risk_area"], "new skill");
+        assert_eq!(live["coverage_gaps"][0], gap["detail"]);
+        assert!(summary(&json!({"entries":[]}))?["coverage_warning"].is_string());
+        Ok(())
+    }
+
+    #[test]
+    fn saved_vocabulary_matches_ledger_language_and_ignores_tooling() -> Result<()> {
+        let catalog = json!({
+            "idor":["idor","object level authorization"],
+            "sql_injection":["sql injection","sqli"],
+            "path_traversal_lfi_rfi":["path traversal","directory traversal"],
+            "new_class":["new_class"]
+        });
+        for (skills, area, surface, expected) in [
+            (
+                json!(["idor", "sql_injection"]),
+                "object-level authorization",
+                "",
+                vec!["sql injection"],
+            ),
+            (json!(["sql_injection"]), "SQL injection", "", vec![]),
+            (
+                json!(["category/ IDOR "]),
+                "object-level authorization",
+                "",
+                vec![],
+            ),
+            (
+                json!(["idor", "caido"]),
+                "object-level authorization",
+                "",
+                vec![],
+            ),
+            (
+                json!(["path_traversal_lfi_rfi"]),
+                "Path Traversal / Directory Traversal",
+                "",
+                vec![],
+            ),
+            (json!(["new_class"]), "new", "Class", vec![]),
+            (json!(["sql_injection"]), "", "SQLi", vec![]),
+        ] {
+            let doc = document(&json!({"risk_phrasings":catalog,"findings":0,
+                "agents":[{"agent_id":"one","agent_name":"Reviewer","skills":skills}],
+                "entries":[{"agent_id":"one","risk_area":area,"surface":surface}]}))?;
+            let gaps = doc["gaps"].as_array().unwrap();
+            assert!(gaps.iter().all(|g| g["kind"] == "unrecorded_risk_class"));
+            assert_eq!(
+                gaps.iter()
+                    .map(|g| g["risk_area"].as_str().unwrap())
+                    .collect::<Vec<_>>(),
+                expected
+            );
+        }
+        Ok(())
+    }
+
     #[test]
     fn preserves_provenance_and_caveats() -> Result<()> {
         let mut input = json!({"run":{"status":"completed"},"findings":0,"agents":[{"agent_name":"Reviewer","skills":["catalog/Review","review"],"status":"completed"}],"entries":[{"outcome":"no_issue_found","history":[{"outcome":"needs_follow_up"}],"agent_name":"Reviewer"}],"gaps":[]});

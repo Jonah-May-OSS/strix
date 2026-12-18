@@ -75,12 +75,15 @@ def restore_ledger(doc: dict[str, Any]) -> tuple[list[int], int, int]:
 def accounting() -> dict[str, Any]:
     from agents.usage import Usage
 
+    from strix.report.pricing import StreamReceipts
     from strix.report.state import ReportState
     from strix.report.usage import LLMUsageLedger
 
     def usage() -> Usage:
         return Usage(requests=1, input_tokens=1000, output_tokens=200, total_tokens=1200)
 
+    receipts = StreamReceipts()
+    fields = {"prompt_tokens": 1000, "prompt_tokens_details": {"cached_tokens": 900}, "cost": 0.01}
     warm = LLMUsageLedger()
     warm.record(agent_id="first", usage=usage())
     warm.record_observed_cost(0.01)
@@ -92,14 +95,7 @@ def accounting() -> dict[str, Any]:
         agent = str(i % 16)
         ledger.record(agent_id=agent, usage=usage())
         ledger.record_observed_cost(0.01)
-        ledger.record_provider(
-            "sample",
-            agent_id=agent,
-            input_tokens=1000,
-            cached_tokens=900,
-            cost=0.01,
-            cache_block_tokens=128,
-        )
+        ledger.record_provider(receipts.remember(None, fields, "sample", agent_id=agent, block=128))
         if ledger.total_cost != round((i + 1) * 0.01, 2):
             raise ValueError("Wrong running cost")
     elapsed = time.perf_counter_ns() - start
@@ -120,8 +116,8 @@ def accounting() -> dict[str, Any]:
     # A direct invocation must never reuse an existing project run.
     Path("strix_runs").mkdir()
     state = ReportState(run_name="benchmark")
-    state.run_record["llm_usage"] = doc
-    state.final_scan_result = "Local fixture"
+    state._llm_usage = ledger
+    state.run_record["scan_results"] = {"executive_summary": "Local fixture"}
     state.vulnerability_reports = json.load(sys.stdin)
     writes = []
     for _ in range(8):
@@ -143,6 +139,7 @@ def accounting() -> dict[str, Any]:
         "rss": memory,
         "restores": restores,
         "journal": journal,
+        "active_journal": sum(map(len, ledger._journal)),
     }
 
 

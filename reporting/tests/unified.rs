@@ -265,6 +265,25 @@ fn fonts_follow_the_text() {
         let result = f.invoke(&["pdf", "example", "-o", tag]);
         assert!(result.status.success());
         let doc = lopdf::Document::load_with_password(f.0.join(tag), "Only-for-Tests-001").unwrap();
+        let fonts = doc.get_page_fonts(doc.get_pages()[&1]).unwrap();
+        let text = doc.extract_text(&[1]).unwrap();
+        if tag == "latin" {
+            assert_eq!(fonts.len(), 2);
+            assert!(fonts.contains_key(b"F".as_slice()));
+            assert_eq!(
+                fonts[b"B".as_slice()]
+                    .get(b"BaseFont")
+                    .unwrap()
+                    .as_name()
+                    .unwrap(),
+                b"Helvetica-Bold"
+            );
+        }
+        if tag == "mixed" && !cfg!(feature = "unicode-font") {
+            assert!(text.contains(r"\u{394}"), "{text:?}");
+        } else {
+            assert!(text.contains(title), "{text:?}");
+        }
         let embedded = doc
             .objects
             .values()
@@ -435,9 +454,10 @@ fn ticket_cli_requires_explicit_destinations_and_only_accepts_ticket_operations(
 
 #[test]
 fn ticket_previews_match_the_native_api_and_bind_content_without_credentials() {
+    use sha2::{Digest, Sha256};
     let f = Fixture::new("ticket-app");
     let report = f.0.join("example/vulnerabilities.json");
-    fs::write(&report,r#"[{"id":"one","title":"Update dependency","cvss":0,"severity":"low","description":"One\n![image](https://example.org)","remediation_steps":["Upgrade","Verify"],"poc_script_code":"OMIT_SCRIPT","evidence":"OMIT_EVIDENCE"},{"id":"two","title":"OMIT_OTHER"}]"#).unwrap();
+    fs::write(&report,r#"[{"id":"one","title":"Update dependency \u2014 R\u00e9sum\u00e9","cvss":0,"severity":"low","description":"One\n![image](https://example.org)","remediation_steps":["Upgrade","Verify"],"poc_script_code":"OMIT_SCRIPT","evidence":"OMIT_EVIDENCE"},{"id":"two","title":"OMIT_OTHER"}]"#).unwrap();
     for args in [
         vec!["github", "example", "one", "--repo", "org/demo"],
         vec![
@@ -476,7 +496,14 @@ fn ticket_previews_match_the_native_api_and_bind_content_without_credentials() {
         }
         let err = String::from_utf8(preview.stderr).unwrap();
         let digest = err.split_whitespace().last().unwrap();
-        assert_eq!(digest.len(), 64);
+        let body = preview.stdout.trim_ascii_end();
+        assert_eq!(digest, format!("{:x}", Sha256::digest(body)));
+        let invalid = "0".repeat(64);
+        let mut wrong = app.clone();
+        wrong.extend(["--submit", &invalid]);
+        let rejected = f.invoke(&wrong);
+        assert!(!rejected.status.success());
+        assert!(String::from_utf8_lossy(&rejected.stderr).contains("preview mismatch"));
         app.extend(["--submit", digest]);
         assert_eq!(f.invoke(&app).status.code(), Some(1));
         let old = fs::read_to_string(&report).unwrap();
@@ -776,4 +803,75 @@ fn viewer_relay_rejects_invalid_input_without_disclosing_private_fields() {
         assert!(!result.status.success());
         assert!(result.stdout.is_empty());
     }
+}
+
+#[test]
+fn encrypted_pdf_preserves_saved_sections_and_prefers_final_copy() {
+    let f = Fixture::new("saved-sections");
+    let run = f.0.join("example");
+    fs::write(run.join("run.json"),json!({
+        "run_name":"Inventory review","targets_info":[{"original":"catalog.example.invalid"}],
+        "status":"completed","scan_mode":"review",
+        "start_time":"2026-12-01T10:00:00Z","end_time":"2026-12-01T11:30:00Z",
+        "scan_results":{"executive_summary":"Archived inventory","methodology":"Records sampled",
+        "technical_analysis":"Category review","recommendations":"Keep a retention log"}
+    }).to_string()).unwrap();
+    fs::write(
+        run.join("vulnerabilities.json"),
+        json!([{"id":"a","title":"One item","description":"****** <b><i></b></i>"}]).to_string(),
+    )
+    .unwrap();
+    let render = || {
+        let result = f.invoke(&["pdf", "example", "-o", "-"]);
+        assert!(
+            result.status.success(),
+            "{:?}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let doc = lopdf::Document::load_mem_with_options(
+            &result.stdout,
+            lopdf::LoadOptions::with_password("Only-for-Tests-001"),
+        )
+        .unwrap();
+        doc.extract_text(&doc.get_pages().into_keys().collect::<Vec<_>>())
+            .unwrap()
+    };
+    let text = render();
+    for item in [
+        "Inventory review",
+        "catalog.example.invalid",
+        "Archived inventory",
+        "Records sampled",
+        "Category review",
+        "Keep a retention log",
+        "****** <b><i></b></i>",
+        "2026-12-01T11:30:00Z",
+        "Duration: 1h 30m 0s",
+    ] {
+        assert!(text.contains(item), "missing {item:?} in {text:?}");
+    }
+    fs::write(
+        run.join("penetration_test_report.md"),
+        "# Final approved copy",
+    )
+    .unwrap();
+    let text = render();
+    assert!(text.contains("Final approved copy"));
+    assert!(!text.contains("Archived inventory"));
+}
+
+#[test]
+fn all_saved_views_redact_legacy_connections_without_rewriting_inputs() {
+    let f = Fixture::new("legacy-rosters");
+    let file = f.0.join("example/run.json");
+    let legacy = json!({"status":"completed","mcp_connections":["local",{"token":"private"}],
+        "mcp_connection_status":[{"name":"local","url":"private","config":{"key":"private"}}]})
+    .to_string();
+    fs::write(&file, &legacy).unwrap();
+    for kind in ["run", "viewer", "display"] {
+        let data = f.json(&["viewer-data", kind, "example"]);
+        assert_eq!(data["mcp_connections"], json!(["local"]));
+        assert!(!data.to_string().contains("private"));
+    }
+    assert_eq!(fs::read_to_string(file).unwrap(), legacy);
 }
