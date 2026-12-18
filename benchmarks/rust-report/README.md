@@ -19,18 +19,20 @@ cargo build --locked --release --manifest-path reporting/Cargo.toml
 mkdir -p "$b/target"
 cp reporting/target/release/strix-report "$b/target/report-bench"
 cc -O2 -Wall -Wextra "$b/measure.c" -o "$b/target/measure"
-python "$b/fixtures.py"
+cargo build --locked --release --manifest-path reporting/Cargo.toml --example report-bench
+driver=reporting/target/release/examples/report-bench
+"$driver" fixtures
 python "$b/pages.py" > "$b/target/pages.csv"
 python "$b/bundle.py" > "$b/target/bundle.csv"
 python "$b/pdf.py" > "$b/target/pdf.csv"
-python "$b/compare.py" > "$b/target/results.csv"
+"$driver" compare > "$b/target/results.csv"
 ```
 
 The executable accepts `summary FILE`, `json FILE`, `markdown FILE`, `github FILE ID` and `jira FILE ID --project DEMO`. For example, run `benchmarks/rust-report/target/report-bench summary benchmarks/rust-report/target/report-1000.json`. Ticket output is only the request body. The benchmark selects the DEMO project and Task type. Always check the exit code before using output. A malformed input can leave partial streamed output.
 
 ## What the comparison covers
 
-The fixture generator expands the existing report writer test fixture to 1, 1,000 and 50,000 records, varying Unicode text, severity, dependency metadata and evidence. The largest file is 35,047,013 bytes. These are generated test records. No customer reports were used.
+The Rust fixture generator reproduces the original Python report writer fixture byte for byte and expands it to 1, 1,000 and 50,000 records, varying Unicode text, severity, dependency metadata and evidence. The largest file is 35,047,013 bytes. These are generated test records. No customer reports were used.
 
 The Python adapter calls the archived revision's severity counter, Markdown renderer, finding selector and ticket payload builder. JSON round-trip uses the standard library with sorted keys and compact output. Both sides read the full file, including duplicate-ID detection for tickets. The chosen ID is last. SHA-256 hashes of stdout must agree before timing each pair. Additional checks exercise invalid input, duplicate and missing IDs, empty arrays, UTF-8 BOM and Unicode.
 
@@ -71,6 +73,8 @@ All 15 pairs in [the streaming comparison](unified.csv) matched byte for byte. T
 The [PDF comparison](pdf.csv) uses ReportLab from the benchmark dependency group. Each renderer reads the same synthetic records and encrypts its own layout. Before timing, pypdf verifies wrong-password rejection, correct-password access and every title. The 100-record Rust PDF dropped from 445,766 bytes at commit 513458f0 to 55,566 bytes using standard Helvetica. Python produced 37,853 bytes. The single-record PDFs measured 1,746 bytes in Rust and 4,884 bytes in Python. Encryption and compression can vary output size slightly between runs. The fixture fits WinAnsi. A default-build report with Greek or Cyrillic still embeds DejaVu Sans. The optional compact Linux build weighs 8,831,576 bytes and emits Unicode escapes for characters outside WinAnsi. Layout, pagination and typography differ. These checks do not establish complete visual or field parity.
 
 ## Historical static image trial
+
+Run `"$driver" stage` with a fresh `$b/target/images` path to stage only the archived summary, JSON and ticket preview dependencies, the reference adapter and the binary. Markdown requires the full development environment. Run `cargo test --locked --manifest-path reporting/Cargo.toml --example report-bench` to verify fixture digests and measurement parsing.
 
 The original scratch image recipe in this folder requires the historical static build. The current GNU executable needs a glibc runtime.
 
