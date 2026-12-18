@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import atexit
 import json
-import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -17,11 +16,21 @@ atexit.register(_records.close)
 
 
 def _exchange(operation: str, *values: object) -> Any:
-    fields = (
-        json.dumps(v, ensure_ascii=False, allow_nan=False, default=str, separators=(",", ":"))
-        for v in values
-    )
-    request = b"\t".join((operation.encode(), *(field.encode() for field in fields)))
+    fields = []
+    for index, value in enumerate(values):
+        try:
+            encoded = json.dumps(
+                value, ensure_ascii=False, allow_nan=False, default=str, separators=(",", ":")
+            ).encode()
+        except (ValueError, TypeError):
+            if operation != "publish-run" or index != len(values) - 1:
+                raise
+            # Invalid optional evidence must not suppress the required records.
+            # An empty object is rejected by the Rust coverage validator.
+            encoded = b"{}"
+        fields.append(encoded)
+    request = b"\t".join((operation.encode(), *fields))
+    fields.clear()
     try:
         timeout = 30 if operation in {"read", "write", "csv"} else 120
         response = _records.exchange(Path(reporter_path()), request, timeout=timeout)
@@ -29,8 +38,6 @@ def _exchange(operation: str, *values: object) -> Any:
         value = json.loads(payload)
     except ValueError as exc:
         raise OSError("Invalid run record worker response") from exc
-    if status != b"ok" and operation not in {"read", "write", "csv"}:
-        raise subprocess.CalledProcessError(1, ["strix-report", operation], stderr=value)
     if status != b"ok":
         raise OSError(value)
     return value
@@ -71,21 +78,46 @@ def format_document(operation: str, data: dict[str, Any]) -> dict[str, Any]:
     return dict(_exchange(operation, data))
 
 
-def publish_artifact(kind: str, destination: Path, data: object) -> None:
-    _exchange(kind, destination.absolute(), data)
+def repository_context(targets: object) -> dict[str, Any] | None:
+    result = _exchange("repo-context", targets)
+    return dict(result) if result else None
 
 
-def write_executive_report(run_dir: Path, final_scan_result: str) -> None:
-    publish_artifact("executive", run_dir / "penetration_test_report.md", final_scan_result)
-
-
-def write_vulnerabilities(
+def publish_run(
     run_dir: Path,
-    vulnerability_reports: list[dict[str, Any]],
-    saved_vuln_ids: set[str],
-) -> int:
-    published = _exchange(
-        "findings", run_dir.absolute(), sorted(saved_vuln_ids), vulnerability_reports
+    record: dict[str, Any],
+    reports: list[dict[str, Any]],
+    saved: set[str],
+    *,
+    coverage: dict[str, Any] | None = None,
+    executive: str | None = None,
+    tool_version: str | None = None,
+    context: dict[str, Any] | None = None,
+    deleted: bool = False,
+) -> list[str]:
+    options = {
+        "executive": executive,
+        "tool_version": tool_version,
+        "repository_context": context,
+        "deleted": deleted,
+    }
+    result = _exchange(
+        "publish-run",
+        run_record_path(run_dir).absolute(),
+        record,
+        options,
+        sorted(saved),
+        reports,
+        coverage,
     )
-    saved_vuln_ids.update(published)
-    return len(published)
+    saved.update(result["published"])
+    return list(result["warnings"])
+
+
+def finding_record(operation: str, payload: object) -> dict[str, Any] | None:
+    value = _exchange(f"finding-{operation}", payload)
+    return dict(value) if value is not None else None
+
+
+def next_finding_id(ids: list[object]) -> str:
+    return str(_exchange("finding-next", ids))

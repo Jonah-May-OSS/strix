@@ -413,3 +413,21 @@ On Windows, the standalone HTTP server in Rust was compared to the Python server
 | Loopback GET | 3.06 ms | 0.62 ms |
 
 Working set sums the launcher and its children, so shared pages can count twice. The client reused its HTTP connection when supported. These results cover a small saved run and exclude browser rendering, remote relay traffic, live scans and the embedded TUI.
+
+## Report state, accounting and publication
+
+Compared the Python host and its matching release reporter at `f4ed510a` with the native accounting and publication branch on Windows using Python 3.14. Each version ran in a fresh interpreter with a temporary home and telemetry disabled. Working set sums the host and reporter children at the indicated checkpoint. Shared pages can be counted twice and these samples are not peak measurements.
+
+| Median | Earlier build | Native ledger and publisher |
+| --- | ---: | ---: |
+| Import report state and hydrate a small saved run | 1,939 ms | 309 ms |
+| Working set after hydration | 129.86 MiB | 51.23 MiB |
+| 2,000 accounting updates and cost reads | 342.56 ms | 288.97 ms |
+| Working set after updates | 127.72 MiB | 117.54 MiB |
+| Full usage record | 10.45 ms | 4.99 ms |
+| Repeat publication of 100 findings | 55.06 ms | 43.99 ms |
+| Working set after publication | 144.20 MiB | 136.89 MiB |
+
+The hydration probe ran five alternating pairs. Timing began immediately before importing `ReportState` and ended after loading a one-agent record with a saved estimate and checking its token count. It excludes interpreter creation. The current path defers model SDK imports until SDK events or a legacy pricing lookup needs them. The HTTP client is loaded only when needed. This explains much of the reduction for saved records.
+
+The accounting probe ran three alternating pairs. Run `python benchmarks/rust-report/accounting.py` with psutil, the project dependencies, `STRIX_TELEMETRY=0` and an absolute `STRIX_REPORT_BIN`. The script imports the SDK, records 2,000 synthetic usage events across 16 IDs, includes one observed charge and provider entry per event, and checks the running cost. It times five warm full snapshots and seven warm publication calls after the initial write. It checks the persisted counts and files. The first Markdown generation is excluded from warm publication timings. No model calls or remote services were used.

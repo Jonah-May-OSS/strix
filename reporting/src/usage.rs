@@ -1,5 +1,6 @@
-//! Stateless usage accounting. The application retains SDK objects and the
-//! committed provider totals, so a worker restart cannot reset a ledger.
+//! Native accounting with recoverable per-process state.
+pub(crate) mod ledger;
+pub(crate) mod receipt;
 use crate::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -151,11 +152,10 @@ struct Call {
     cost: Option<f64>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Default, Deserialize, Serialize)]
 pub(super) struct Providers {
     #[serde(default)]
     last: BTreeMap<String, u64>,
-
     totals: BTreeMap<String, Provider>,
     #[serde(skip_serializing)]
     calls: Vec<Call>,
@@ -234,39 +234,6 @@ fn saved_providers(mut raw: Value) -> Option<BTreeMap<String, Provider>> {
         }
     }
     serde_json::from_value(raw).ok()
-}
-
-// Keep SDK data in the host. Return indices into the original array so even
-// large request histories never make a round trip through the statistics pipe.
-pub(super) fn restore(mut input: Value) -> Value {
-    let providers = saved_providers(input["providers"].take());
-    let observed = &input["observed_cost"];
-    let mut agents = Vec::new();
-    for (index, row) in input["agents"].as_array().into_iter().flatten().enumerate() {
-        let id = match &row["agent_id"] {
-            Value::String(s) => s.trim().to_string(),
-            Value::Number(n) if n.as_f64() != Some(0.0) => n.to_string(),
-            _ => continue,
-        };
-        if id.is_empty() {
-            continue;
-        }
-        let mut metadata = json!({});
-        for key in ["agent_name", "model"] {
-            if let Some(s) = row[key].as_str().filter(|s| !s.is_empty()) {
-                metadata[key] = json!(s)
-            }
-        }
-        // A pre-estimate file may hold a share of an observed bill. Only keep
-        // that share as a baseline if the SDK has a price for this model.
-        let legacy = row.get("estimated_cost").is_none() && !observed.is_null();
-        agents.push(
-            json!({"index":index,"id":id,"metadata":metadata,"legacy":legacy,
-            "estimate":amount(row.get("estimated_cost").unwrap_or(&row["cost"]))}),
-        );
-    }
-    json!({"providers":providers,"agents":agents,"cost":amount(&input["cost"]),
-        "observed":(!observed.is_null()).then(||amount(observed))})
 }
 
 #[cfg(test)]

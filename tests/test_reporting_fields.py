@@ -16,7 +16,7 @@ from strix.report.dedupe import (
     check_duplicate,
 )
 from strix.report.state import ReportRollbackError, ReportState, set_global_report_state
-from strix.report.writer import write_run_record
+from strix.report.writer import publish_run
 from strix.tools.finish.tool import finish_scan
 from strix.tools.reporting import tool as reporting_tool
 from strix.tools.reporting.tool import (
@@ -1799,12 +1799,6 @@ def test_update_reports_persistence_failure_as_tool_error(report_state: ReportSt
     assert report_state.vulnerability_reports[0] == original
 
 
-def test_update_vulnerability_report_ignores_identical_content(report_state: ReportState) -> None:
-    _seed_weak_report(report_state)
-    assert report_state.update_vulnerability_report("vuln-0009", {"severity": "medium"}) is None
-    assert "update_history" not in report_state.vulnerability_reports[0]
-
-
 def test_update_drops_reasoning_left_behind_by_the_field_it_describes(
     report_state: ReportState,
 ) -> None:
@@ -2340,14 +2334,14 @@ def test_delete_reports_an_artifact_write_failure_and_keeps_the_report(
     report_state.vulnerability_deleted_callback = calls.append
     attempts = 0
 
-    def write_run_record_once_failing(run_dir_: Path, record: dict[str, Any]) -> None:
+    def publish_once_failing(*args: Any, **kwargs: Any) -> list[str]:
         nonlocal attempts
         attempts += 1
         if attempts == 1:
             raise OSError(28, "No space left on device")
-        (run_dir_ / "run.json").write_text(json.dumps(record), encoding="utf-8")
+        return publish_run(*args, **kwargs)
 
-    monkeypatch.setattr("strix.report.state.write_run_record", write_run_record_once_failing)
+    monkeypatch.setattr("strix.report.state.publish_run", publish_once_failing)
 
     result = _do_delete(report_id="vuln-0009", delete_reason="Disproved.", agent_id="aaaa1111")
 
@@ -2370,12 +2364,12 @@ def test_delete_reports_when_the_rollback_itself_cannot_be_written(
     report_state.vulnerability_deleted_callback = calls.append
     disk_full = True
 
-    def write_run_record_while_disk_full(run_dir_: Path, record: dict[str, Any]) -> None:
+    def publish_while_disk_full(*args: Any, **kwargs: Any) -> list[str]:
         if disk_full:
             raise OSError(28, "No space left on device")
-        write_run_record(run_dir_, record)
+        return publish_run(*args, **kwargs)
 
-    monkeypatch.setattr("strix.report.state.write_run_record", write_run_record_while_disk_full)
+    monkeypatch.setattr("strix.report.state.publish_run", publish_while_disk_full)
 
     with pytest.raises(ReportRollbackError) as excinfo:
         report_state.delete_vulnerability_report(

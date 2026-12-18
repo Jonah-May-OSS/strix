@@ -22,8 +22,6 @@ import urllib.parse
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-import requests
-
 from strix.utils.secret_files import write_secret_text
 
 
@@ -216,6 +214,8 @@ def _first(query: dict[str, list[str]], key: str) -> str | None:
 
 
 def _post_form(payload: dict[str, str]) -> dict[str, Any]:
+    import requests
+
     detail = ""
     try:
         with requests.post(

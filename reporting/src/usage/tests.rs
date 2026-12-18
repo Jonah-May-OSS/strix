@@ -161,7 +161,7 @@ fn snapshot_carries_cache_context_across_batches_but_not_saved_runs() -> Result<
     next["calls"] = json!([{"provider":"Together","input":500,"cached":0,"cost":0.001,"block":128},
         {"provider":"Other","input":1100,"cached":100,"block":128,"agent":"a"}]);
     let totals = serde_json::to_value(serde_json::from_value::<Providers>(next)?.accumulate()?)?;
-    let restored = restore(json!({"providers":totals["totals"]}));
+    let restored = json!({"providers":saved_providers(totals["totals"].clone())});
     assert_eq!(
         restored["providers"]["Together"],
         json!({"requests":2,"input_tokens":1500,"cached_tokens":900,
@@ -170,27 +170,4 @@ fn snapshot_carries_cache_context_across_batches_but_not_saved_runs() -> Result<
     assert_eq!(restored["providers"]["Other"]["missed_tokens"], 900);
     assert!(restored.get("last").is_none());
     Ok(())
-}
-
-#[test]
-fn legacy_cost_and_provider_validation() {
-    let mut record = json!({"providers":{"p":{"requests":"3","cost":"0.21"}},"cost":"1.25","observed_cost":0,
-        "agents":[null,{"agent_id":" "},{"agent_id":" a ","model":"m","cost":1.2},
-            {"agent_id":"b","estimated_cost":0.4,"cost":2.1}]});
-    let output = restore(record.clone());
-    assert_eq!(output["providers"]["p"]["requests"], 3);
-    assert_eq!(output["providers"]["p"]["missed_tokens"], 0);
-    assert_eq!(
-        output["agents"][0],
-        json!({"id":"a","metadata":{"model":"m"},"estimate":1.2,"index":2,"legacy":true})
-    );
-    assert_eq!(output["agents"][1]["estimate"], 0.4);
-    assert_eq!(output["agents"][1]["legacy"], false);
-    assert_eq!(output["cost"], 1.25);
-    record["providers"]["p"]["cost"] = json!("bad");
-    record["observed_cost"] = Value::Null;
-    let output = restore(record);
-    assert!(output["providers"].is_null());
-    assert_eq!(output["agents"][0]["legacy"], false);
-    assert!(output["observed"].is_null());
 }

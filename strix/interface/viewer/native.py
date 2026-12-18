@@ -6,6 +6,7 @@ import atexit
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -209,12 +210,18 @@ class _ReportPipe:
                 self._stop()
             if self.process is None:
                 self.binary = binary
+                env = _environment()
+                if self.command == "run-records":
+                    # Resolve locally, never accept a program name from a saved run.
+                    git = shutil.which("git")
+                    if git and Path(git).is_absolute():
+                        env["STRIX_LOCAL_GIT"] = git
                 self.process = subprocess.Popen(  # noqa: S603 - trusted native reporter
                     [str(binary), self.command],
                     stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL,
-                    env=_environment(),
+                    env=env,
                 )
                 self.timer = _Deadline(self.process)
             child = self.process

@@ -24,7 +24,6 @@ from strix.llm import request_log
 from strix.report.state import (
     ReportState,
     litellm_cost_callback,
-    openrouter_stream_cost,
     record_llm_request,
     set_global_report_state,
     streamed_openrouter_costs,
@@ -91,38 +90,6 @@ def test_cost_callback_reads_byok_upstream_inference_cost() -> None:
     report_state.record_observed_llm_cost.assert_called_once_with(6.75e-06)
 
 
-def test_cost_callback_sums_usage_cost_and_upstream_inference_cost() -> None:
-    report_state = MagicMock()
-    response = {
-        "usage": {
-            "cost": 0.01,
-            "is_byok": True,
-            "cost_details": {"upstream_inference_cost": 0.2},
-        }
-    }
-
-    with patch("strix.report.state.get_global_report_state", return_value=report_state):
-        litellm_cost_callback({}, response)
-
-    report_state.record_observed_llm_cost.assert_called_once_with(pytest.approx(0.21))
-
-
-def test_cost_callback_ignores_upstream_cost_for_non_byok_responses() -> None:
-    report_state = MagicMock()
-    response = {
-        "usage": {
-            "cost": 0.05,
-            "is_byok": False,
-            "cost_details": {"upstream_inference_cost": 0.04},
-        }
-    }
-
-    with patch("strix.report.state.get_global_report_state", return_value=report_state):
-        litellm_cost_callback({}, response)
-
-    report_state.record_observed_llm_cost.assert_called_once_with(0.05)
-
-
 def test_cost_callback_estimates_cost_with_provider_prefixed_model() -> None:
     report_state = MagicMock()
     response = {"usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}}
@@ -185,19 +152,6 @@ def test_cost_callback_records_nothing_when_no_cost_available() -> None:
         litellm_cost_callback({"response_cost": None, "model": "x/y"}, response)
 
     report_state.record_observed_llm_cost.assert_not_called()
-
-
-def test_openrouter_stream_cost_extracts_plain_and_byok_totals() -> None:
-    assert openrouter_stream_cost({"cost": 0.003168}) == pytest.approx(0.003168)
-    assert openrouter_stream_cost(
-        {"cost": 0.01, "is_byok": True, "cost_details": {"upstream_inference_cost": 0.2}}
-    ) == pytest.approx(0.21)
-    # Upstream cost is only added for BYOK responses.
-    assert openrouter_stream_cost(
-        {"cost": 0.05, "is_byok": False, "cost_details": {"upstream_inference_cost": 0.04}}
-    ) == pytest.approx(0.05)
-    assert openrouter_stream_cost({"prompt_tokens": 10}) is None
-    assert openrouter_stream_cost(None) is None
 
 
 def test_cost_callback_recovers_streamed_openrouter_cost_by_response_id() -> None:

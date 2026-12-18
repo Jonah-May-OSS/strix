@@ -5,14 +5,12 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Any
 
-import pytest
-
 from strix.report.coverage import (
     _SKILL_PHRASINGS,
-    build_coverage_document,
+    coverage_snapshot,
     read_agent_graph,
-    write_coverage,
 )
+from strix.report.writer import format_document
 from strix.skills import get_available_skills
 
 
@@ -52,7 +50,8 @@ def _document(**overrides: Any) -> dict[str, Any]:
         "vulnerability_reports": [],
     }
     kwargs.update(overrides)
-    return build_coverage_document(**kwargs)
+    run = kwargs.pop("run_record")
+    return format_document("format-coverage", {"run": run, **coverage_snapshot(**kwargs)})
 
 
 def test_document_reports_surfaces_and_outcomes() -> None:
@@ -107,20 +106,6 @@ def test_non_risk_skills_carry_no_coverage_obligation() -> None:
     doc = _document(agent_graph=_graph(metadata={"agent-1": {"skills": ["idor", "caido"]}}))
 
     assert not [gap for gap in doc["gaps"] if gap.get("risk_area") == "caido"]
-
-
-def test_failed_coverage_publication_preserves_io_error_contract(tmp_path: Path) -> None:
-    (tmp_path / "coverage.json").mkdir()
-    with pytest.raises(OSError):
-        write_coverage(tmp_path, _document())
-    assert (tmp_path / "coverage.json").is_dir()
-
-
-def test_write_coverage_emits_a_top_level_artifact(tmp_path: Path) -> None:
-    path = write_coverage(tmp_path, _document())
-
-    assert path == tmp_path / "coverage.json"
-    assert json.loads(path.read_text(encoding="utf-8"))["schema_version"] == 1
 
 
 def test_read_agent_graph_tolerates_a_missing_or_corrupt_snapshot(tmp_path: Path) -> None:

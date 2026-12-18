@@ -301,22 +301,19 @@ pub fn render(input: &Value) -> Result<Spans> {
     Ok(output)
 }
 
-/// Read one self-contained snapshot at a time. Flush before waiting for the next.
+/// Dispatch statistics requests and ledger journal entries. Flush before waiting for the next.
 pub fn stats_stream(reader: impl std::io::BufRead, mut writer: impl std::io::Write) -> Result<()> {
     let mut pricing = crate::pricing::Resolver::default();
+    let mut ledger = crate::usage::ledger::Worker::default();
     for line in reader.lines() {
         let line = line?;
-        if let Some(input) = line.strip_prefix("usage\t") {
-            let snapshot: crate::usage::Snapshot = serde_json::from_str(input)?;
-            serde_json::to_writer(&mut writer, &snapshot.allocate()?)?;
-        } else if let Some(input) = line.strip_prefix("restore-usage\t") {
+        if let Some(input) = line.strip_prefix("receipt\t") {
             serde_json::to_writer(
                 &mut writer,
-                &crate::usage::restore(serde_json::from_str(input)?),
+                &crate::usage::receipt::read(&serde_json::from_str(input)?),
             )?;
-        } else if let Some(input) = line.strip_prefix("provider-batch\t") {
-            let snapshot: crate::usage::Providers = serde_json::from_str(input)?;
-            serde_json::to_writer(&mut writer, &snapshot.accumulate()?)?;
+        } else if let Some(input) = line.strip_prefix("ledger\t") {
+            ledger.reply(input, &mut writer)?;
         } else if let Some(input) = line.strip_prefix("pricing\t") {
             serde_json::to_writer(&mut writer, &pricing.lookup(input)?)?;
         } else {

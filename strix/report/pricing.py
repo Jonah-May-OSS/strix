@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from functools import lru_cache
 from typing import Any, ClassVar
 from uuid import uuid4
 
 from strix.interface.viewer.native import executable, terminal_stats
+from strix.report.writer import reporter_path
 
 
 class _Catalog:
@@ -65,3 +67,39 @@ def pricing_models(
     except (ImportError, OSError, ValueError, TypeError, RuntimeError):
         logging.getLogger(__name__).warning("Local model pricing unavailable", exc_info=True)
         return ()
+
+
+def _field(source: Any, key: str) -> Any:
+    return source.get(key) if isinstance(source, dict) else getattr(source, key, None)
+
+
+@lru_cache(maxsize=128)
+def _receipt(payload: bytes) -> tuple[float | None, int, int]:
+    cost, tokens, cached = json.loads(terminal_stats(reporter_path(), b"receipt\t" + payload))
+    return cost, tokens, cached
+
+
+def provider_receipt(
+    usage: Any, kwargs: Any = None, hidden: Any = None
+) -> tuple[float | None, int, int]:
+    """Project only billing fields, shared by the stream and provider callbacks."""
+    values = {
+        "callback": _field(kwargs, "response_cost"),
+        "hidden": _field(hidden, "response_cost"),
+        "header": _field(
+            _field(hidden, "additional_headers"), "llm_provider-x-litellm-response-cost"
+        ),
+        "cost": _field(usage, "cost"),
+        "upstream": _field(_field(usage, "cost_details"), "upstream_inference_cost"),
+        "input": _field(usage, "prompt_tokens"),
+        "cached": _field(_field(usage, "prompt_tokens_details"), "cached_tokens"),
+    }
+    fields = {
+        k: v
+        for k, v in values.items()
+        if isinstance(v, str) or (isinstance(v, int | float) and math.isfinite(v))
+    }
+    if not fields:
+        return None, 0, 0
+    fields["byok"] = bool(_field(usage, "is_byok"))
+    return _receipt(json.dumps(fields, separators=(",", ":")).encode())

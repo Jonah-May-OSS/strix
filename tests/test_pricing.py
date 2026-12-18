@@ -232,3 +232,17 @@ def test_price_snapshot_excludes_unrelated_metadata(monkeypatch: pytest.MonkeyPa
         assert all(b"private-marker" not in call.args[1] for call in exchange.call_args_list)
         assert pricing_models("demo") == ("local/demo",)
         assert exchange.call_count == 2
+
+
+def test_receipt_keeps_unrelated_data_out_of_worker() -> None:
+    usage = {"prompt_tokens": 9876, "cost": 0.987654, "email": "private"}
+    hidden = {
+        "additional_headers": {
+            "authorization": "private",
+            "llm_provider-x-litellm-response-cost": "0.0625",
+        }
+    }
+    with patch.object(pricing, "terminal_stats", wraps=native.terminal_stats) as sent:
+        result = pricing.provider_receipt(usage, {"input": "private"}, hidden)
+    assert result == (0.0625, 9876, 0)
+    assert b"private" not in sent.call_args.args[1]

@@ -195,3 +195,42 @@ def test_native_view_handoff_and_shutdown(tmp_path: Path, monkeypatch: pytest.Mo
     assert opened[0].hostname == "127.0.0.1"
     assert opened[0].query.startswith("token=")
     assert cli("report", "viewer-serve").returncode == 2
+
+
+def test_saved_report_state_does_not_load_model_or_network_clients(tmp_path: Path) -> None:
+    run = tmp_path / "test"
+    run.mkdir()
+    record = {
+        "run_name": "test",
+        "llm_usage": {
+            "requests": 1,
+            "cost": 1.2,
+            "input_tokens": 45,
+            "agents": [{"agent_id": "a", "input_tokens": 45, "estimated_cost": 1.2}],
+        },
+    }
+    (run / "run.json").write_text(json.dumps(record), encoding="utf8")
+    script = """
+import sys
+from pathlib import Path
+for blocked in ["agents","litellm","openai","requests","httpx","strix.telemetry"]:
+    sys.modules[blocked]=None
+from strix.report.state import ReportState
+state=ReportState("test")
+state._run_dir=Path(sys.argv[1])
+state.hydrate_from_run_dir()
+assert state.get_total_llm_usage()["input_tokens"]==45
+assert state.get_total_llm_cost()==1.2
+assert state.get_process_llm_usage()["requests"]==0
+"""
+    subprocess.run(  # noqa: S603 - isolated local fixture
+        [sys.executable, "-c", script, str(run)],
+        check=True,
+        timeout=20,
+        env={
+            **{k: v for k, v in os.environ.items() if not k.endswith("_COST_PER_MTOK")},
+            "STRIX_LLM": "local/unpriced",
+            "HOME": str(tmp_path),
+            "USERPROFILE": str(tmp_path),
+        },
+    )

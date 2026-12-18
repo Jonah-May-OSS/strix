@@ -34,13 +34,12 @@ if operation == "ticket":
         raise RuntimeError("Preview failed to exit")
 elif operation == "writer":
     from pathlib import Path
-    from strix.report.writer import write_vulnerabilities
-    from strix.report.sarif import write_sarif
+    from strix.report.writer import publish_run
     blocked.update({"strix.report.state", "pygments", "reportlab", "pypdf"})
     root = Path(directory)
     records = json.loads((root / "vulnerabilities.json").read_bytes())
-    assert write_vulnerabilities(root, records, set()) == 1
-    assert json.loads(write_sarif(root, records).read_bytes())["version"] == "2.1.0"
+    assert publish_run(root, {}, records, set()) == []
+    assert json.loads((root / "findings.sarif").read_bytes())["version"] == "2.1.0"
 else:
     from strix.interface.viewer.native import executable, run_native
     blocked.update({"requests", "reportlab", "pypdf"})

@@ -1,8 +1,5 @@
 import asyncio
-import json
 import logging
-import re
-import subprocess
 import threading
 import time
 from collections.abc import Callable
@@ -15,17 +12,16 @@ from uuid import uuid4
 from strix.config import codex
 from strix.config.loader import load_settings
 from strix.core.paths import run_dir_for, runtime_state_dir
-from strix.report.coverage import write_coverage
-from strix.report.pricing import pricing_models
-from strix.report.sarif import write_sarif
+from strix.report.pricing import pricing_models, provider_receipt
+from strix.report.usage import LLMUsageLedger
 from strix.report.writer import (
+    finding_record,
     format_record,
+    next_finding_id,
+    publish_run,
     read_run_record,
-    write_executive_report,
-    write_run_record,
-    write_vulnerabilities,
+    repository_context,
 )
-from strix.telemetry import posthog, scarf
 
 
 if TYPE_CHECKING:
@@ -43,8 +39,6 @@ _USAGE_SAVE_MIN_INTERVAL = 5.0
 _USAGE_SAVE_COST_MULTIPLE = 20.0
 
 _global_report_state: Optional["ReportState"] = None
-
-_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]+")
 
 
 class ReportRollbackError(RuntimeError):
@@ -70,126 +64,6 @@ def _strix_version() -> str | None:
         return version("strix-agent")
     except PackageNotFoundError:
         return None
-
-
-# Content a revision may replace. The identity of the finding (id, timestamp,
-# finding_class) and its original author stay put. dependency_metadata is
-# replaced whole, so a caller carries the package identity over itself.
-UPDATABLE_REPORT_FIELDS = frozenset(
-    {
-        "title",
-        "dependency_metadata",
-        "severity",
-        "description",
-        "impact",
-        "target",
-        "technical_analysis",
-        "poc_description",
-        "poc_script_code",
-        "remediation_steps",
-        "evidence",
-        "assumptions",
-        "counterevidence",
-        "confidence",
-        "confidence_rationale",
-        "severity_change_conditions",
-        "fix_effort",
-        "cvss",
-        "cvss_breakdown",
-        "endpoint",
-        "method",
-        "cve",
-        "cwe",
-        "code_locations",
-        "http_exchange_ids",
-        "fix_verification",
-        "fix_pr_body",
-    }
-)
-
-_LOWERCASE_REPORT_FIELDS = frozenset({"severity", "confidence", "fix_effort"})
-
-# Fields that only describe another field. A revision may raise the rating or
-# replace the locations without restating the reasoning behind the old one, and
-# that leftover reasoning then contradicts the finding it annotates
-# ("confidence: high" beside a rationale calling the evidence unconfirmed). When
-# the field they describe changes and the update carries no replacement, they
-# are dropped rather than kept.
-_DEPENDENT_REPORT_FIELDS: dict[str, tuple[str, ...]] = {
-    "confidence": ("confidence_rationale",),
-    "severity": ("severity_change_conditions",),
-    "cvss": ("cvss_breakdown",),
-    "code_locations": ("fix_verification",),
-}
-
-
-def _clean_title(title: str) -> str:
-    """Return a single-line finding title.
-
-    A title quotes text from the scanned target, so it can carry newlines, tabs or
-    other control characters. Those break every artifact that renders the title on
-    one line, such as the markdown heading, the CSV cell and the TUI list. Control
-    characters become spaces and runs of whitespace collapse to one space.
-    """
-    return " ".join(_CONTROL_CHARS.sub(" ", title).split())
-
-
-def _number(value: Any) -> int | float:
-    try:
-        return float(value or 0)
-    except (TypeError, ValueError):
-        return 0
-
-
-def _parse_repo_full_name(uri: str) -> str | None:
-    """Extract ``owner/repo`` from a git URL or slug, else None."""
-    text = uri.strip().removesuffix(".git")
-    if not text:
-        return None
-    if "@" in text and ":" in text.split("@", 1)[1]:
-        # scp-style: git@host:owner/repo
-        text = text.split("@", 1)[1].split(":", 1)[1]
-    elif "://" in text:
-        # https://host/owner/repo
-        host_and_path = text.split("://", 1)[1]
-        text = host_and_path.split("/", 1)[1] if "/" in host_and_path else host_and_path
-    parts = [p for p in text.split("/") if p]
-    if len(parts) >= 2:
-        return "/".join(parts[-2:])
-    return None
-
-
-def _git_head(repo_path: str) -> tuple[str | None, str | None]:
-    """Best-effort ``(commit_sha, branch)`` for a cloned repo, or ``(None, None)``.
-
-    Used to populate SARIF versionControlProvenance. Failures (missing git,
-    non-repo path, detached HEAD, timeout) degrade to None so the SARIF
-    emit is never blocked by a provenance lookup.
-    """
-    path = Path(repo_path)
-    if not path.is_dir():
-        return None, None
-
-    def _run(args: list[str]) -> str | None:
-        try:
-            result = subprocess.run(  # noqa: S603
-                ["git", "-C", str(path), *args],  # noqa: S607
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=5,
-            )
-        except (OSError, subprocess.SubprocessError):
-            return None
-        if result.returncode != 0:
-            return None
-        return result.stdout.strip() or None
-
-    commit = _run(["rev-parse", "HEAD"])
-    branch = _run(["rev-parse", "--abbrev-ref", "HEAD"])
-    if branch == "HEAD":  # detached HEAD carries no branch name
-        branch = None
-    return commit, branch
 
 
 def get_global_report_state() -> Optional["ReportState"]:
@@ -225,10 +99,6 @@ class ReportState:
 
         self.scan_results: dict[str, Any] | None = None
         self.scan_config: dict[str, Any] | None = None
-        # Imported here so importing this module never enters the agents SDK
-        # package (which the warm-up thread may be initializing concurrently).
-        from strix.report.usage import LLMUsageLedger
-
         self._llm_usage = LLMUsageLedger()
         self._telemetry_llm_usage_baseline: dict[str, Any] = {}
         auth_mode = codex.auth_mode(load_settings().llm.model)
@@ -302,44 +172,34 @@ class ReportState:
                 self.scan_results = scan_results
                 self.final_scan_result = self._format_final_scan_result(scan_results)
             self._hydrate_llm_usage(data.get("llm_usage"))
-            self._telemetry_llm_usage_baseline = self._build_llm_usage_record()
+            self._telemetry_llm_usage_baseline = {
+                key: value
+                for key, value in self.run_record["llm_usage"].items()
+                if key
+                in {
+                    "requests",
+                    "input_tokens",
+                    "output_tokens",
+                    "total_tokens",
+                    "cost",
+                    "providers",
+                }
+            }
             logger.info("report state hydrated run.json from %s", run_dir)
 
         json_path = run_dir / "vulnerabilities.json"
-        if json_path.exists():
-            try:
-                data = json.loads(json_path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError) as exc:
-                raise RuntimeError(
-                    f"vulnerabilities.json at {json_path} is corrupt ({exc}); "
-                    f"refusing to start fresh — that would overwrite prior "
-                    f"vulnerability MDs on disk. Inspect or delete the run dir.",
-                ) from exc
-            if not isinstance(data, list):
-                raise RuntimeError(
-                    f"vulnerabilities.json at {json_path} is not a list",
-                )
-            self.vulnerability_reports = [r for r in data if isinstance(r, dict)]
-            for r in self.vulnerability_reports:
-                # A finding written before the class was persisted still carries the
-                # metadata of its class, so name the class it always had.
-                if not r.get("finding_class"):
-                    r["finding_class"] = (
-                        "dependency_cve" if r.get("dependency_metadata") else "dynamic"
-                    )
-                title = r.get("title")
-                stale_md = False
-                if isinstance(title, str):
-                    r["title"] = _clean_title(title)
-                    stale_md = r["title"] != title
-                rid = r.get("id")
-                # A finding already on disk keeps its markdown, unless cleaning
-                # changed the title: the heading on disk then needs a rewrite.
-                if isinstance(rid, str) and not stale_md:
-                    self._saved_vuln_ids.add(rid)
+        try:
+            snapshot = finding_record("read", json_path.absolute())
+        except OSError as exc:
+            raise RuntimeError(
+                f"vulnerabilities.json at {json_path} is corrupt or unreadable ({exc}). "
+                "Refusing to overwrite prior findings."
+            ) from exc
+        if snapshot is not None:
+            self.vulnerability_reports = snapshot["reports"]
+            self._saved_vuln_ids = set(snapshot["saved"])
             logger.info(
-                "report state hydrated %d vulnerability report(s)",
-                len(self.vulnerability_reports),
+                "report state hydrated %d vulnerability report(s)", len(self.vulnerability_reports)
             )
 
     def add_vulnerability_report(
@@ -377,74 +237,52 @@ class ReportState:
     ) -> str:
         report_id = self._next_report_id()
 
-        report: dict[str, Any] = {
-            "id": report_id,
-            "title": _clean_title(title),
-            "severity": severity.lower().strip(),
-            "timestamp": datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC"),
-        }
-
-        if description:
-            report["description"] = description.strip()
-        if impact:
-            report["impact"] = impact.strip()
-        if target:
-            report["target"] = target.strip()
-        if technical_analysis:
-            report["technical_analysis"] = technical_analysis.strip()
-        if poc_description:
-            report["poc_description"] = poc_description.strip()
-        if poc_script_code:
-            report["poc_script_code"] = poc_script_code.strip()
-        if remediation_steps:
-            report["remediation_steps"] = remediation_steps.strip()
-        if evidence:
-            report["evidence"] = evidence.strip()
-        if assumptions:
-            report["assumptions"] = assumptions.strip()
-        if counterevidence:
-            report["counterevidence"] = counterevidence.strip()
-        if confidence:
-            report["confidence"] = confidence.strip().lower()
-        if confidence_rationale:
-            report["confidence_rationale"] = confidence_rationale.strip()
-        if severity_change_conditions:
-            report["severity_change_conditions"] = severity_change_conditions.strip()
-        if fix_effort:
-            report["fix_effort"] = fix_effort.strip().lower()
-        if cvss is not None:
-            report["cvss"] = cvss
-        if cvss_breakdown:
-            report["cvss_breakdown"] = cvss_breakdown
-        if endpoint:
-            report["endpoint"] = endpoint.strip()
-        if method:
-            report["method"] = method.strip()
-        if cve:
-            report["cve"] = cve.strip()
-        if cwe:
-            report["cwe"] = cwe.strip()
-        if code_locations:
-            report["code_locations"] = code_locations
-        if http_exchange_ids:
-            report["http_exchange_ids"] = http_exchange_ids
-        if fix_verification:
-            report["fix_verification"] = fix_verification.strip()
-        if fix_pr_body:
-            report["fix_pr_body"] = fix_pr_body.strip()
-        report["finding_class"] = (finding_class or "dynamic").strip().lower()
-        if dependency_metadata:
-            report["dependency_metadata"] = dependency_metadata
-        if agent_id:
-            report["agent_id"] = agent_id
-        if agent_name:
-            report["agent_name"] = agent_name
+        report = finding_record(
+            "create",
+            {
+                "id": report_id,
+                "title": title,
+                "severity": severity,
+                "description": description,
+                "impact": impact,
+                "target": target,
+                "technical_analysis": technical_analysis,
+                "poc_description": poc_description,
+                "poc_script_code": poc_script_code,
+                "remediation_steps": remediation_steps,
+                "evidence": evidence,
+                "assumptions": assumptions,
+                "counterevidence": counterevidence,
+                "confidence": confidence,
+                "confidence_rationale": confidence_rationale,
+                "severity_change_conditions": severity_change_conditions,
+                "fix_effort": fix_effort,
+                "cvss": cvss,
+                "cvss_breakdown": cvss_breakdown,
+                "endpoint": endpoint,
+                "method": method,
+                "cve": cve,
+                "cwe": cwe,
+                "code_locations": code_locations,
+                "http_exchange_ids": http_exchange_ids,
+                "fix_verification": fix_verification,
+                "fix_pr_body": fix_pr_body,
+                "finding_class": finding_class,
+                "dependency_metadata": dependency_metadata,
+                "agent_id": agent_id,
+                "agent_name": agent_name,
+            },
+        )
+        if report is None:
+            raise OSError("Missing report from native writer")
 
         if self.vulnerability_found_callback:
             self.vulnerability_found_callback(report)
 
         self.vulnerability_reports.append(report)
         logger.info(f"Added vulnerability report: {report_id} - {title}")
+        from strix.telemetry import posthog, scarf
+
         posthog.finding(severity, cwe=cwe, is_cve=bool(cve))
         scarf.finding(severity, cwe=cwe, is_cve=bool(cve))
 
@@ -462,12 +300,12 @@ class ReportState:
         to the next finding and let that finding overwrite the deleted MD on disk
         and inherit its history in every consumer that keys on the id.
         """
-        used = 0
-        for entry in [*self.vulnerability_reports, *self._deleted_vulnerability_reports()]:
-            match = re.fullmatch(r"vuln-(\d+)", str(entry.get("id", "")))
-            if match:
-                used = max(used, int(match.group(1)))
-        return f"vuln-{used + 1:04d}"
+        return next_finding_id(
+            [
+                row.get("id")
+                for row in [*self.vulnerability_reports, *self._deleted_vulnerability_reports()]
+            ]
+        )
 
     def update_vulnerability_report(
         self,
@@ -492,60 +330,18 @@ class ReportState:
             logger.warning("cannot update unknown vulnerability report %s", report_id)
             return None
 
-        changed: dict[str, Any] = {}
-        for key, raw_value in fields.items():
-            if key not in UPDATABLE_REPORT_FIELDS or raw_value is None:
-                continue
-            value = raw_value
-            if isinstance(value, str):
-                value = _clean_title(value) if key == "title" else value.strip()
-                if key in _LOWERCASE_REPORT_FIELDS:
-                    value = value.lower()
-                if not value:
-                    continue
-            if report.get(key) == value:
-                continue
-            changed[key] = value
-
-        superseded = {
-            dependent
-            for primary, dependents in _DEPENDENT_REPORT_FIELDS.items()
-            if primary in changed
-            for dependent in dependents
-            if dependent not in changed and report.get(dependent) not in (None, "", [], {})
-        }
-
-        if not changed and not superseded:
-            logger.info("update for %s carried no new content; keeping it as is", report_id)
-            return None
-
-        entry: dict[str, Any] = {
-            "timestamp": datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC"),
-            "fields": sorted(changed),
-        }
-        if superseded:
-            entry["dropped_fields"] = sorted(superseded)
-        if update_reason and update_reason.strip():
-            entry["reason"] = update_reason.strip()[:500]
-        if updated_by_agent_id:
-            entry["agent_id"] = updated_by_agent_id
-        if updated_by_agent_name:
-            entry["agent_name"] = updated_by_agent_name
-        for key in ("severity", "cvss", "confidence"):
-            if key in changed and report.get(key) is not None:
-                entry[f"previous_{key}"] = report[key]
-
-        raw_history = report.get("update_history")
-        history: list[dict[str, Any]] = (
-            [e for e in raw_history if isinstance(e, dict)] if isinstance(raw_history, list) else []
+        revised = finding_record(
+            "revise",
+            {
+                "report": report,
+                "fields": fields,
+                "reason": update_reason,
+                "agent_id": updated_by_agent_id,
+                "agent_name": updated_by_agent_name,
+            },
         )
-        history.append(entry)
-
-        revised = {**report, **changed}
-        for dependent in superseded:
-            revised.pop(dependent, None)
-        revised["update_history"] = history
-        revised["updated_at"] = entry["timestamp"]
+        if revised is None:
+            return None
 
         # Persistence must accept the revision before local state changes. A
         # failed callback leaves the old evidence intact and the update retryable.
@@ -561,7 +357,7 @@ class ReportState:
         logger.info(
             "Updated vulnerability report %s (%s)",
             report_id,
-            ", ".join(entry["fields"]) or "no field replaced",
+            ", ".join(revised["update_history"][-1]["fields"]),
         )
 
         self.save_run_data()
@@ -594,20 +390,17 @@ class ReportState:
             logger.warning("cannot delete unknown vulnerability report %s", report_id)
             return None
 
-        entry: dict[str, Any] = {
-            "id": report_id,
-            "title": report.get("title"),
-            "severity": report.get("severity"),
-            "filed_at": report.get("timestamp"),
-            "deleted_at": datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC"),
-            "reason": delete_reason.strip()[:500],
-        }
-        if report.get("agent_id"):
-            entry["filed_by_agent_id"] = report["agent_id"]
-        if deleted_by_agent_id:
-            entry["agent_id"] = deleted_by_agent_id
-        if deleted_by_agent_name:
-            entry["agent_name"] = deleted_by_agent_name
+        entry = finding_record(
+            "deletion",
+            {
+                "report": report,
+                "reason": delete_reason,
+                "agent_id": deleted_by_agent_id,
+                "agent_name": deleted_by_agent_name,
+            },
+        )
+        if entry is None:
+            raise OSError("Missing deletion record from native writer")
 
         position = self.vulnerability_reports.index(report)
         was_saved = report_id in self._saved_vuln_ids
@@ -721,14 +514,7 @@ class ReportState:
 
     def get_process_llm_providers(self) -> dict[str, dict[str, float]]:
         """Per-provider usage since this process started, like get_process_llm_usage."""
-        baseline = self._telemetry_llm_usage_baseline.get("providers") or {}
-        providers: dict[str, dict[str, float]] = {}
-        for name, tally in (self._llm_usage.to_record().get("providers") or {}).items():
-            before = baseline.get(name) or {}
-            delta = {key: max(0, value - _number(before.get(key))) for key, value in tally.items()}
-            if delta["requests"]:
-                providers[name] = delta
-        return providers
+        return dict(self._llm_usage.since(self._telemetry_llm_usage_baseline)["providers"])
 
     def get_total_llm_usage(self) -> dict[str, Any]:
         if self._llm_usage_record_stale:
@@ -737,13 +523,7 @@ class ReportState:
 
     def get_process_llm_usage(self) -> dict[str, int | float]:
         """Return LLM usage accumulated since this process started."""
-        usage = self._llm_usage.to_record()
-        return {
-            key: max(
-                0, _number(usage.get(key)) - _number(self._telemetry_llm_usage_baseline.get(key))
-            )
-            for key in ("requests", "input_tokens", "output_tokens", "total_tokens", "cost")
-        }
+        return dict(self._llm_usage.since(self._telemetry_llm_usage_baseline)["usage"])
 
     def get_process_duration_seconds(self) -> float:
         """Return this process's elapsed wall time for telemetry."""
@@ -779,6 +559,8 @@ class ReportState:
 
         logger.info("Updated scan final fields")
         self.save_run_data(mark_complete=True)
+        from strix.telemetry import posthog, scarf
+
         posthog.end(self, exit_reason="finished_by_tool")
         scarf.end(self, exit_reason="finished_by_tool")
 
@@ -855,7 +637,7 @@ class ReportState:
     def _format_final_scan_result(self, scan_results: dict[str, Any]) -> str:
         return format_record("format-sections", scan_results)
 
-    def _coverage_document(self) -> dict[str, Any] | None:
+    def _coverage_snapshot(self) -> dict[str, Any] | None:
         """Assemble the coverage record, or None when it can't be built.
 
         Coverage is a secondary artifact: a failure here must not cost the
@@ -863,11 +645,10 @@ class ReportState:
         into :meth:`_save_artifacts`.
         """
         try:
-            from strix.report.coverage import build_coverage_document, read_agent_graph
+            from strix.report.coverage import coverage_snapshot, read_agent_graph
             from strix.tools.coverage.tools import get_coverage_entries
 
-            return build_coverage_document(
-                run_record=self.run_record,
+            return coverage_snapshot(
                 entries=get_coverage_entries(),
                 agent_graph=read_agent_graph(runtime_state_dir(self.get_run_dir())),
                 vulnerability_reports=self.vulnerability_reports,
@@ -899,91 +680,31 @@ class ReportState:
 
     def _write_artifacts_now(self) -> None:
         run_dir = self.get_run_dir()
-        run_dir.mkdir(parents=True, exist_ok=True)
-
-        coverage = self._coverage_document()
-        if coverage is not None:
-            try:
-                write_coverage(run_dir, coverage)
-            except OSError:
-                logger.exception("coverage.json write failed (non-fatal)")
-
-        if self.final_scan_result:
-            write_executive_report(run_dir, self.final_scan_result)
-
-        # An index is written for an empty list too once a report was
-        # deleted, or the CSV/JSON on disk would still list it.
-        if self.vulnerability_reports or self._deleted_vulnerability_reports():
-            write_vulnerabilities(run_dir, self.vulnerability_reports, self._saved_vuln_ids)
-
-        # SARIF 2.1.0 emitter for CI / ASPM integration. Always emit (even
-        # empty) so a clean run overwrites a prior findings.sarif rather than
-        # leaving a stale one — codeql-action's "absent from new submission →
-        # fixed" needs the fresh empty doc to auto-resolve alerts. Isolated
-        # in its own try: a SARIF-build error must NEVER break the CSV/MD/
-        # run-record path (the emitter's own contract).
         try:
-            write_sarif(
-                run_dir,
-                self.vulnerability_reports,
-                tool_version=_strix_version(),
-                repository_context=self._sarif_repository_context(),
-                coverage=coverage,
-            )
-        except Exception:
-            logger.exception("SARIF emit failed (non-fatal; CSV/MD unaffected)")
-
-        write_run_record(run_dir, self.run_record)
-
+            context = self._sarif_repository_context()
+        except (OSError, ValueError):
+            logger.exception("SARIF repository context unavailable")
+            context = None
+        warnings = publish_run(
+            run_dir,
+            self.run_record,
+            self.vulnerability_reports,
+            self._saved_vuln_ids,
+            coverage=self._coverage_snapshot(),
+            executive=self.final_scan_result,
+            tool_version=_strix_version(),
+            context=context,
+            deleted=bool(self._deleted_vulnerability_reports()),
+        )
+        for artifact in warnings:
+            logger.warning("%s publication failed (non-fatal)", artifact)
         logger.info("Essential scan data saved to: %s", run_dir)
 
     def _sarif_repository_context(self) -> dict[str, Any] | None:
-        """Repo/commit/branch context for SARIF provenance (repo scans only).
-
-        Cached after first derivation — ``_save_artifacts`` runs on every
-        state save, and the git lookup only needs to happen once per run.
-        Returns None for URL / IP (DAST) targets that have no repository.
-        """
         if not self._sarif_repo_ctx_ready:
-            self._sarif_repo_ctx = self._derive_repository_context()
+            self._sarif_repo_ctx = repository_context(self.run_record.get("targets_info"))
             self._sarif_repo_ctx_ready = True
         return self._sarif_repo_ctx
-
-    def _derive_repository_context(self) -> dict[str, Any] | None:
-        targets = self.run_record.get("targets_info") or []
-        if not isinstance(targets, list):
-            return None
-        repo_targets = [
-            target
-            for target in targets
-            if isinstance(target, dict) and target.get("type") == "repository"
-        ]
-        # Provenance binds the whole run to one repo; with multiple repo targets
-        # that's ambiguous, so omit it rather than mis-attributing later repos'
-        # findings to the first repo's URI/commit.
-        if len(repo_targets) != 1:
-            return None
-        target = repo_targets[0]
-        details = target.get("details") or {}
-        if not isinstance(details, dict):
-            return None
-        uri = details.get("target_repo")
-        if not isinstance(uri, str) or not uri.strip():
-            return None
-
-        context: dict[str, Any] = {"repositoryUri": uri.strip()}
-        full_name = _parse_repo_full_name(uri)
-        if full_name:
-            context["repositoryFullName"] = full_name
-        cloned = details.get("cloned_repo_path")
-        if isinstance(cloned, str) and cloned.strip():
-            commit, branch = _git_head(cloned.strip())
-            if commit:
-                context["commitSha"] = commit
-            if branch:
-                context["branch"] = branch
-                context["ref"] = f"refs/heads/{branch}"
-        return context
 
     def _sync_llm_usage_record(self) -> None:
         self.run_record["llm_usage"] = self._build_llm_usage_record()
@@ -995,27 +716,6 @@ class ReportState:
     def _hydrate_llm_usage(self, raw_usage: Any) -> None:
         self._llm_usage.hydrate(raw_usage)
         self._sync_llm_usage_record()
-
-
-def openrouter_stream_cost(usage: Any) -> float | None:
-    """Total OpenRouter-reported cost from a raw stream ``usage`` block, or None.
-
-    Non-BYOK responses bill everything to ``usage.cost``. BYOK responses put the
-    OpenRouter fee in ``usage.cost`` (often 0) and the provider charge in
-    ``usage.cost_details.upstream_inference_cost``, so BYOK totals sum the two.
-    """
-    if not isinstance(usage, dict):
-        return None
-    total = 0.0
-    cost = usage.get("cost")
-    if isinstance(cost, int | float) and cost > 0:
-        total += float(cost)
-    if bool(usage.get("is_byok")):
-        details = usage.get("cost_details")
-        upstream = details.get("upstream_inference_cost") if isinstance(details, dict) else None
-        if isinstance(upstream, int | float) and upstream > 0:
-            total += float(upstream)
-    return total if total > 0 else None
 
 
 def _response_id(completion_response: Any) -> str | None:
@@ -1042,8 +742,10 @@ class StreamedOpenRouterCosts:
         self._lock = threading.Lock()
 
     def remember(self, response_id: Any, usage: Any) -> None:
-        cost = openrouter_stream_cost(usage)
-        if cost is None or not (isinstance(response_id, str) and response_id):
+        if not isinstance(usage, dict) or not isinstance(response_id, str) or not response_id:
+            return
+        cost, _, _ = provider_receipt(usage)
+        if cost is None:
             return
         with self._lock:
             self._costs[response_id] = cost
@@ -1116,15 +818,13 @@ def record_openrouter_provider(provider: Any, usage: Any) -> None:
     report_state = get_global_report_state()
     if report_state is None or not isinstance(usage, dict):
         return
-    details = usage.get("prompt_tokens_details")
+    cost, tokens, cached = provider_receipt(usage)
     report_state.record_llm_provider(
         provider if isinstance(provider, str) and provider else "unknown",
         agent_id=current_call_context().agent_id,
-        input_tokens=int(_number(usage.get("prompt_tokens"))),
-        cached_tokens=int(_number(details.get("cached_tokens")))
-        if isinstance(details, dict)
-        else 0,
-        cost=openrouter_stream_cost(usage) or 0.0,
+        input_tokens=tokens,
+        cached_tokens=cached,
+        cost=cost or 0.0,
     )
 
 
@@ -1135,32 +835,14 @@ def litellm_cost_callback(
     _end_time: Any = None,
 ) -> None:
     """LiteLLM ``success_callback`` adapter; forwards observed cost to the active scan."""
-    cost: float | None = None
-    raw = kwargs.get("response_cost") if isinstance(kwargs, dict) else None
-    if isinstance(raw, int | float) and raw > 0:
-        cost = float(raw)
-
-    if cost is None:
-        hidden = getattr(completion_response, "_hidden_params", None) or {}
-        candidate = hidden.get("response_cost") if isinstance(hidden, dict) else None
-        if isinstance(candidate, int | float) and candidate > 0:
-            cost = float(candidate)
-        else:
-            headers = hidden.get("additional_headers") or {} if isinstance(hidden, dict) else {}
-            raw = (
-                headers.get("llm_provider-x-litellm-response-cost")
-                if isinstance(headers, dict)
-                else None
-            )
-            try:
-                value = float(raw) if raw is not None else None
-            except (TypeError, ValueError):
-                value = None
-            if value is not None and value > 0:
-                cost = value
-
-    if cost is None:
-        cost = _usage_reported_cost(completion_response)
+    usage = (
+        completion_response.get("usage")
+        if isinstance(completion_response, dict)
+        else getattr(completion_response, "usage", None)
+    )
+    cost, _, _ = provider_receipt(
+        usage, kwargs, getattr(completion_response, "_hidden_params", None)
+    )
 
     # Recover the exact OpenRouter cost the streaming handler stashed for this
     # response — LiteLLM drops it from streamed usage, so nothing above sees it.
@@ -1179,38 +861,6 @@ def litellm_cost_callback(
         report_state.record_observed_llm_cost(cost)
     except Exception:
         logger.exception("Failed to record observed LiteLLM cost")
-
-
-def _usage_reported_cost(completion_response: Any) -> float | None:
-    """Provider-reported cost from the ``usage`` block (e.g. OpenRouter).
-
-    Non-BYOK responses charge everything to ``usage.cost``. BYOK responses
-    charge only the OpenRouter fee to ``usage.cost`` (often 0) and report the
-    provider charge in ``usage.cost_details.upstream_inference_cost``, so the
-    true BYOK total is the sum of the two.
-    """
-    usage: Any = getattr(completion_response, "usage", None)
-    if usage is None and isinstance(completion_response, dict):
-        usage = cast("dict[str, Any]", completion_response).get("usage")
-    if usage is None:
-        return None
-
-    def _field(container: Any, name: str) -> Any:
-        if isinstance(container, dict):
-            return cast("dict[str, Any]", container).get(name)
-        return getattr(container, name, None)
-
-    total = 0.0
-    usage_cost = _field(usage, "cost")
-    if isinstance(usage_cost, int | float) and usage_cost > 0:
-        total += float(usage_cost)
-
-    if bool(_field(usage, "is_byok")):
-        upstream = _field(_field(usage, "cost_details"), "upstream_inference_cost")
-        if isinstance(upstream, int | float) and upstream > 0:
-            total += float(upstream)
-
-    return total if total > 0 else None
 
 
 def _estimate_response_cost(kwargs: Any, completion_response: Any) -> float | None:

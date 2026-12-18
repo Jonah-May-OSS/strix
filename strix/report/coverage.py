@@ -29,10 +29,8 @@ from __future__ import annotations
 
 import json
 import logging
-import subprocess
 from typing import TYPE_CHECKING, Any
 
-from strix.report.writer import format_document, publish_artifact
 from strix.skills import get_available_skills
 
 
@@ -42,7 +40,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-COVERAGE_FILENAME = "coverage.json"
 
 #: Only this skill category names a vulnerability class. ``tooling`` and
 #: ``reconnaissance`` skills describe how an agent works, not what it hunts,
@@ -261,38 +258,19 @@ def skill_coverage_gaps(
     return gaps
 
 
-def build_coverage_document(
+def coverage_snapshot(
     *,
-    run_record: dict[str, Any],
     entries: list[dict[str, Any]],
     agent_graph: dict[str, Any],
     vulnerability_reports: list[dict[str, Any]],
     exit_reason: str | None = None,
 ) -> dict[str, Any]:
-    """Assemble the ``coverage.json`` document."""
+    """Supply the recorded evidence to the native report publisher."""
     agents = agents_from_graph(agent_graph)
-    payload = {
-        "run": run_record,
+    return {
         "agents": agents,
         "entries": entries,
         "findings": len(vulnerability_reports),
         "skill_gaps": skill_coverage_gaps(entries, agents),
         "exit_reason": exit_reason,
     }
-    return format_document("format-coverage", payload)
-
-
-def write_coverage(run_dir: Path, document: dict[str, Any]) -> Path:
-    """Write ``coverage.json`` into the run directory and return its path."""
-    path = run_dir / COVERAGE_FILENAME
-    try:
-        publish_artifact("coverage", path, document)
-    except (subprocess.SubprocessError, ValueError) as exc:
-        raise OSError("Could not publish coverage.json") from exc
-    logger.info(
-        "Saved coverage record to: %s (%d surface(s), %d gap(s))",
-        path,
-        len(document.get("entries", [])),
-        len(document.get("gaps", [])),
-    )
-    return path

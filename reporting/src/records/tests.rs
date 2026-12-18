@@ -1,9 +1,9 @@
 use super::*;
 use serde_json::json;
 
-struct Fixture(PathBuf);
+pub(super) struct Fixture(pub(super) PathBuf);
 impl Fixture {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let mut key = [0; 16];
         getrandom::fill(&mut key).unwrap();
         let dir = std::env::temp_dir().join(format!("run-records-{:x}", u128::from_le_bytes(key)));
@@ -169,5 +169,110 @@ fn writer_formats_and_publishes_the_same_sarif() -> Result<()> {
         serde_json::from_str::<serde_json::Value>(&formatted)?,
         serde_json::from_slice::<serde_json::Value>(&fs::read(path)?)?
     );
+    Ok(())
+}
+
+fn snapshot(
+    root: &Fixture,
+    reports: &serde_json::Value,
+    saved: &str,
+    deleted: bool,
+) -> Result<serde_json::Value> {
+    let path = json!(root.0.join("run.json"));
+    let options = json!({"tool_version":"9.9.9","executive":"Scan complete. No critical issues.","deleted":deleted});
+    let coverage = json!({"entries":[],"agents":[],"skill_gaps":[],"findings":reports.as_array().unwrap().len()});
+    let record =
+        r#"{"run_name":"sample","run_id":1,"status":"completed","custom":18446744073709551618}"#;
+    let result = handle(&format!(
+        "publish-run\t{path}\t{record}\t{options}\t{saved}\t{reports}\t{coverage}"
+    ))?;
+    Ok(serde_json::from_str(&result)?)
+}
+
+#[test]
+fn run_publication_replaces_indexes_sarif_and_coverage() -> Result<()> {
+    let root = Fixture::new();
+    let load = |name: &str| -> Result<serde_json::Value> {
+        Ok(serde_json::from_slice(&fs::read(root.0.join(name))?)?)
+    };
+    let one = json!({"id":"vuln-0001","title":"Sample","severity":"medium","timestamp":"2026-07-02 11:00:00 UTC"});
+    let two = json!({"id":"vuln-0002","title":"Another","severity":"critical","timestamp":"2026-07-02 09:00:00 UTC"});
+    for reports in [json!([one]), json!([one, two]), json!([])] {
+        let result = snapshot(&root, &reports, "[]", true)?;
+        assert_eq!(result["warnings"], json!([]));
+        assert_eq!(
+            result["published"].as_array().unwrap().len(),
+            reports.as_array().unwrap().len()
+        );
+        assert_eq!(load("vulnerabilities.json")?, reports);
+        let coverage = load("coverage.json")?;
+        assert_eq!(coverage["run_name"], "sample");
+        assert_eq!(coverage["schema_version"], 1);
+        let sarif = load("findings.sarif")?;
+        assert_eq!(
+            sarif,
+            sarif::build(&json!({"reports":reports,"coverage":coverage,"tool_version":"9.9.9"}))?
+        );
+        let csv = fs::read_to_string(root.0.join("vulnerabilities.csv"))?;
+        assert_eq!(csv.lines().count(), 1 + reports.as_array().unwrap().len());
+        if reports.as_array().unwrap().len() == 2 {
+            assert!(csv
+                .lines()
+                .nth(1)
+                .unwrap()
+                .starts_with(r#""vuln-0002","Another","CRITICAL","#));
+            assert!(csv
+                .lines()
+                .nth(2)
+                .unwrap()
+                .starts_with(r#""vuln-0001","Sample","MEDIUM","#));
+            for id in ["vuln-0001", "vuln-0002"] {
+                assert!(root.0.join(format!("vulnerabilities/{id}.md")).is_file());
+            }
+        }
+        let summary = fs::read_to_string(root.0.join("penetration_test_report.md"))?;
+        assert!(summary.contains("# Security Penetration Test Report"));
+        assert!(summary.contains("Scan complete. No critical issues."));
+        assert!(read(&root.0.join("run.json"))?.contains("18446744073709551618"));
+        assert!(!fs::read_dir(&root.0)?
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().starts_with(".strix-")));
+    }
+    Ok(())
+}
+
+#[test]
+fn saved_markdown_is_skipped_and_auxiliary_failures_are_isolated() -> Result<()> {
+    let root = Fixture::new();
+    fs::create_dir(root.0.join("coverage.json"))?;
+    let reports = json!([{"id":"one","title":"Sample","severity":"high"}]);
+    let result = snapshot(&root, &reports, r#"["one"]"#, false)?;
+    assert_eq!(result["published"], json!([]));
+    assert_eq!(result["warnings"], json!(["coverage.json"]));
+    assert!(root.0.join("coverage.json").is_dir());
+    assert!(!root.0.join("vulnerabilities/one.md").exists());
+    assert!(root.0.join("vulnerabilities.csv").is_file());
+    let file = root.0.join("findings.sarif");
+    assert!(file.is_file());
+    fs::remove_file(&file)?;
+    fs::create_dir(file)?;
+    fs::remove_file(root.0.join("run.json"))?;
+    let result = snapshot(&root, &reports, "[]", false)?;
+    assert_eq!(
+        result["warnings"],
+        json!(["coverage.json", "findings.sarif"])
+    );
+    assert!(root.0.join("run.json").is_file());
+    assert!(root.0.join("vulnerabilities/one.md").is_file());
+    Ok(())
+}
+
+#[test]
+fn failure_to_commit_run_record_fails_publication() -> Result<()> {
+    let root = Fixture::new();
+    fs::create_dir(root.0.join("run.json"))?;
+    assert!(snapshot(&root, &json!([]), "[]", true).is_err());
+    assert!(root.0.join("vulnerabilities.json").is_file());
+    assert!(root.0.join("run.json").is_dir());
     Ok(())
 }
