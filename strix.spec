@@ -148,6 +148,7 @@ hiddenimports = [
     'strix.runtime.docker_client',
     'strix.runtime.session_manager',
     'strix.telemetry',
+    'strix.interface.terminal_text',
     'strix.utils.local_policy',
     'strix.tools',
     'strix.tools.agents_graph.tools',

@@ -573,3 +573,18 @@ Rust extension and pipe round trip.
 These rows leave all classes unmatched, which requires checking the full
 ledger. Results may differ when matches occur early. The empty case pays
 for one worker exchange.
+
+## Terminal text
+
+On Windows with CPython 3.14, the Python adapter at `f9c1b496` and the release
+extension produced identical strings. Timings are median microseconds per call
+over seven alternating batches after warmup. The two label tests used 50,000
+calls per batch. The session test used 100 renders per batch, including a fresh
+100-column Rich console writing to memory, two granted scopes and a ceiling of
+three. The baseline reused its worker and cached escape table.
+
+| Operation | Python adapter | Rust extension |
+| --- | ---: | ---: |
+| Plain ASCII workspace label | 0.496 | 0.105 |
+| Arabic text with escape and direction override | 0.591 | 0.548 |
+| Session with scope lists | 961.440 | 640.295 |

@@ -15,6 +15,7 @@ from hatchling.builders.hooks.plugin.interface import BuildHookInterface
 
 def _build_bindings(root: Path, cargo: str, package: str) -> tuple[Path, str]:
     crate = root / "strix" / package
+    package = crate.name
     target = root / "reporting" / "target" / "bindings"
     extension = "__init__.pyd" if os.name == "nt" else "__init__.abi3.so"
     library = {"win32": f"{package}.dll", "darwin": f"lib{package}.dylib"}.get(
@@ -51,7 +52,7 @@ class CustomBuildHook(BuildHookInterface):  # type: ignore[type-arg]
         cargo = shutil.which("cargo")
         if not cargo:
             raise RuntimeError("Cargo is required to build the native reporting package")
-        for package in ("report", "telemetry"):
+        for package in ("report", "telemetry", "interface/terminal_text"):
             built, extension = _build_bindings(root, cargo, package)
             if version != "editable":
                 build_data["force_include"][str(built)] = f"strix/{package}/{extension}"

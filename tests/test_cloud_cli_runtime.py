@@ -8,6 +8,7 @@ import json
 import sys
 import time
 from typing import TYPE_CHECKING, Any
+from unittest.mock import Mock
 
 import pytest
 import requests
@@ -286,7 +287,16 @@ def test_source_prompt_shows_paths_and_literal_confirmation(
 ) -> None:
     (tmp_path / "app.py").write_text("print('ok')\n", encoding="utf-8")
     dangerous_name = "visible\x1b]52;c;copied\x07\x1b[2J.py"
-    (tmp_path / dangerous_name).write_text("print('safe')\n", encoding="utf-8")
+    if sys.platform == "win32":
+        # Windows rejects these characters in filenames. Exercise the same
+        # prompt with the names a POSIX manifest would supply.
+        bundle = Mock(archive_path=tmp_path / "fixture.zip", archive_bytes=32)
+        bundle.manifest.files = [Mock(archive_name=name) for name in ("app.py", dangerous_name)]
+        bundle.manifest.total_bytes = 24
+        bundle.manifest.excluded = {}
+        monkeypatch.setattr(source_scan, "prepare_source", Mock(return_value=bundle))
+    else:
+        (tmp_path / dangerous_name).write_text("print('safe')\n", encoding="utf-8")
     output = io.StringIO()
     console = Console(file=output, width=100)
     prompts: list[tuple[str, bool]] = []

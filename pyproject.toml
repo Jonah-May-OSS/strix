@@ -73,7 +73,7 @@ dev = [
 asyncio_mode = "auto"
 
 [tool.uv]
-# Rebuild editable installs when either native package changes.
+# Rebuild editable installs when a native package changes.
 cache-keys = [
   { file = "pyproject.toml" },
   { file = "scripts/tui_sidecar_hook.py" },
@@ -85,6 +85,12 @@ cache-keys = [
   { file = "strix/telemetry/Cargo.lock" },
   { file = "strix/telemetry/build.rs" },
   { file = "strix/telemetry/src/**/*.rs" },
+  { file = "strix/interface/terminal_text/Cargo.toml" },
+  { file = "strix/interface/terminal_text/Cargo.lock" },
+  { file = "strix/interface/terminal_text/build.rs" },
+  { file = "strix/interface/terminal_text/src/**/*.rs" },
+  { file = "reporting/src/local/terminal.rs" },
+  { file = "reporting/src/local/session_display.rs" },
 ]
 # Supply-chain cooldown: resolve only distributions that have been on the index for
 # at least 5 days, so a poisoned release (litellm 1.107.0, 2026-10-21) is never
@@ -101,6 +107,7 @@ packages = ["strix"]
 exclude = [
   "strix/report/**",
   "strix/telemetry/**",
+  "strix/interface/terminal_text/**",
   "strix/interface/viewer/static/**",
   "strix/interface/viewer/frontend",
   "strix/interface/viewer/frontend/**",

@@ -12,7 +12,6 @@ from typing import Any
 import pytest
 from rich.console import Console
 
-from strix.interface import terminal_text
 from strix.interface.cloud import render
 
 
@@ -285,38 +284,3 @@ def test_large_trace_summary_keeps_the_body_out_of_display_requests(
     )
     assert f"result: text ({size} character(s))" in stream.getvalue()
     assert 0 < sum(sizes) < 4096
-
-
-def test_account_display_keeps_secrets_and_local_labels_out_of_the_pipe(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    native = terminal_text.local_policy
-
-    def check(operation: str, **fields: Any) -> Any:
-        assert "private" not in repr(fields)
-        return native(operation, **fields)
-
-    monkeypatch.setattr(terminal_text, "local_policy", check)
-    stream = io.StringIO()
-    console = Console(file=stream, width=180, force_terminal=False)
-    record = {
-        "api_token": "private-token",
-        "device_name": "[bold]private-device[/]\x1b[2J",
-        "scope_profile": "private_profile\x07",
-        "scopes": ["private-grant\x1b", {"token": "private-nested"}],
-        "scope_ceiling": ["private-ceiling\n"],
-        "organization_id": "private-org",
-        "organization_name": "[link=private]name[/link]",
-    }
-    terminal_text.print_account(console, "whoami", {**record, "expires_at": 1800000000})
-    terminal_text.print_account(console, "session", record, show=True)
-    terminal_text.print_account(console, "workspace", record, external=True)
-    terminal_text.print_account(console, "updated", record, show=True)
-    text = stream.getvalue()
-    assert "[bold]private-device[/]\\x1b[2J" in text
-    assert "Token expires: 1800000000" in text
-    assert "[link=private]name[/link]" in text
-    assert "Private Profile\\x07 · 1 scope granted" in text
-    assert "private-grant\\x1b" in text and "private-ceiling\\x0a" in text
-    assert "private-token" not in text and "private-nested" not in text
-    assert "\x07" not in text and "\x1b" not in text

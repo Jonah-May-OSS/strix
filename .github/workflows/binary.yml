@@ -9,6 +9,7 @@ on:
       - reporting/**
       - strix/report/**
       - strix/telemetry/**
+      - strix/interface/terminal_text/**
       - strix/interface/viewer/static/**
       - scripts/**
       - strix/interface/tui/**
@@ -24,6 +25,7 @@ on:
       - reporting/**
       - strix/report/**
       - strix/telemetry/**
+      - strix/interface/terminal_text/**
       - strix/interface/viewer/static/**
       - scripts/**
       - strix/interface/tui/**
