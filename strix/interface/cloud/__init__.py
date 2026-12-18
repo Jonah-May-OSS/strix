@@ -13,9 +13,16 @@ import sys
 
 from rich.console import Console
 
+from strix.interface import display
 from strix.interface.cloud.render import json_mode
-from strix.interface.cloud.spec import DEFAULT_VERBS, GROUP_HELP, SPEC
+from strix.interface.cloud.spec import DEFAULT_VERBS, SPEC
+from strix.interface.cloud.spec import GROUP_HELP as GROUP_HELP
 from strix.interface.terminal_text import terminal_markup
+
+
+_print_usage = display._print_usage
+_print_usage_json = display._print_usage_json
+_print_verbs = display._print_verbs
 
 
 _USAGE_HEADER = """[bold]Usage:[/] strix cloud <command> [arguments]
@@ -131,43 +138,3 @@ def _run_session(_console: Console, group: str, rest: list[str]) -> int:
         "whoami": ["status", *rest],
     }
     return run_login(session_argv[group])
-
-
-def _print_usage(console: Console) -> None:
-    console.print(_USAGE_HEADER)
-    for group in SPEC:
-        console.print(f"  {group:<14}{GROUP_HELP.get(group, '')}")
-    console.print(_USAGE_FOOTER)
-
-
-def _print_verbs(
-    console: Console, group: str, *, as_json: bool = False, error: str | None = None
-) -> None:
-    if as_json:
-        verbs: list[dict[str, str]] = [
-            {"name": verb, "help": command.help} for verb, command in SPEC[group].items()
-        ]
-        if group == "workspaces":
-            verbs.append({"name": "use", "help": "Switch the stored token to another workspace."})
-        payload: dict[str, object] = {
-            "command": f"strix cloud {group}",
-            "verbs": verbs,
-        }
-        if error:
-            payload["error"] = error
-        sys.stdout.write(json.dumps(payload, indent=2) + "\n")
-        return
-    console.print(f"[bold]strix cloud {group}[/] verbs:")
-    for verb, cmd in SPEC[group].items():
-        console.print(f"  {verb:<28}{cmd.help}")
-    if group == "workspaces":
-        console.print(f"  {'use':<28}Switch the stored token to another workspace.")
-
-
-def _print_usage_json() -> None:
-    payload = {
-        "command": "strix cloud",
-        "session_commands": ["login", "logout", "whoami", "session", "credits"],
-        "resource_commands": [{"name": group, "help": GROUP_HELP.get(group, "")} for group in SPEC],
-    }
-    sys.stdout.write(json.dumps(payload, indent=2) + "\n")

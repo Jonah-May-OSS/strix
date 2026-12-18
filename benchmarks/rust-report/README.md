@@ -667,3 +667,19 @@ captured stdout, and both versions returned the same data.
 The listing used the same local reporter for both adapters. The status
 test excluded worker and network latency. Neither measurement showed a
 speedup.
+
+### Terminal transcript and display projection
+
+On Windows with CPython 3.14.6, compare the Python modules from `3bbc3ac8`
+and the release bindings. Values are median microseconds per operation over
+seven alternating batches of 100 operations. The transcript check compared
+the cursor and event IDs. The item check compared complete projected rows.
+
+| Operation | Python | Rust binding |
+| --- | ---: | ---: |
+| Create a rolling transcript, add 100 user messages and read the last 10 changes | 187.01 | 193.58 |
+| Project 100 short chat rows through a warm worker | 531.11 | 552.09 |
+
+Both measurements include Python object creation. The item measurement
+also includes serialization and local pipe traffic. Both adapters were
+slightly slower in this run.

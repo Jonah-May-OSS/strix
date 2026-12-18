@@ -18,9 +18,14 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.text import Text
 
-from strix.interface import terminal_text
+from strix.interface import display, terminal_text
 from strix.telemetry import report_error
 from strix.utils.api_spec import detect_spec_format
+
+
+_slugify_for_run_name = display._slugify_for_run_name
+process_pull_line = display.process_pull_line
+update_layer_status = display.update_layer_status
 
 
 logger = logging.getLogger(__name__)
@@ -30,15 +35,6 @@ format_vulnerability_report = terminal_text.format_vulnerability_report
 is_subscription_run = terminal_text.is_subscription_run
 build_final_stats_text = terminal_text.build_final_stats_text
 build_live_stats_text = terminal_text.build_live_stats_text
-
-
-def _slugify_for_run_name(text: str, max_length: int = 32) -> str:
-    text = text.lower().strip()
-    text = re.sub(r"[^a-z0-9]+", "-", text)
-    text = text.strip("-")
-    if len(text) > max_length:
-        text = text[:max_length].rstrip("-")
-    return text or "pentest"
 
 
 def _derive_target_label_for_run_name(targets_info: list[dict[str, Any]] | None) -> str:  # noqa: PLR0911
@@ -1209,47 +1205,6 @@ def image_exists(client: Any, image_name: str) -> bool:
         return False
     else:
         return True
-
-
-def update_layer_status(layers_info: dict[str, str], layer_id: str, layer_status: str) -> None:
-    if "Pull complete" in layer_status or "Already exists" in layer_status:
-        layers_info[layer_id] = "✓"
-    elif "Downloading" in layer_status:
-        layers_info[layer_id] = "↓"
-    elif "Extracting" in layer_status:
-        layers_info[layer_id] = "📦"
-    elif "Waiting" in layer_status:
-        layers_info[layer_id] = "⏳"
-    else:
-        layers_info[layer_id] = "•"
-
-
-def process_pull_line(
-    line: dict[str, Any], layers_info: dict[str, str], status: Any, last_update: str
-) -> str:
-    if "id" in line and "status" in line:
-        layer_id = line["id"]
-        update_layer_status(layers_info, layer_id, line["status"])
-
-        completed = sum(1 for v in layers_info.values() if v == "✓")
-        total = len(layers_info)
-
-        if total > 0:
-            update_msg = f"[bold cyan]Progress: {completed}/{total} layers complete"
-            if update_msg != last_update:
-                status.update(update_msg)
-                return update_msg
-
-    elif "status" in line and "id" not in line:
-        global_status = line["status"]
-        if "Pulling from" in global_status:
-            status.update("[bold cyan]Fetching image manifest...")
-        elif "Digest:" in global_status:
-            status.update("[bold cyan]Verifying image...")
-        elif "Status:" in global_status:
-            status.update("[bold cyan]Finalizing...")
-
-    return last_update
 
 
 def validate_config_file(config_path: str) -> Path:

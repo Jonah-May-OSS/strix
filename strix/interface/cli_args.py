@@ -11,6 +11,7 @@ from typing import cast
 from strix.config import apply_config_override
 from strix.config.settings import DEFAULT_MAX_TURNS
 from strix.core.paths import RUNS_DIR_NAME, run_dir_for, runtime_state_dir
+from strix.interface import display
 from strix.interface.resume_picker import list_run_summaries
 from strix.interface.scan_setup import attach_workspace_mount, build_targets_info
 from strix.interface.update_check import self_update
@@ -23,17 +24,12 @@ from strix.interface.utils import (
 from strix.skills import SKILLS_DIR_ENV, env_skill_dirs, validate_requested_skills
 
 
+get_version = display.get_version
+resume_run_list_message = display.resume_run_list_message
+
+
 # Severities ``--fail-on`` accepts, most severe first.
 FAIL_ON_SEVERITIES = ("critical", "high", "medium", "low", "info")
-
-
-def get_version() -> str:
-    try:
-        from importlib.metadata import version
-
-        return version("strix-agent")
-    except Exception:
-        return "unknown"
 
 
 def _positive_budget(value: str) -> float:
@@ -463,22 +459,6 @@ def terminal_attached() -> bool:
 
 class ResumeError(ValueError):
     """A prior run cannot be resumed as recorded; the message names why."""
-
-
-def resume_run_list_message(lead: str) -> str:
-    """``lead`` followed by the runs that ``--resume <name>`` would accept."""
-    runs = list_run_summaries()
-    if not runs:
-        return f"{lead} There are no runs in ./{RUNS_DIR_NAME}."
-    name_width = max(len(run.run_name) for run in runs)
-    status_width = max(len(run.status) for run in runs)
-    lines = [f"{lead} Runs in ./{RUNS_DIR_NAME}:"]
-    lines.extend(
-        f"  {run.run_name:<{name_width}}  {run.status:<{status_width}}  "
-        f"{run.started_at[:19]:<19}  {run.target}".rstrip()
-        for run in runs
-    )
-    return "\n".join(lines)
 
 
 def parse_skill_names(raw: str | None) -> list[str]:

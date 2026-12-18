@@ -71,6 +71,7 @@ class CustomBuildHook(BuildHookInterface):  # type: ignore[type-arg]
             "interface/viewer/native",
             "interface/tui",
             "interface/tui/backend",
+            "interface/tui/live_view",
         ):
             built, extension = _build_bindings(root, cargo, package)
             if version != "editable":

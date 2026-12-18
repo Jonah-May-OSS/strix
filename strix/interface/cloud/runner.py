@@ -26,6 +26,7 @@ from rich.console import Console
 from rich.markup import escape
 
 import strix.interface.cloud.http as http  # noqa: PLR0402
+from strix.interface import display
 from strix.interface.cloud.arguments import CloudArgumentParser
 from strix.interface.cloud.billing import run_topup
 from strix.interface.cloud.render import emit, json_mode
@@ -37,6 +38,10 @@ from strix.interface.url_safety import is_safe_web_url
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
+
+
+_emit_error = display._emit_error
+_emit_interrupted = display._emit_interrupted
 
 
 _PLACEHOLDER = re.compile(r"\{([^{}]+)\}")
@@ -1018,39 +1023,6 @@ def _response_chunks(response: Any) -> Iterator[bytes]:
     content = getattr(response, "content", b"")
     if content:
         yield bytes(content)
-
-
-def _emit_error(
-    console: Console, exc: http.CloudError, *, as_json: bool, to_stderr: bool = False
-) -> None:
-    if as_json:
-        raw_payload: Any = exc.payload
-        error_payload = cast("dict[str, Any]", raw_payload)
-        if isinstance(raw_payload, dict):
-            payload = dict(error_payload)
-            payload.setdefault("error", str(exc))
-            if payload.get("detail") == payload.get("error"):
-                payload.pop("detail", None)
-        else:
-            payload = {"error": str(exc)}
-            if exc.payload is not None:
-                payload["detail"] = exc.payload
-        if exc.next_step:
-            payload["next_step"] = exc.next_step
-        sys.stdout.write(json.dumps(payload, indent=2, default=str) + "\n")
-        return
-    target = Console(stderr=True) if to_stderr else console
-    target.print(f"[red]Error:[/] {escape(sanitize_terminal_text(exc))}")
-    if exc.next_step:
-        target.print(f"[yellow]Next step:[/] {escape(sanitize_terminal_text(exc.next_step))}")
-
-
-def _emit_interrupted(console: Console, *, as_json: bool, to_stderr: bool) -> None:
-    if as_json and not to_stderr:
-        sys.stdout.write(json.dumps({"error": "Interrupted.", "interrupted": True}) + "\n")
-        return
-    target = Console(stderr=True) if to_stderr else console
-    target.print("[yellow]Interrupted.[/]")
 
 
 def _created_id(created: Any) -> str | None:

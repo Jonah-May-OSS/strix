@@ -8,6 +8,12 @@ use pyo3::{
 #[path = "../../../reporting/src/local/links.rs"]
 mod links;
 mod notices;
+#[macro_use]
+#[path = "../shared/api.rs"]
+mod api;
+mod cloud_display;
+mod display;
+mod panels;
 
 #[pyfunction(signature=(value, *, trusted_origin=None, require_trusted_origin=false))]
 fn is_safe_web_url(
@@ -142,6 +148,7 @@ fn main(py: Python<'_>) -> PyResult<()> {
 fn interface(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
     notices::register(m)?;
+    display::register(m)?;
     m.add_function(wrap_pyfunction!(run_offline, m)?)?;
     m.add_function(wrap_pyfunction!(main, m)?)?;
     m.add("__all__", ["main"])?;

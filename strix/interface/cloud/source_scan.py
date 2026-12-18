@@ -13,6 +13,7 @@ from rich.markup import escape
 import strix.interface.cloud.http as http  # noqa: PLR0402
 from strix.interface.cloud.render import emit
 from strix.interface.cloud.source_upload import prepare_source, remove_bundle
+from strix.interface.display import _format_bytes
 from strix.interface.terminal_text import sanitize_terminal_text
 
 
@@ -393,11 +394,3 @@ def _attach_idempotency_recovery(payload: dict[str, Any], idempotency_key: str |
             "retry_same_request": True,
         }
     )
-
-
-def _format_bytes(value: int) -> str:
-    if value < 1024:
-        return f"{value} B"
-    if value < 1024 * 1024:
-        return f"{value / 1024:.1f} KB"
-    return f"{value / (1024 * 1024):.1f} MB"

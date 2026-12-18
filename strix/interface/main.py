@@ -8,14 +8,12 @@ import asyncio
 import contextlib
 import logging
 import sys
-from pathlib import Path
 
 from rich.console import Console
-from rich.panel import Panel
-from rich.text import Text
 
-from strix.config import codex, load_settings, persist_current
+from strix.config import load_settings, persist_current
 from strix.core.paths import RUNS_DIR_NAME, run_dir_for
+from strix.interface import display
 from strix.interface.cli_args import (
     ResumeError,
     load_resume_state,
@@ -47,13 +45,18 @@ from strix.interface.update_check import (
     restart_after_update,
     start_background_check,
 )
-from strix.interface.utils import (
-    build_final_stats_text,
-)
 from strix.llm.warmup import start_import_warmup, wait_for_import_warmup
 from strix.report.writer import findings_fail_build
 from strix.telemetry import posthog, report_error, scarf, set_scan_phase
 from strix.telemetry.logging import setup_console_logging
+
+
+_exception_messages = display._exception_messages
+_print_cli_error = display._print_cli_error
+_print_error_panel = display._print_error_panel
+_print_model_connection_error = display._print_model_connection_error
+_subscription_error_hint = display._subscription_error_hint
+display_completion_message = display.display_completion_message
 
 
 logger = logging.getLogger(__name__)
@@ -67,46 +70,6 @@ Additional commands:
   strix view [RUN]         View a completed or running scan
   strix completions SHELL  Generate zsh, bash, or fish tab completion
 """
-
-
-def _exception_messages(exc: BaseException) -> tuple[str, ...]:
-    messages: list[str] = []
-    seen: set[int] = set()
-    stack: list[BaseException] = [exc]
-    while stack:
-        current = stack.pop()
-        if id(current) in seen:
-            continue
-        seen.add(id(current))
-        messages.append(str(current))
-        if current.__cause__ is not None:
-            stack.append(current.__cause__)
-        if current.__context__ is not None:
-            stack.append(current.__context__)
-    return tuple(messages)
-
-
-def _subscription_error_hint(exc: BaseException) -> str | None:
-    """Return an actionable hint for a known ChatGPT-subscription error, or None."""
-    if not codex.subscription_model(load_settings().llm.model):
-        return None
-    joined = " ".join(_exception_messages(exc)).lower()
-    if "not supported when using codex with a chatgpt account" in joined:
-        return (
-            "This model isn't available on your ChatGPT subscription. "
-            "Set STRIX_LLM to a model your plan includes (e.g. chatgpt/gpt-5.4)."
-        )
-    if (
-        "error code: 401" in joined
-        or "http 401" in joined
-        or "unauthorized" in joined
-        or "invalid_grant" in joined
-    ):
-        return (
-            "Your ChatGPT sign-in has expired or was revoked. Sign in again:\n"
-            "  strix auth login chatgpt"
-        )
-    return None
 
 
 async def warm_up_llm() -> None:
@@ -130,29 +93,7 @@ async def warm_up_llm() -> None:
             and not is_known_openai_bare_model(raw_model)
             and not llm.api_base
         ):
-            warn_text = Text()
-            warn_text.append("UNKNOWN MODEL NAME", style="bold yellow")
-            warn_text.append("\n\n", style="white")
-            warn_text.append(f"'{raw_model}'", style="bold cyan")
-            warn_text.append(
-                " is not a known OpenAI model. Bare names route to OpenAI by default.\n"
-                "If you meant a non-OpenAI provider, use the '",
-                style="white",
-            )
-            warn_text.append("<provider>/<model>", style="bold cyan")
-            warn_text.append(
-                "' form, e.g. 'anthropic/claude-opus-4-7', 'deepseek/deepseek-v4-pro'.",
-                style="white",
-            )
-            console.print(
-                Panel(
-                    warn_text,
-                    title="[bold white]STRIX",
-                    title_align="left",
-                    border_style="yellow",
-                    padding=(1, 2),
-                ),
-            )
+            console.print(display.unknown_model_panel(raw_model))
             sys.exit(1)
 
         await preflight_model_connection(raw_model, settings=settings)
@@ -183,146 +124,6 @@ async def warm_up_llm() -> None:
     except Exception as exc:
         logger.debug("LLM warm-up failed", exc_info=True)
         raise ModelConnectionError(raw_model, exc) from exc
-
-
-def display_completion_message(args: argparse.Namespace, results_path: Path) -> None:
-    from strix.report.state import get_global_report_state
-
-    console = Console()
-    report_state = get_global_report_state()
-
-    scan_completed = False
-    if report_state:
-        scan_completed = report_state.run_record.get("status") == "completed"
-
-    completion_text = Text()
-    if scan_completed:
-        completion_text.append("Penetration test completed", style="bold #22c55e")
-    else:
-        completion_text.append("SESSION ENDED", style="bold #eab308")
-
-    target_text = Text()
-    target_text.append("Target", style="dim")
-    target_text.append("  ")
-    if len(args.targets_info) == 1:
-        target_text.append(args.targets_info[0]["original"], style="bold white")
-    else:
-        target_text.append(f"{len(args.targets_info)} targets", style="bold white")
-        for target_info in args.targets_info:
-            target_text.append("\n        ")
-            target_text.append(target_info["original"], style="white")
-
-    stats_text = build_final_stats_text(report_state)
-
-    panel_parts: list[Text | str] = [completion_text, "\n\n", target_text]
-
-    if stats_text.plain:
-        panel_parts.extend(["\n", stats_text])
-
-    results_text = Text()
-    results_text.append("\n")
-    results_text.append("Output", style="dim")
-    results_text.append("  ")
-    results_text.append(str(results_path), style="#60a5fa")
-    panel_parts.extend(["\n", results_text])
-
-    view_text = Text()
-    view_text.append("\n")
-    view_text.append("View", style="dim")
-    view_text.append("    ")
-    view_text.append(f"strix view {args.run_name}", style="#22c55e")
-    panel_parts.extend(["\n", view_text])
-
-    if not scan_completed:
-        resume_text = Text()
-        resume_text.append("\n")
-        resume_text.append("Resume", style="dim")
-        resume_text.append("  ")
-        resume_text.append(f"strix --resume {args.run_name}", style="#22c55e")
-        panel_parts.extend(["\n", resume_text])
-
-    panel_content = Text.assemble(*panel_parts)
-
-    border_style = "#22c55e" if scan_completed else "#eab308"
-
-    panel = Panel(
-        panel_content,
-        title="[bold white]STRIX",
-        title_align="left",
-        border_style=border_style,
-        padding=(1, 2),
-    )
-
-    console.print("\n")
-    console.print(panel)
-    console.print()
-    console.print(
-        "[#60a5fa]strix.ai[/]  [dim]·[/]  "
-        "[#60a5fa]docs.strix.ai[/]  [dim]·[/]  "
-        "[#60a5fa]discord.gg/strix-ai[/]"
-    )
-    if not args.non_interactive:
-        console.print(
-            "[dim]Run a pentest in Strix Cloud[/]  [#60a5fa]app.strix.ai[/]  [dim]·[/]  "
-            "[dim]Enterprise[/]  [#60a5fa]strix.ai/demo[/]"
-        )
-    console.print()
-    if not args.non_interactive:
-        notify_update(console)
-
-
-def _print_error_panel(title: str, message: str) -> None:
-    console = Console()
-    error_text = Text()
-    error_text.append(title, style="bold red")
-    error_text.append("\n\n", style="white")
-    error_text.append(message, style="white")
-    panel = Panel(
-        error_text,
-        title="[bold white]STRIX",
-        title_align="left",
-        border_style="red",
-        padding=(1, 2),
-    )
-    console.print("\n")
-    console.print(panel)
-    console.print()
-
-
-def _print_model_connection_error(exc: BaseException) -> None:
-    console = Console()
-    error_text = Text()
-    sub_hint = _subscription_error_hint(exc)
-    if sub_hint is not None:
-        border_style = "yellow"
-        error_text.append("MODEL NOT AVAILABLE ON SUBSCRIPTION", style="bold yellow")
-        error_text.append("\n\n", style="white")
-        error_text.append(f"{sub_hint}\n", style="white")
-        error_text.append(f"\nDetails: {exc}", style="dim white")
-    else:
-        border_style = "red"
-        error_text.append("LLM CONNECTION FAILED", style="bold red")
-        error_text.append("\n\n", style="white")
-        error_text.append("Could not establish connection to the language model.\n", style="white")
-        error_text.append("Please check your configuration and try again.\n", style="white")
-        error_text.append(f"\nError: {exc}", style="dim white")
-
-    panel = Panel(
-        error_text,
-        title="[bold white]STRIX",
-        title_align="left",
-        border_style=border_style,
-        padding=(1, 2),
-    )
-    console.print("\n")
-    console.print(panel)
-    console.print()
-
-
-def _print_cli_error(message: str) -> None:
-    Console(stderr=True, soft_wrap=True).print(
-        f"strix: error: {message}", markup=False, highlight=False
-    )
 
 
 HEADLESS_HINT = "If Strix runs without a terminal (CI, nohup, pipes), pass -n to run headless."

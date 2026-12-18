@@ -2,6 +2,29 @@
 #[path = "../../../shared/api.rs"]
 mod api;
 use api::*;
+mod projection;
+mod protocol;
+
+#[pyfunction(name = "__getattr__")]
+fn live_export<'p>(py: Python<'p>, name: &str) -> PyResult<Obj<'p>> {
+    let key = match name {
+        "TuiLiveView" => "_RollingView",
+        "BaseLiveView" => "TuiLiveView",
+        _ => return Err(pyo3::exceptions::PyAttributeError::new_err(name.to_owned())),
+    };
+    py.import("strix.interface.tui.live_view")?.getattr(key)
+}
+
+fn register(m: &Module<'_>, name: &str, init: fn(&Module<'_>) -> PyResult<()>) -> PyResult<()> {
+    let py = m.py();
+    let full = format!("strix.interface.tui.backend.{name}");
+    let module = PyModule::new(py, &full)?;
+    init(&module)?;
+    py.import("sys")?
+        .getattr("modules")?
+        .set_item(full, &module)?;
+    m.add(name, module)
+}
 
 #[pyfunction]
 fn __getattr__<'p>(py: Python<'p>, name: &str) -> PyResult<Obj<'p>> {
@@ -15,6 +38,11 @@ fn __getattr__<'p>(py: Python<'p>, name: &str) -> PyResult<Obj<'p>> {
 
 #[pymodule(gil_used = true)]
 fn backend(m: &Module<'_>) -> PyResult<()> {
+    register(m, "protocol", protocol::register)?;
+    register(m, "projection", projection::register)?;
+    register(m, "live_view", |sub| {
+        sub.add_function(wrap_pyfunction!(live_export, sub)?)
+    })?;
     m.add_function(wrap_pyfunction!(__getattr__, m)?)?;
     m.setattr(
         "__all__",
