@@ -348,7 +348,8 @@ fn display_pipe_reuses_worker_and_denies_file_operations() -> Result<()> {
     assert_eq!(values[1]["slot"], 0);
     assert_eq!(values[1]["kind"], "schedule");
     assert!(display(
-        br#"{"operation":"private","path":"bad","text":"bad"}"#.as_slice(),
+        br#"{"operation":"profile","path":"/platform-auth.json","data":{"action":"read"}}"#
+            .as_slice(),
         Vec::new()
     )
     .is_err());
@@ -363,4 +364,148 @@ fn callback_is_offline_and_waits_for_terminal_confirmation() {
     assert!(!page.contains("<script"));
     assert!(!page.contains("signed in"));
     assert!(page.contains("check whether sign-in succeeded"));
+}
+
+#[test]
+fn subscription_lifecycle_preserves_other_providers() -> Result<()> {
+    use profiles::{apply, Action::*};
+    let dir = temp();
+    let path = dir.join("nested/subscription-auth.json");
+    assert_eq!(apply(&path, Read)?, Value::Null);
+    assert!(!dir.exists());
+    let record =
+        json!({"type":"oauth","access":"a","refresh":"r","account_id":"example","expires_at":123});
+    apply(
+        &path,
+        Save {
+            record: record.as_object().unwrap().clone(),
+        },
+    )?;
+    assert_eq!(apply(&path, Read)?["record"], record);
+    apply(&path, Remove)?;
+    apply(&path, Remove)?;
+    assert!(!path.exists());
+    let sibling = json!({"other":{"name":"Résumé"}});
+    fs::write(&path, sibling.to_string())?;
+    apply(
+        &path,
+        Save {
+            record: record.as_object().unwrap().clone(),
+        },
+    )?;
+    assert_eq!(apply(&path, Read)?["record"], record);
+    apply(&path, Remove)?;
+    assert_eq!(serde_json::from_slice::<Value>(&fs::read(&path)?)?, sibling);
+    for incomplete in [
+        json!({"type":"oauth","access":"a"}),
+        json!({"type":"other","refresh":"r","access":"a","account_id":"x"}),
+        json!({"type":"oauth","access":42,"refresh":"r","account_id":"x"}),
+    ] {
+        apply(
+            &path,
+            Save {
+                record: incomplete.as_object().unwrap().clone(),
+            },
+        )?;
+        assert_eq!(apply(&path, Read)?, Value::Null);
+    }
+    fs::write(&path, "{")?;
+    assert!(apply(
+        &path,
+        Save {
+            record: Default::default()
+        }
+    )
+    .is_err());
+    assert_eq!(fs::read_to_string(&path)?, "{");
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn platform_profile_is_private_and_rejects_invalid_records() -> Result<()> {
+    use profiles::{apply, Action::*};
+    let dir = temp();
+    let path = dir.join("platform-auth.json");
+    for version in [1, 2] {
+        let record = json!({"api_token":"example","version":version,"local_error":"metadata"});
+        apply(
+            &path,
+            Save {
+                record: record.as_object().unwrap().clone(),
+            },
+        )?;
+        assert_eq!(apply(&path, Read)?["record"], record);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&path)?.permissions().mode() & 0o777, 0o600);
+        }
+    }
+    for bad in ["{", "[]", "null", "{}", r#"{"api_token":""}"#] {
+        fs::write(&path, bad)?;
+        assert_eq!(apply(&path, Read)?, Value::Null);
+    }
+    apply(&path, Remove)?;
+    apply(&path, Remove)?;
+    assert!(!path.exists());
+    fs::create_dir(&path)?;
+    let mut out = Vec::new();
+    let request = json!({"operation":"profile","path":path,"data":{"action":"save","record":{"api_token":"private payload"}}});
+    run(request.to_string().as_bytes(), &mut out)?;
+    let error = String::from_utf8(out)?;
+    assert!(error.contains("local_error"));
+    assert!(!error.contains("private payload"));
+    assert_eq!(fs::read_dir(&dir)?.count(), 1);
+    assert!(apply(&dir.join("unrelated"), Remove).is_err());
+    assert!(apply(std::path::Path::new("platform-auth.json"), Read).is_err());
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn only_one_process_can_claim_the_first_run_marker() -> Result<()> {
+    let home = temp();
+    let dir = home.join(".strix");
+    assert!(private::first_run(&home).is_err());
+    let winners = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..12)
+            .map(|_| scope.spawn(|| private::first_run(&dir).unwrap()))
+            .collect();
+        workers
+            .into_iter()
+            .map(|w| w.join().unwrap())
+            .filter(|&v| v)
+            .count()
+    });
+    assert_eq!(winners, 1);
+    fs::write(dir.join(".seen"), "existing")?;
+    assert!(!private::first_run(&dir)?);
+    assert_eq!(fs::read_to_string(dir.join(".seen"))?, "existing");
+    fs::remove_dir_all(home)?;
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn profiles_do_not_follow_symlinks() -> Result<()> {
+    use profiles::{apply, Action::*};
+    let dir = temp();
+    fs::create_dir(&dir)?;
+    let path = dir.join("platform-auth.json");
+    let other = dir.join("other");
+    fs::write(&other, r#"{"api_token":"other"}"#)?;
+    std::os::unix::fs::symlink(&other, &path)?;
+    assert_eq!(apply(&path, Read)?, Value::Null);
+    assert!(apply(
+        &path,
+        Save {
+            record: Default::default()
+        }
+    )
+    .is_err());
+    assert!(apply(&path, Remove).is_err());
+    assert!(path.is_symlink());
+    fs::remove_dir_all(dir)?;
+    Ok(())
 }

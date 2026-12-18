@@ -29,7 +29,7 @@ from strix.config import load_settings
 from strix.interface.terminal_text import sanitize_terminal_text
 from strix.interface.url_safety import is_safe_web_url
 from strix.interface.viewer.native import executable, run_native
-from strix.utils.secret_files import write_secret_text
+from strix.utils.local_policy import profile
 
 
 AUTH_PATH = Path.home() / ".strix" / "platform-auth.json"
@@ -87,27 +87,16 @@ def read_or_create_identity(*, device_name: str | None = None) -> dict[str, str]
 
 
 def read_record() -> dict[str, Any] | None:
-    try:
-        data = json.loads(AUTH_PATH.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return None
-    if not isinstance(data, dict):
-        return None
-    record = cast("dict[str, Any]", data)
-    if not record.get("api_token"):
-        return None
-    return record
+    return profile(AUTH_PATH, "read")
 
 
 def save_record(record: dict[str, Any]) -> None:
-    write_secret_text(AUTH_PATH, json.dumps(record, indent=2))
+    profile(AUTH_PATH, "save", record=record)
 
 
 def logout() -> bool:
     try:
-        AUTH_PATH.unlink()
-    except FileNotFoundError:
-        return True
+        profile(AUTH_PATH, "remove")
     except OSError:
         return False
     return True

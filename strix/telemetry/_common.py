@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import platform
 import sys
+import threading
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any, cast
@@ -13,6 +14,7 @@ logger = logging.getLogger(__name__)
 
 SESSION_ID: str = uuid4().hex[:16]
 
+_FIRST_RUN_LOCK = threading.Lock()
 _FIRST_RUN_CACHED: bool | None = None
 
 
@@ -26,19 +28,14 @@ def get_version() -> str:
 
 def is_first_run() -> bool:
     global _FIRST_RUN_CACHED  # noqa: PLW0603
-    if _FIRST_RUN_CACHED is not None:
+    from strix.utils.local_policy import local_policy  # noqa: PLC0415
+
+    with _FIRST_RUN_LOCK:
+        if _FIRST_RUN_CACHED is None:
+            _FIRST_RUN_CACHED = (
+                local_policy("first_run", directory=str(Path.home() / ".strix")) is True
+            )
         return _FIRST_RUN_CACHED
-    marker = Path.home() / ".strix" / ".seen"
-    if marker.exists():
-        _FIRST_RUN_CACHED = False
-        return False
-    try:
-        marker.parent.mkdir(parents=True, exist_ok=True)
-        marker.touch()
-    except Exception:  # noqa: BLE001, S110
-        pass  # nosec B110
-    _FIRST_RUN_CACHED = True
-    return True
 
 
 def base_props() -> dict[str, Any]:

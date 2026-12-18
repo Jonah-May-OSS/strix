@@ -132,34 +132,13 @@ def test_account_id_from_jwt() -> None:
     assert codex._account_id_from_jwt("") is None
 
 
-def test_store_roundtrip_and_logout() -> None:
-    assert codex.read_record() is None
-    assert codex.is_authenticated() is False
-
-    codex.save_record(
-        {
-            "type": "oauth",
-            "provider": "codex",
-            "access": _fake_jwt("acct-42"),
-            "refresh": "r1",
-            "account_id": "acct-42",
-            "expires_at": time.time() + 3600,
-        }
-    )
-    record = codex.read_record()
-    assert record is not None
-    assert record["account_id"] == "acct-42"
-    assert codex.is_authenticated() is True
-
+def test_subscription_store_bridge(_tmp_store: Path) -> None:
+    record = {"type": "oauth", "access": "a", "refresh": "r", "account_id": "example"}
+    codex.save_record(record)
+    assert codex.is_authenticated()
+    assert codex.read_record() == record
     codex.logout()
-    assert codex.read_record() is None
-    codex.logout()  # no-op when already gone
-
-
-def test_read_record_rejects_incomplete_records() -> None:
-    codex.save_record({"type": "oauth", "access": "a"})  # missing refresh/account
-    assert codex.read_record() is None
-    assert codex.is_authenticated() is False
+    assert not _tmp_store.exists()
 
 
 def test_get_valid_token_returns_stored_when_fresh(monkeypatch: pytest.MonkeyPatch) -> None:

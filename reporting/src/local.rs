@@ -8,6 +8,7 @@ mod layout;
 mod links;
 mod presentation;
 mod private;
+mod profiles;
 mod wallet;
 use crate::Result;
 use serde::Deserialize;
@@ -30,9 +31,12 @@ enum Request {
     Settings {
         data: config::Settings,
     },
-    Private {
+    FirstRun {
+        directory: PathBuf,
+    },
+    Profile {
         path: PathBuf,
-        text: String,
+        data: profiles::Action,
     },
     Link {
         value: String,
@@ -98,8 +102,9 @@ pub fn run(input: impl Read, output: impl Write) -> Result<()> {
         Request::Settings { data } => data
             .resolve()
             .unwrap_or_else(|e| json!({"local_error":e.to_string()})),
-        Request::Private { path, text } => match private::write(&path, text.as_bytes()) {
-            Ok(()) => Value::Null,
+        Request::FirstRun { directory } => json!(private::first_run(&directory).unwrap_or(false)),
+        Request::Profile { path, data } => match profiles::apply(&path, data) {
+            Ok(reply) => reply,
             Err(e) => json!({"local_error":e.to_string()}),
         },
         Request::Link {

@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 from strix.interface.viewer import session
-from strix.telemetry import events, posthog, scarf
+from strix.telemetry import _common, events, posthog, scarf
 
 
 @pytest.fixture
@@ -122,3 +122,15 @@ def test_standalone_viewer_passes_only_startup_context(
     else:
         assert config["analytics"] is None
     assert not calls
+
+
+def test_marker_is_cached_across_destinations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(_common, "_FIRST_RUN_CACHED", None)
+    assert _common.is_first_run()
+    assert (tmp_path / ".strix" / ".seen").is_file()
+    assert _common.is_first_run()
+    monkeypatch.setattr(_common, "_FIRST_RUN_CACHED", None)
+    assert not _common.is_first_run()

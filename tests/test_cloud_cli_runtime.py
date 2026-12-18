@@ -764,7 +764,7 @@ def test_session_help_is_specific_and_human_whoami_shows_scopes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: Any
 ) -> None:
     monkeypatch.delenv("STRIX_API_TOKEN", raising=False)
-    monkeypatch.setattr(platform_cli, "AUTH_PATH", tmp_path / "auth.json")
+    monkeypatch.setattr(platform_cli, "AUTH_PATH", tmp_path / "platform-auth.json")
     platform_cli.save_record(
         {
             "api_token": "secret",
@@ -786,7 +786,7 @@ def test_non_tty_whoami_and_logout_emit_json(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: Any
 ) -> None:
     monkeypatch.delenv("STRIX_API_TOKEN", raising=False)
-    monkeypatch.setattr(platform_cli, "AUTH_PATH", tmp_path / "auth.json")
+    monkeypatch.setattr(platform_cli, "AUTH_PATH", tmp_path / "platform-auth.json")
     monkeypatch.setattr(sys.stdout, "isatty", lambda: False)
     platform_cli.save_record(
         {

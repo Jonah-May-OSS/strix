@@ -6,9 +6,13 @@ import atexit
 import json
 import os
 import subprocess
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 from strix.interface.viewer.native import _ReportPipe, executable, run_native
+
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 _display = _ReportPipe("display-policy")
@@ -21,7 +25,7 @@ def local_policy(operation: str, **fields: object) -> Any:
         raise FileNotFoundError("Install the matching strix-report or set STRIX_REPORT_BIN")
     try:
         payload = json.dumps({"operation": operation, **fields}, allow_nan=False).encode()
-        if operation in {"settings", "private", "link", "environment", "wallet"}:
+        if operation in {"first_run", "settings", "profile", "link", "environment", "wallet"}:
             response = run_native([str(binary), "local-policy"], payload, timeout=10)
         else:
             response = _display.exchange(binary, payload, timeout=10)
@@ -48,3 +52,10 @@ def process_environment(child: str) -> dict[str, str]:
         elif dest is not None:
             raise ValueError("Invalid environment plan")
     return result
+
+
+def profile(path: Path, action: str, **fields: object) -> dict[str, Any] | None:
+    if action == "read" and not path.exists():
+        return None
+    result = local_policy("profile", path=str(path.absolute()), data={"action": action, **fields})
+    return cast("dict[str, Any]", result["record"]) if result else None
