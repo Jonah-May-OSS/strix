@@ -13,16 +13,18 @@ from typing import Any
 from hatchling.builders.hooks.plugin.interface import BuildHookInterface
 
 
-def _build_bindings(root: Path, cargo: str) -> tuple[Path, str]:
-    crate = root / "strix" / "report"
+def _build_bindings(root: Path, cargo: str, package: str) -> tuple[Path, str]:
+    crate = root / "strix" / package
     target = root / "reporting" / "target" / "bindings"
     extension = "__init__.pyd" if os.name == "nt" else "__init__.abi3.so"
-    library = {"win32": "report.dll", "darwin": "libreport.dylib"}.get(sys.platform, "libreport.so")
+    library = {"win32": f"{package}.dll", "darwin": f"lib{package}.dylib"}.get(
+        sys.platform, f"lib{package}.so"
+    )
     # Linux releases build the extension inside the matching manylinux image.
-    if prebuilt := os.environ.get("STRIX_REPORT_EXTENSION"):
+    if prebuilt := os.environ.get(f"STRIX_{package.upper()}_EXTENSION"):
         built = Path(prebuilt).resolve(strict=True)
         if built.name != library:
-            raise ValueError(f"Expected a native reporting library named {library}")
+            raise ValueError(f"Expected a native {package} library named {library}")
         return built, extension
     env = dict(os.environ, PYO3_PYTHON=sys.executable, PYO3_BUILD_EXTENSION_MODULE="1")
     command = [cargo, "build", "--locked", "--release", "--target-dir", str(target)]
@@ -49,10 +51,12 @@ class CustomBuildHook(BuildHookInterface):  # type: ignore[type-arg]
         cargo = shutil.which("cargo")
         if not cargo:
             raise RuntimeError("Cargo is required to build the native reporting package")
-        built, extension = _build_bindings(root, cargo)
-        if version == "editable":
-            # Editable installs import the package directly from the source tree.
-            destination = root / "strix" / "report" / extension
+        for package in ("report", "telemetry"):
+            built, extension = _build_bindings(root, cargo, package)
+            if version != "editable":
+                build_data["force_include"][str(built)] = f"strix/{package}/{extension}"
+                continue
+            destination = root / "strix" / package / extension
             if not destination.exists() or destination.read_bytes() != built.read_bytes():
                 staged = destination.with_suffix(f".{os.getpid()}.tmp")
                 try:
@@ -60,9 +64,9 @@ class CustomBuildHook(BuildHookInterface):  # type: ignore[type-arg]
                     staged.replace(destination)
                 finally:
                     staged.unlink(missing_ok=True)
+        if version == "editable":
             return
 
-        build_data["force_include"][str(built)] = f"strix/report/{extension}"
         executable = "strix-tui.exe" if os.name == "nt" else "strix-tui"
         output = root / "build" / "sidecar" / executable
         output.parent.mkdir(parents=True, exist_ok=True)

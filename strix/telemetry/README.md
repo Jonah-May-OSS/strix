@@ -3,7 +3,7 @@
 Set STRIX_TELEMETRY=0 before starting Strix to opt out. Telemetry defaults to enabled.
 Opting out also skips creation of the first-run marker in ~/.strix/.seen.
 
-The [Python adapter](events.py) reads local settings and projects process state into events.
+The [Rust extension](src/events.rs) reads local settings and projects process state into events.
 The [Rust reporter](../../reporting/src/analytics.rs) filters fields and sends them to PostHog
 and Scarf over HTTPS. A random session ID links events within a process. The services
 receive network metadata such as the source IP. Scarf receives fields in the URL query.
@@ -27,3 +27,36 @@ requires hybrid key exchange when STRIX_REQUIRE_PQC=1. Delivery failures are non
 The standalone viewer reads the telemetry preference at launch. Its Rust worker
 queues at most 16 pending events. Events can be dropped when the queue is full
 or when the viewer exits. Viewing a report never waits for analytics delivery.
+
+## Building and testing
+
+The editable install builds this PyO3 package alongside `strix/report`. The extension
+uses the application's logging registry, task-local context variables and settings.
+It loads the delivery transport only when needed.
+
+Follow the [report package setup](../../reporting/README.md#report-package-tests)
+to build the matching worker and configure `PYO3_PYTHON`, `PYTHONPATH` and
+`STRIX_REPORT_BIN`. Then run these commands from the repository root.
+
+```sh
+cargo test --locked --manifest-path strix/telemetry/Cargo.toml -- --test-threads=1
+cargo clippy --locked --manifest-path strix/telemetry/Cargo.toml --all-targets -- -D warnings
+```
+
+The native tests replace delivery with an in-process recorder before enabling events.
+They use temporary directories for run records, logs and the first-run marker.
+
+## Local timings
+
+On Windows with CPython 3.14, the following calls produced identical results
+with the Python implementation at `8b7e08d6` and the release extension. Values
+are median microseconds per call over nine alternating batches of 50,000
+calls per implementation. Both measurements exclude import and worker startup.
+
+| Operation | Python | Rust extension |
+| --- | ---: | ---: |
+| Read analytics context with `STRIX_TELEMETRY=0` | 1.193 | 2.643 |
+| Project a runtime error with an explicit value error cause | 0.436 | 0.831 |
+
+Both calls took longer through the extension. Neither measurement involved
+network delivery.
