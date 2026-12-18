@@ -3516,9 +3516,14 @@ def test_human_detail_preserves_long_prose_beyond_table_cell_limit(
 
 
 def test_human_detail_bounds_extreme_scalar_values() -> None:
-    assert render._detail_cell("x" * 2500).endswith("… [truncated; use --json]")
-    assert len(render._detail_cell("x" * 2500)) == 2000
-    assert render._detail_cell("first\nsecond") == "first\nsecond"
+    stream = io.StringIO()
+    console = Console(file=stream, width=3000, color_system=None, force_terminal=False)
+    render.emit(console, {"description": "x" * 2500, "notes": "first\nsecond"}, as_json=False)
+    output = stream.getvalue()
+    suffix = "… [truncated; use --json]"
+    assert "x" * (2000 - len(suffix)) + suffix in output
+    assert "x" * (2001 - len(suffix)) not in output
+    assert "first" in output and "second" in output and "first\\x0asecond" not in output
 
 
 def test_large_vulnerability_detail_prioritizes_evidence_and_remediation() -> None:

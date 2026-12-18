@@ -69,3 +69,22 @@ def test_machine_output_does_not_start_display_worker(
     )
     render.emit(Console(), {"title": "sample"}, as_json=True)
     assert "sample" in capsys.readouterr().out
+
+
+def test_nested_rendering_keeps_values_local(monkeypatch: pytest.MonkeyPatch) -> None:
+    native = render.local_policy
+
+    def verify(operation: str, **fields: object) -> Any:
+        assert "private prose" not in repr(fields)
+        return native(operation, **fields)
+
+    monkeypatch.setattr(render, "local_policy", verify)
+    assert (
+        render._nested_summary([{"title": "private prose", "severity": "high"}])
+        == "1 item(s)\n- high: private prose"
+    )
+    assert (
+        render._nested_summary({"firstValue": "private prose", "nested": {}})
+        == "first value: private prose\n… 1 more field(s)"
+    )
+    assert render._nested_summary(list(range(13))).endswith("11, … 1 more")

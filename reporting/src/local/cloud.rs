@@ -311,7 +311,7 @@ impl Metrics {
             Self::Group(entries) if path.len() < 4 => {
                 let mut count = 0;
                 for (key, value) in entries {
-                    path.push(key.clone());
+                    path.push(super::format::label(key));
                     count += value.visit(path, rows, limit);
                     path.pop();
                 }

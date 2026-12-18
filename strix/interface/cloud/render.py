@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import json
-import re
 import sys
 from functools import lru_cache
+from itertools import islice
 from typing import TYPE_CHECKING, Any, TypeGuard
 
 from rich.markup import escape
@@ -20,11 +20,9 @@ if TYPE_CHECKING:
 
 
 _MAX_CELL_LENGTH = 60
-_MAX_DETAIL_CELL_LENGTH = 2000
 _MAX_DETAIL_FIELDS = 36
 _MAX_NESTED_PREVIEW = 5
 _NARROW_TABLE_WIDTH = 120
-_CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 
 
 @lru_cache(maxsize=128)
@@ -409,29 +407,22 @@ def _print_table(
     )
     columns = plan["columns"]
     if console.width < _NARROW_TABLE_WIDTH:
-        _print_cards(console, rows, columns, row_numbers=row_numbers)
-        _print_copyable_selectors(console, rows, plan)
-        footer = f"{len(rows)} item(s)."
-        if show_json_hint:
-            footer += " Use --json for the full records."
-        console.print(f"[dim]{footer}[/]")
-        if hint:
-            console.print(f"[dim]{escape(sanitize_terminal_text(hint))}[/]")
-        return
-    table = Table(show_lines=False)
-    if row_numbers:
-        table.add_column("#", justify="right", style="cyan", no_wrap=True)
-    for column in columns:
-        table.add_column(
-            escape(_human_label(column)),
-            no_wrap=column in plan["nowrap"],
-        )
-    for index, row in enumerate(rows, start=1):
-        cells = [escape(_cell(row.get(column))) for column in columns]
+        _print_cards(console, rows, columns, plan["labels"], row_numbers=row_numbers)
+    else:
+        table = Table(show_lines=False)
         if row_numbers:
-            cells.insert(0, str(index))
-        table.add_row(*cells)
-    console.print(table)
+            table.add_column("#", justify="right", style="cyan", no_wrap=True)
+        for column in columns:
+            table.add_column(
+                escape(plan["labels"][column]),
+                no_wrap=column in plan["nowrap"],
+            )
+        for index, row in enumerate(rows, start=1):
+            cells = [escape(_cell(row.get(column))) for column in columns]
+            if row_numbers:
+                cells.insert(0, str(index))
+            table.add_row(*cells)
+        console.print(table)
     _print_copyable_selectors(console, rows, plan)
     footer = f"{len(rows)} item(s)."
     if show_json_hint:
@@ -445,13 +436,14 @@ def _print_cards(
     console: Console,
     rows: list[dict[str, Any]],
     columns: list[str],
+    labels: dict[str, str],
     *,
     row_numbers: bool,
 ) -> None:
     """Render list rows legibly when a terminal is too narrow for a table."""
     for index, row in enumerate(rows, start=1):
         parts = [
-            f"[bold]{escape(_human_label(column))}:[/] {escape(_cell(row.get(column)))}"
+            f"[bold]{escape(labels[column])}:[/] {escape(_cell(row.get(column)))}"
             for column in columns
             if row.get(column) is not None
         ]
@@ -468,28 +460,15 @@ def _print_cards(
 def _print_copyable_selectors(
     console: Console, rows: list[dict[str, Any]], plan: dict[str, Any]
 ) -> None:
-    selector_columns = plan["selectors"]
-    selectors = [
-        (index, row, column, str(row[column]))
-        for index, row in enumerate(rows, start=1)
-        for column in selector_columns
-        if row.get(column) is not None and len(str(row[column])) > plan["max_selector"]
-    ]
-    if not selectors:
+    if not plan["copies"]:
         return
     console.print("[dim]Copyable selectors:[/]")
-    for index, row, column, value in selectors:
-        label = next(
-            (
-                str(row[key])
-                for key in ("title", "name", "label", "domain", "full_name")
-                if row.get(key)
-            ),
-            f"item {index}",
-        )
+    for index, column, label_key in plan["copies"]:
+        row = rows[index]
+        label = row[label_key] if label_key is not None else f"item {index + 1}"
         console.print(
-            f"  {index}. {sanitize_terminal_text(label)} ({_human_label(column)}): "
-            f"{sanitize_terminal_text(value)}",
+            f"  {index + 1}. {sanitize_terminal_text(label)} ({plan['labels'][column]}): "
+            f"{sanitize_terminal_text(row[column])}",
             markup=False,
             soft_wrap=True,
         )
@@ -513,13 +492,15 @@ def _print_detail(console: Console, data: dict[str, Any]) -> None:
             lossless_fields.append((key, value))
             continue
         rendered = (
-            _nested_summary(value) if _is_record(value) or _is_list(value) else _detail_cell(value)
+            _nested_summary(value)
+            if _is_record(value) or _is_list(value)
+            else _detail_cell(value, plan["limits"])
         )
-        table.add_row(escape(_human_label(key)), escape(rendered))
+        table.add_row(escape(plan["labels"][key]), escape(rendered))
     if table.row_count:
         console.print(table)
     for key, value in lossless_fields:
-        console.print(f"{_human_label(key)}:", style="bold cyan", markup=False)
+        console.print(f"{plan['labels'][key]}:", style="bold cyan", markup=False)
         console.print(_lossless_detail_value(value), markup=False, soft_wrap=True)
     if plan["omitted"]:
         console.print(f"[dim]{plan['omitted']} additional field(s) omitted from this view.[/]")
@@ -532,55 +513,30 @@ def _lossless_detail_value(value: Any) -> str:
 
 
 def _nested_summary(value: dict[str, Any] | list[Any]) -> str:
-    """Bound nested records so one detail response cannot flood a terminal."""
-    if _is_record(value):
-        scalar_items = [
-            (nested_key, nested_value)
-            for nested_key, nested_value in value.items()
-            if not isinstance(nested_value, dict | list) and nested_value is not None
-        ]
-        lines = [
-            f"{_human_label(str(nested_key))}: {_cell(nested_value)}"
-            for nested_key, nested_value in scalar_items[:_MAX_NESTED_PREVIEW]
-        ]
-        omitted = len(value) - len(lines)
-        if omitted > 0:
-            lines.append(f"… {omitted} more field(s)")
-        return "\n".join(lines) if lines else f"{len(value)} nested field(s)"
-    if not _is_list(value):
-        return "none"
-    if not value:
-        return "none"
-    if all(not isinstance(item, dict | list) for item in value):
-        preview = ", ".join(_cell(item) for item in value[:12])
-        if len(value) > 12:
-            preview += f", … {len(value) - 12} more"
-        return preview
-    records = [item for item in value if _is_record(item)]
-    lines = [f"{len(value)} item(s)"]
-    for record in records[:_MAX_NESTED_PREVIEW]:
-        label = record.get("title") or record.get("name") or record.get("message")
-        severity = record.get("severity")
-        status = record.get("status") or record.get("state")
-        prefix = " / ".join(_cell(part) for part in (severity, status) if part)
-        summary = _cell(label or record.get("id") or "")
-        if not summary:
-            scalar_items = [
-                (key, item)
-                for key, item in record.items()
-                if not isinstance(item, dict | list) and item is not None
-            ]
-            summary = (
-                ", ".join(
-                    f"{_human_label(str(key))}: {_cell(item)}"
-                    for key, item in scalar_items[:_MAX_NESTED_PREVIEW]
-                )
-                or "record"
-            )
-        lines.append(f"- {prefix + ': ' if prefix else ''}{summary}")
-    if len(value) > len(records[:_MAX_NESTED_PREVIEW]):
-        lines.append(f"… {len(value) - len(records[:_MAX_NESTED_PREVIEW])} more; use --json")
-    return "\n".join(lines)
+    """Apply a native formatting plan to local values. No prose leaves the host."""
+    values: list[Any] = []
+
+    def fields(record: dict[str, Any]) -> list[tuple[str, int, bool]]:
+        result = []
+        for key, item in record.items():
+            if item is not None and not isinstance(item, dict | list):
+                result.append((key, len(values), bool(item)))
+                values.append(item)
+        return result
+
+    shape: dict[str, Any] = {"size": len(value)}
+    if isinstance(value, dict):
+        shape.update(kind="object", fields=fields(value))
+    elif any(isinstance(item, dict | list) for item in value):
+        records = (item for item in value if _is_record(item))
+        shape.update(
+            kind="records", rows=[fields(row) for row in islice(records, _MAX_NESTED_PREVIEW)]
+        )
+    else:
+        shape.update(kind="list")
+        values = value
+    parts = local_policy("preview", data=shape)
+    return "".join(_cell(values[p]) if isinstance(p, int) else p for p in parts)
 
 
 def _print_source_manifest(console: Console, data: dict[str, Any]) -> None:
@@ -627,7 +583,7 @@ def _print_analytics(console: Console, data: dict[str, Any]) -> None:
     table.add_column("metric", style="bold cyan")
     table.add_column("value", overflow="fold")
     for path, raw in metrics["rows"]:
-        label = " / ".join(_human_label(part) for part in path) or "value"
+        label = " / ".join(path) or "value"
         value = _nested_summary(raw) if _is_list(raw) else _cell(raw)
         table.add_row(escape(label), escape(value))
     console.print(table)
@@ -672,27 +628,6 @@ def _find_record_series(data: Any) -> list[dict[str, Any]] | None:
     return None
 
 
-def _human_label(column: str) -> str:
-    column = sanitize_terminal_text(column)
-    if column == "secret_prefix":
-        return "prefix"
-    labels = {
-        "repository_full_name": "repo",
-        "pr_number": "PR",
-        "pr_title": "title",
-        "head_branch": "head",
-        "base_branch": "base",
-        "findings_count": "findings",
-        "open_findings_count": "open",
-        "display_number": "finding",
-        "created_at": "created",
-        "updated_at": "updated",
-        "expires_at": "expires",
-        "last_used_at": "last used",
-    }
-    return labels.get(column, _CAMEL_BOUNDARY.sub(" ", column).replace("_", " ").lower())
-
-
 def _cell(value: Any) -> str:
     if value is None:
         return ""
@@ -710,14 +645,13 @@ def _cell(value: Any) -> str:
     return text
 
 
-def _detail_cell(value: Any) -> str:
+def _detail_cell(value: Any, limits: dict[str, Any]) -> str:
     """Keep prose useful in a detail view while bounding hostile responses."""
     if value is None:
         return ""
     if isinstance(value, bool):
         return "yes" if value else "no"
-    text = "\n".join(sanitize_terminal_text(line) for line in str(value).split("\n"))
-    if len(text) > _MAX_DETAIL_CELL_LENGTH:
-        suffix = "… [truncated; use --json]"
-        return text[: _MAX_DETAIL_CELL_LENGTH - len(suffix)] + suffix
+    text = _lossless_detail_value(value)
+    if len(text) > limits["width"]:
+        return f"{text[: limits['prefix']]}{limits['suffix']}"
     return text

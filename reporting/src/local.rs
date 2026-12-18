@@ -1,6 +1,7 @@
 //! One-shot, local-only settings and display policy. Never log the request.
 mod cloud;
 mod config;
+mod format;
 mod layout;
 mod links;
 mod private;
@@ -62,6 +63,9 @@ enum DisplayRequest {
         view: String,
         meta: Value,
     },
+    Preview {
+        data: format::Nested,
+    },
     Escapes,
 }
 
@@ -114,6 +118,7 @@ pub fn display(input: impl BufRead, mut output: impl Write) -> Result<()> {
             DisplayRequest::Envelope { keys } => json!(layout::envelope(&keys)),
             DisplayRequest::ViewSchema { view } => layout::view(&view),
             DisplayRequest::Hint { view, meta } => json!(layout::hint(&view, &meta)),
+            DisplayRequest::Preview { data } => data.plan(),
             DisplayRequest::Escapes => escapes(),
         };
         serde_json::to_writer(&mut output, &reply)?;

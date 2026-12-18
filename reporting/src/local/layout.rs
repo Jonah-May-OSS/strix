@@ -608,7 +608,23 @@ impl Table {
                 }
             }
         }
-        json!({"columns":selected,"nowrap":nowrap,"selectors":selectors,"max_selector":MAX_SELECTOR})
+        let mut copies = Vec::new();
+        if !selectors.is_empty() {
+            for (index, row) in self.rows.iter().enumerate() {
+                let label = ["title", "name", "label", "domain", "full_name"]
+                    .into_iter()
+                    .find(|name| row.iter().any(|(k, present, _, _)| *present && k == name));
+                for key in &selectors {
+                    if row
+                        .iter()
+                        .any(|(k, _, _, width)| k == *key && *width > MAX_SELECTOR)
+                    {
+                        copies.push(json!([index, key, label]));
+                    }
+                }
+            }
+        }
+        json!({"columns":selected,"labels":super::format::labels(&selected),"nowrap":nowrap,"selectors":selectors,"copies":copies})
     }
 }
 
@@ -644,7 +660,7 @@ pub(super) fn detail(fields: &[(String, bool)]) -> Value {
             .then_some(key)
         })
         .collect::<Vec<_>>();
-    json!({"fields":visible,"lossless":lossless,"omitted":names.len()-visible.len()})
+    json!({"fields":visible,"limits":super::format::limits(),"labels":super::format::labels(&visible),"lossless":lossless,"omitted":names.len()-visible.len()})
 }
 
 pub(super) fn envelope(keys: &[(String, bool)]) -> Option<&str> {

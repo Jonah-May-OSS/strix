@@ -467,10 +467,10 @@ Python environment. An external stopwatch timed each Python invocation.
 
 | Median | Earlier Python rendering | Native layout with Rich output |
 | --- | ---: | ---: |
-| Whole probe including startup and shutdown | 1,071 ms | 482 ms |
-| First table after imports | 13.02 ms | 22.54 ms |
-| Subsequent table | 7.49 ms | 8.42 ms |
-| Combined working set after rendering | 53.22 MiB | 37.02 MiB |
+| Whole probe including startup and shutdown | 781 ms | 357 ms |
+| First table after imports | 8.28 ms | 19.71 ms |
+| Subsequent table | 5.16 ms | 5.99 ms |
+| Combined working set after rendering | 53.25 MiB | 37.09 MiB |
 
 Deferring the HTTP, session and command modules reduced the offline process
 footprint by 30%. A real request still loads its transport. Isolated table
@@ -480,5 +480,6 @@ is the median of ten renders. Working set includes the Python host and all
 children, so shared pages may count twice.
 
 The display worker selects columns, checks which selectors need a separate
-line and caps detail fields from metadata. Rich renders values in the host.
+line and caps detail fields from metadata. For nested previews, Rust selects
+fields by index and Rich renders the corresponding values in the host.
 Private settings and file writes use their own short-lived processes.
