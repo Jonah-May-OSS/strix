@@ -8,8 +8,8 @@ one (Anthropic ``request-id``, OpenAI ``x-request-id``), which is what a
 provider's support team asks for when a call was blocked or misbehaved.
 
 The typed fields are the common ground every provider shares (status, ids,
-timing, sizes, tokens, cost). Everything else a provider or SDK reports about
-the attempt travels free-form: the response headers, and a ``details`` object
+timing, sizes, tokens, cost). Additional metadata includes filtered
+response headers and a ``details`` object
 with the request parameters, the full usage object, the SDK's hidden
 parameters and the error body. Every string, list and object is bounded. Raw
 request and response bodies are never captured: prompts and completions are
@@ -34,6 +34,8 @@ from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextvars import ContextVar, Token
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, date, datetime
+from functools import lru_cache
+from itertools import islice
 from typing import TYPE_CHECKING, Any, Literal, cast
 from urllib.parse import urlsplit
 
@@ -45,6 +47,8 @@ from agents.usage import Usage
 from openai import APIError, APIStatusError
 from openai.types.responses import ResponseCompletedEvent
 from pydantic import BaseModel
+
+from strix.utils.local_policy import local_policy
 
 
 if TYPE_CHECKING:
@@ -244,43 +248,41 @@ def clean_error_message(exc: BaseException) -> str:
 # Provider request-id extraction                                               #
 # --------------------------------------------------------------------------- #
 
-# Provider-side request identifiers, in the order they are trusted. Anthropic
-# and most gateways: ``request-id``; OpenAI/Azure: ``x-request-id``; Bedrock:
-# ``x-amzn-requestid``; Vertex/Gemini: ``x-goog-request-id``; OpenRouter:
-# ``x-generation-id``. LiteLLM prefixes stored provider headers with
-# ``llm_provider-``; both spellings are accepted.
-_REQUEST_ID_HEADERS: tuple[str, ...] = (
-    "request-id",
-    "x-request-id",
-    "x-amzn-requestid",
-    "x-amz-request-id",
-    "x-goog-request-id",
-    "x-generation-id",
-)
-_LITELLM_HEADER_PREFIX = "llm_provider-"
-
 # Anthropic error bodies carry the id even when a gateway strips the header.
 _BODY_REQUEST_ID = re.compile(r"[\"']?request_id[\"']?\s*[:=]\s*[\"']?(req_[A-Za-z0-9_-]+)")
 
 
-def _header_value(headers: Mapping[str, Any] | None, names: tuple[str, ...]) -> str | None:
+@lru_cache(maxsize=64)
+def _header_plan(keys: tuple[tuple[str, bool], ...]) -> dict[str, Any]:
+    # Cache the projection by schema only. Never retain header values in this cache.
+    return dict(local_policy("diagnostic_headers", keys=keys))
+
+
+def _response_fields(
+    headers: Mapping[str, Any] | None,
+) -> tuple[dict[str, Any], list[str]]:
     if not headers:
-        return None
-    normalized: dict[str, str] = {}
+        return {}, []
+    keys = []
+    values = []
     for key, value in headers.items():
-        if not isinstance(value, str) or not value.strip():
+        if isinstance(value, bool) or not isinstance(value, str | int | float):
             continue
-        name = str(key).lower().removeprefix(_LITELLM_HEADER_PREFIX)
-        normalized.setdefault(name, value.strip())
-    for name in names:
-        if name in normalized:
-            return normalized[name]
-    return None
+        text = str(value).strip()
+        if text:
+            keys.append((str(key), isinstance(value, str)))
+            values.append(text)
+    try:
+        return _header_plan(tuple(keys)), values
+    except OSError:
+        return {}, []
 
 
 def request_id_from_headers(headers: Mapping[str, Any] | None) -> str | None:
     """The provider's own request id from a reply's headers, if it sent one."""
-    return _header_value(headers, _REQUEST_ID_HEADERS)
+    plan, values = _response_fields(headers)
+    index = plan.get("request")
+    return values[index] if index is not None else None
 
 
 def request_id_from_text(text: str | None) -> str | None:
@@ -301,95 +303,107 @@ def request_id_from_reply(headers: Mapping[str, Any] | None, text: str | None = 
 
 FINISH_REASON_MAX_CHARS = 128
 
-HEADERS_MAX_COUNT = 64
-HEADER_VALUE_MAX_CHARS = 512
-
-DETAILS_MAX_BYTES = 16 * 1024
-DETAILS_MAX_DEPTH = 6
-DETAILS_MAX_ITEMS = 32
-DETAILS_MAX_STRING = 256
-
-
-def _normalize_header_name(key: object) -> str:
-    return str(key).lower().removeprefix(_LITELLM_HEADER_PREFIX).replace("_", "-").strip()
-
 
 def headers_from_response(headers: Mapping[str, Any] | None) -> dict[str, str] | None:
-    """The provider's response headers, name-normalized and value-capped."""
-    if not headers:
+    """Response metadata with credential fields removed and values capped."""
+    plan, values = _response_fields(headers)
+    if not plan:
         return None
-    picked: dict[str, str] = {}
-    for key, value in headers.items():
-        if isinstance(value, bool) or not isinstance(value, str | int | float):
-            continue
-        text = str(value).strip()
-        if not text:
-            continue
-        name = _normalize_header_name(key)
-        if not name:
-            continue
-        picked.setdefault(name, text[:HEADER_VALUE_MAX_CHARS])
-        if len(picked) >= HEADERS_MAX_COUNT:
-            break
-    return picked or None
+    return {name: values[index][: plan["width"]] for name, index in plan["fields"]} or None
 
 
-def _bounded_value(value: object, depth: int) -> object:  # noqa: PLR0911
-    if value is None or isinstance(value, bool | int | float):
-        return value
-    if isinstance(value, str):
-        return value[:DETAILS_MAX_STRING]
-    if isinstance(value, datetime | date):
-        return value.isoformat()
-    if depth >= DETAILS_MAX_DEPTH:
-        return "…"
-    if isinstance(value, BaseModel):
-        return _bounded_value(value.model_dump(exclude_none=True), depth)
-    if dataclasses.is_dataclass(value) and not isinstance(value, type):
-        return _bounded_value(dataclasses.asdict(value), depth)
-    if isinstance(value, Mapping):
-        out: dict[str, object] = {}
-        for raw_key, item in cast("Mapping[object, object]", value).items():
-            key = str(raw_key)
-            cleaned = _bounded_value(item, depth + 1)
-            if cleaned is None or cleaned in ({}, []):
+@lru_cache(maxsize=1)
+def _detail_policy() -> dict[str, Any]:
+    return dict(local_policy("diagnostic_policy"))
+
+
+class _DetailSlots:
+    """Hold SDK values locally. Only anonymous structure and encoded lengths leave this object."""
+
+    def __init__(self) -> None:
+        limits = _detail_policy()
+        self.width = int(limits["chars"])
+        self.depth = int(limits["depth"])
+        self.items = int(limits["items"])
+        self.remaining = int(limits["nodes"])
+        self.private = tuple(limits["private"])
+        self.slots: list[Any] = []
+
+    def slot(self, value: object) -> tuple[int, int]:
+        size = len(json.dumps(value, ensure_ascii=False, allow_nan=False).encode())
+        self.slots.append(value)
+        return len(self.slots) - 1, size
+
+    def shape(self, value: object, depth: int = 0) -> object:  # noqa: PLR0911
+        self.remaining -= 1
+        if self.remaining < 0:
+            raise ValueError("diagnostic tree too large")
+        if value is None:
+            return "null"
+        if isinstance(value, bool | int | float):
+            return {"scalar": self.slot(value)}
+        if isinstance(value, str):
+            return {"scalar": self.slot(value[: self.width])}
+        if isinstance(value, date):
+            return {"scalar": self.slot(value.isoformat())}
+        if depth >= self.depth:
+            return {"scalar": self.slot("…")}
+        if isinstance(value, BaseModel):
+            value = value.model_dump(exclude_none=True)
+        elif dataclasses.is_dataclass(value) and not isinstance(value, type):
+            value = {f.name: getattr(value, f.name) for f in dataclasses.fields(value)}
+        if isinstance(value, Mapping):
+            return self.mapping(cast("Mapping[object, object]", value), depth)
+        if isinstance(value, Sequence | set | frozenset):
+            items = islice(cast("Sequence[object]", value), self.items)
+            return {"list": [self.shape(item, depth + 1) for item in items]}
+        return {"scalar": self.slot(str(value)[: self.width])}
+
+    def mapping(self, value: Mapping[object, object], depth: int) -> object:
+        fields = {}
+        populated = 0
+        for raw, item in islice(value.items(), self.remaining):
+            key = str(raw)
+            if key == "_dropped" or key.strip().lower().translate(_SEPARATORS).endswith(
+                self.private
+            ):
                 continue
-            out[key[:DETAILS_MAX_STRING]] = cleaned
-            if len(out) >= DETAILS_MAX_ITEMS:
+            if item is None:
+                continue
+            key = key[: self.width]
+            # Only scalar fields are guaranteed to survive native pruning.
+            if key not in fields and isinstance(item, str | int | float | date):
+                populated += 1
+            fields[key] = item
+            if populated >= self.items:
                 break
-        return out
-    if isinstance(value, Sequence | set | frozenset):
-        items = list(cast("Sequence[object]", value))[:DETAILS_MAX_ITEMS]
-        return [_bounded_value(item, depth + 1) for item in items]
-    return str(value)[:DETAILS_MAX_STRING]
+
+        return {"map": [(*self.slot(k), self.shape(v, depth + 1)) for k, v in fields.items()]}
+
+    def restore(self, plan: Any) -> Any:
+        if plan is None:
+            return None
+        if isinstance(plan, int):
+            return self.slots[plan]
+        if isinstance(plan, list):
+            return [self.restore(item) for item in plan]
+        result = {self.slots[key]: self.restore(child) for key, child in plan["fields"]}
+        if plan["dropped"]:
+            result["_dropped"] = [self.slots[key] for key in plan["dropped"]]
+        return result
+
+
+_SEPARATORS = str.maketrans("", "", "-_. ")
 
 
 def bound_details(value: object) -> dict[str, Any] | None:
-    """A bounded copy of ``value`` (a mapping), or None.
-
-    Strings are capped; nesting, item counts and total size are bounded. When
-    the copy is still too large the biggest top-level entries go first and
-    their names are listed under ``_dropped``.
-    """
-    cleaned = _bounded_value(value, 0)
-    if not isinstance(cleaned, dict):
+    """Apply the Rust projection without transmitting provider data or field names."""
+    try:
+        slots = _DetailSlots()
+        plan = local_policy("diagnostic_details", root=slots.shape(value))
+        return cast("dict[str, Any] | None", slots.restore(plan))
+    except (OSError, ValueError, OverflowError, RecursionError):
         return None
-    details = cast("dict[str, Any]", cleaned)
-    details = {k: v for k, v in details.items() if v not in (None, {}, [])}
-    if not details:
-        return None
-    size = json_size(details) or 0
-    if size <= DETAILS_MAX_BYTES:
-        return details
-    dropped: list[str] = []
-    by_size = sorted(details, key=lambda k: json_size(details[k]) or 0, reverse=True)
-    for key in by_size:
-        if size <= DETAILS_MAX_BYTES:
-            break
-        size -= json_size(details.pop(key)) or 0
-        dropped.append(key)
-    details["_dropped"] = dropped
-    return details
 
 
 def merge_details(*parts: tuple[str, object]) -> dict[str, Any] | None:

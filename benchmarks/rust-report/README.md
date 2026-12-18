@@ -18,19 +18,26 @@ export LITELLM_LOCAL_MODEL_COST_MAP=True
 cargo build --locked --release --manifest-path reporting/Cargo.toml
 mkdir -p "$b/target"
 cp reporting/target/release/strix-report "$b/target/report-bench"
+export STRIX_REPORT_BIN="$PWD/$b/target/report-bench"
 cc -O2 -Wall -Wextra "$b/measure.c" -o "$b/target/measure"
-python "$b/fixtures.py"
-python "$b/pages.py" > "$b/target/pages.csv"
-python "$b/bundle.py" > "$b/target/bundle.csv"
-python "$b/pdf.py" > "$b/target/pdf.csv"
-python "$b/compare.py" > "$b/target/results.csv"
+cargo build --locked --release --manifest-path reporting/Cargo.toml --example report-bench
+driver=reporting/target/release/examples/report-bench
+"$driver" fixtures
+"$driver" display > "$b/target/display.json"
+"$driver" accounting > "$b/target/accounting.json"
+"$driver" pages > "$b/target/pages.csv"
+"$driver" bundle > "$b/target/bundle.csv"
+"$driver" pdf > "$b/target/pdf.csv"
+"$driver" compare > "$b/target/results.csv"
 ```
 
 The executable accepts `summary FILE`, `json FILE`, `markdown FILE`, `github FILE ID` and `jira FILE ID --project DEMO`. For example, run `benchmarks/rust-report/target/report-bench summary benchmarks/rust-report/target/report-1000.json`. Ticket output is only the request body. The benchmark selects the DEMO project and Task type. Always check the exit code before using output. A malformed input can leave partial streamed output.
 
 ## What the comparison covers
 
-The fixture generator expands the existing report writer test fixture to 1, 1,000 and 50,000 records, varying Unicode text, severity, dependency metadata and evidence. The largest file is 35,047,013 bytes. These are generated test records. No customer reports were used.
+The Rust fixture generator reproduces the original Python report writer fixture byte for byte and expands it to 1, 1,000 and 50,000 records, varying Unicode text, severity, dependency metadata and evidence. The largest file is 35,047,013 bytes. These are generated test records. No customer reports were used.
+
+The pages runner starts a fresh Python adapter for each three-read sample. Its timer covers the reader calls, including the native pipe, and excludes interpreter startup. Rust checks the complete three-page results before reporting medians. The bundle and PDF runners use independent Python CSV and PDF readers to verify output.
 
 The Python adapter calls the archived revision's severity counter, Markdown renderer, finding selector and ticket payload builder. JSON round-trip uses the standard library with sorted keys and compact output. Both sides read the full file, including duplicate-ID detection for tickets. The chosen ID is last. SHA-256 hashes of stdout must agree before timing each pair. Additional checks exercise invalid input, duplicate and missing IDs, empty arrays, UTF-8 BOM and Unicode.
 
@@ -71,6 +78,8 @@ All 15 pairs in [the streaming comparison](unified.csv) matched byte for byte. T
 The [PDF comparison](pdf.csv) uses ReportLab from the benchmark dependency group. Each renderer reads the same synthetic records and encrypts its own layout. Before timing, pypdf verifies wrong-password rejection, correct-password access and every title. The 100-record Rust PDF dropped from 445,766 bytes at commit 513458f0 to 55,566 bytes using standard Helvetica. Python produced 37,853 bytes. The single-record PDFs measured 1,746 bytes in Rust and 4,884 bytes in Python. Encryption and compression can vary output size slightly between runs. The fixture fits WinAnsi. A default-build report with Greek or Cyrillic still embeds DejaVu Sans. The optional compact Linux build weighs 8,831,576 bytes and emits Unicode escapes for characters outside WinAnsi. Layout, pagination and typography differ. These checks do not establish complete visual or field parity.
 
 ## Historical static image trial
+
+Run `"$driver" stage` with a fresh `$b/target/images` path to stage only the archived summary, JSON and ticket preview dependencies, the reference adapter and the binary. Markdown requires the full development environment. Run `cargo test --locked --manifest-path reporting/Cargo.toml --example report-bench` to verify fixture digests and measurement parsing.
 
 The original scratch image recipe in this folder requires the historical static build. The current GNU executable needs a glibc runtime.
 
@@ -430,7 +439,21 @@ Compared the Python host and its matching release reporter at `f4ed510a` with th
 
 The hydration probe ran five alternating pairs. Timing began immediately before importing `ReportState` and ended after loading a one-agent record with a saved estimate and checking its token count. It excludes interpreter creation. The current path defers model SDK imports until SDK events or a legacy pricing lookup needs them. The HTTP client is loaded only when needed. This explains much of the reduction for saved records.
 
-The accounting probe ran three alternating pairs. Run `python benchmarks/rust-report/accounting.py` with psutil, the project dependencies, `STRIX_TELEMETRY=0` and an absolute `STRIX_REPORT_BIN`. The script imports the SDK, records 2,000 synthetic usage events across 16 IDs, includes one observed charge and provider entry per event, and checks the running cost. It times five warm full snapshots and seven warm publication calls after the initial write. It checks the persisted counts and files. The first Markdown generation is excluded from warm publication timings. No model calls or remote services were used.
+The accounting probe ran three alternating pairs. Run `"$driver" accounting` after the setup above. Rust creates a temporary home, supplies the synthetic records, validates the files and calculates medians. The Python probe imports the SDK, records 2,000 synthetic usage events across 16 IDs, includes one observed charge and provider entry per event, and checks the running cost. It times five warm full snapshots and seven warm publication calls after the initial write. It checks the persisted counts and files. The first Markdown generation is excluded from warm publication timings. No model calls or remote services were used.
+
+### Restoring saved usage
+
+The driver also records a separate full reload from disk. Each of six calls loads the saved run and all 100 findings, restores the ledger and checks the complete findings and usage records plus the zero process delta. The `reload_ms` field reports the median of the five warm calls. The `reloaded_mib` field samples the combined working set after validation, while the original and restored states are both resident.
+
+The accounting probe restores the same 2,000-request record six times in each fresh process. It verifies the complete public record and the zero process delta, then reports the median of the five warm calls. The table shows medians of three processes per version on Linux under WSL, with the previous adapter and matching reporter measured first. The earlier adapter required a separate record read. Both timings include obtaining the public record.
+
+| Measurement | Previous journal | Rust checkpoint |
+| --- | ---: | ---: |
+| Warm restore and record read | 12.51 ms | 4.77 ms |
+| Retained journal payload | 705,359 bytes | 92,884 bytes |
+| Combined resident memory after restore | 140.29 MiB | 133.56 MiB |
+
+Journal bytes count serialized payloads only. Resident memory is a sample of the host and its children after the last restore. It includes the SDK and previous publication work. It does not measure peak memory. Rebuild both the release reporter and benchmark driver before running the accounting probe.
 
 ## Cached update notification
 
@@ -456,9 +479,7 @@ difference. This measures an isolated cold lookup, not a full Strix launch.
 
 ## Cloud table rendering
 
-Run `python benchmarks/rust-report/cloud_display.py` with the project on
-`PYTHONPATH`, psutil, `STRIX_TELEMETRY=0` and the matching release
-`STRIX_REPORT_BIN`. The probe renders 30 synthetic findings to a Rich console
+Run `"$driver" display` after the setup above. The benchmark group includes psutil. Both probes use the copied reporter by default or the absolute path set in `STRIX_REPORT_BIN`. The probe renders 30 synthetic findings to a Rich console
 in memory and checks the table and pagination. It makes no service requests.
 
 Five alternating Windows process pairs compared the rendering modules at
@@ -467,10 +488,10 @@ Python environment. An external stopwatch timed each Python invocation.
 
 | Median | Earlier Python rendering | Native layout with Rich output |
 | --- | ---: | ---: |
-| Whole probe including startup and shutdown | 781 ms | 357 ms |
-| First table after imports | 8.28 ms | 19.71 ms |
-| Subsequent table | 5.16 ms | 5.99 ms |
-| Combined working set after rendering | 53.25 MiB | 37.09 MiB |
+| Whole probe including startup and shutdown | 711 ms | 337 ms |
+| First table after imports | 8.36 ms | 15.70 ms |
+| Subsequent table | 4.96 ms | 5.56 ms |
+| Combined working set after rendering | 53.25 MiB | 37.18 MiB |
 
 Deferring the HTTP, session and command modules reduced the offline process
 footprint by 30%. A real request still loads its transport. Isolated table
@@ -483,3 +504,19 @@ The display worker selects columns, checks which selectors need a separate
 line and caps detail fields from metadata. For nested previews, Rust selects
 fields by index and Rich renders the corresponding values in the host.
 Private settings and file writes use their own short-lived processes.
+
+## Embedded viewer assets
+
+Both viewers read the same four embedded files. The Windows x64 wheel built
+with Python 3.14.6 measured 9,143,027 bytes. A fresh installation without
+Python dependencies returned all four files byte for byte through the bundled
+reporter. The removed second copy accounted for 1,066,457 uncompressed bytes.
+Encoding those files separately with Python's default ZIP deflate settings
+would add approximately 323 KB. That figure excludes any change in the size
+of the executable itself.
+
+For the 987,517-byte JavaScript asset, a warm local pipe read on Windows took
+a median of 0.16 ms over 30 reads. Returning the MIME type and bytes separately
+reduced peak Python allocations during a read from 1,975,847 to 988,487 bytes
+(median of three separate tracemalloc samples). These measurements exclude
+browser transfer, process startup and the Rust child's memory.

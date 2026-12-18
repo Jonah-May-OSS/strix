@@ -6,7 +6,6 @@ import argparse
 import io
 import json
 import shutil
-import subprocess
 import sys
 import urllib.request
 import webbrowser
@@ -18,7 +17,7 @@ import requests
 from rich.console import Console
 
 from strix.interface import cloud, platform_cli
-from strix.interface.cloud import http, render, runner, workspaces
+from strix.interface.cloud import billing, http, render, runner, workspaces
 from strix.interface.cloud.spec import GROUP_HELP, SPEC
 
 
@@ -878,8 +877,8 @@ def test_topup_noninteractive_requires_explicit_payment_approval(
     )
     monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
     monkeypatch.setattr(
-        subprocess,
-        "run",
+        billing,
+        "_run_wallet_command",
         lambda *_a, **_k: pytest.fail("wallet must not run without --yes"),
     )
 
@@ -1039,7 +1038,7 @@ def test_topup_keeps_token_out_of_wallet_process_and_forwards_payment(
             },
         )()
 
-    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(billing, "_run_wallet_command", fake_run)
     code = cloud.run_cloud(
         ["billing", "topup", "--credits", "5", "--yes", "--payment-method", "pm_card_visa"]
     )
@@ -1078,8 +1077,8 @@ def test_topup_wallet_failure_is_one_redacted_json_object(
     monkeypatch.setenv("MPPX_ACCOUNT", "agent")
     monkeypatch.setattr(shutil, "which", lambda _name: "/usr/bin/npx")
     monkeypatch.setattr(
-        subprocess,
-        "run",
+        billing,
+        "_run_wallet_command",
         lambda *_a, **_k: type(
             "Result",
             (),
@@ -1120,7 +1119,7 @@ def test_topup_wallet_interruption_reports_unknown_payment_outcome(
     monkeypatch.setenv("MPPX_ACCOUNT", "agent")
     monkeypatch.setattr(shutil, "which", lambda _name: "/usr/bin/npx")
     monkeypatch.setattr(
-        subprocess, "run", lambda *_a, **_k: (_ for _ in ()).throw(KeyboardInterrupt)
+        billing, "_run_wallet_command", lambda *_a, **_k: (_ for _ in ()).throw(KeyboardInterrupt)
     )
 
     assert cloud.run_cloud(["billing", "topup", "--credits", "5", "--yes", "--json"]) == 130
@@ -1146,8 +1145,8 @@ def test_topup_non_json_wallet_success_requires_balance_verification(
     monkeypatch.setenv("MPPX_ACCOUNT", "agent")
     monkeypatch.setattr(shutil, "which", lambda _name: "/usr/bin/npx")
     monkeypatch.setattr(
-        subprocess,
-        "run",
+        billing,
+        "_run_wallet_command",
         lambda *_a, **_k: type("Result", (), {"returncode": 0, "stdout": "paid", "stderr": ""})(),
     )
 
@@ -1173,8 +1172,8 @@ def test_topup_rejects_parseable_wallet_error_as_a_success(
     monkeypatch.setenv("MPPX_ACCOUNT", "agent")
     monkeypatch.setattr(shutil, "which", lambda _name: "/usr/bin/npx")
     monkeypatch.setattr(
-        subprocess,
-        "run",
+        billing,
+        "_run_wallet_command",
         lambda *_a, **_k: type(
             "Result",
             (),
@@ -1213,8 +1212,8 @@ def test_topup_does_not_trust_an_unobserved_wallet_receipt(
     monkeypatch.setenv("MPPX_ACCOUNT", "agent")
     monkeypatch.setattr(shutil, "which", lambda _name: "/usr/bin/npx")
     monkeypatch.setattr(
-        subprocess,
-        "run",
+        billing,
+        "_run_wallet_command",
         lambda *_a, **_k: type(
             "Result",
             (),
@@ -1263,7 +1262,7 @@ def test_topup_human_mode_requires_a_bridge_confirmed_receipt(
             response.read()
         return type("Result", (), {"returncode": 0, "stdout": None, "stderr": None})()
 
-    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(billing, "_run_wallet_command", fake_run)
 
     assert cloud.run_cloud(["billing", "topup", "--credits", "5", "--yes"]) == 5
     output = capsys.readouterr().out
@@ -1276,16 +1275,6 @@ def test_render_json_mode_when_not_a_tty() -> None:
     assert render.json_mode(flag=True) is True
     # Under pytest, stdout is captured and is not a terminal.
     assert render.json_mode(flag=False) is True
-
-
-def test_render_list_extraction() -> None:
-    rows = render._list_of_dicts({"scans": [{"id": "a"}, {"id": "b"}]})
-    assert rows == [{"id": "a"}, {"id": "b"}]
-    assert render._list_of_dicts({"scans": [], "total": 1}) == []
-    assert render._list_of_dicts(
-        {"organization_id": "org_1", "docs": [{"id": "doc_1"}], "total": 1}
-    ) == [{"id": "doc_1"}]
-    assert render._list_of_dicts([{"id": "a"}, "x"]) is None
 
 
 def test_spec_paths_are_well_formed() -> None:

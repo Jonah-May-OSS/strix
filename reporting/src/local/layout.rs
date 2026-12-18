@@ -514,6 +514,7 @@ fn columns(view: &str) -> Option<&'static [&'static str]> {
 }
 fn list_key(view: &str) -> Option<&'static str> {
     match view {
+        "GET /domains/{domainId}/test-users" => Some("items"),
         "GET /chat" => Some("chats"),
         "GET /chat/{chatId}/files" => Some("files"),
         "GET /chat/{chatId}/findings" => Some("findings"),
@@ -541,7 +542,7 @@ fn detail_key(view: &str) -> Option<&'static str> {
 }
 
 const MAX_COLUMNS: usize = 8;
-const MAX_DETAILS: usize = 36;
+pub(super) const MAX_DETAILS: usize = 36;
 const MAX_SELECTOR: usize = 40;
 
 // Columns are kept in first appearance order. A field may be scalar in one
@@ -549,6 +550,9 @@ const MAX_SELECTOR: usize = 40;
 #[derive(Deserialize)]
 pub(super) struct Table {
     view: String,
+    width: usize,
+    numbered: bool,
+    json_hint: bool,
     omit: HashSet<String>,
     rows: Vec<Vec<(String, bool, bool, usize)>>,
 }
@@ -624,7 +628,15 @@ impl Table {
                 }
             }
         }
-        json!({"columns":selected,"labels":super::format::labels(&selected),"nowrap":nowrap,"selectors":selectors,"copies":copies})
+        let mut footer = format!("{} item(s).", self.rows.len());
+        if self.json_hint {
+            footer.push_str(" Use --json for the full records.");
+        }
+        let cards = self.width < 120;
+        let continuation = if self.numbered { "   " } else { "  " };
+        json!({"columns":selected,"labels":super::format::labels(&selected),"nowrap":nowrap,
+            "selectors":selectors,"copies":copies,"cards":cards,"continuation":continuation,
+            "numbered":self.numbered,"footer":footer,"cell":super::format::CELL_WIDTH})
     }
 }
 
@@ -660,7 +672,23 @@ pub(super) fn detail(fields: &[(String, bool)]) -> Value {
             .then_some(key)
         })
         .collect::<Vec<_>>();
-    json!({"fields":visible,"limits":super::format::limits(),"labels":super::format::labels(&visible),"lossless":lossless,"omitted":names.len()-visible.len()})
+    let omitted = names.len() - visible.len();
+    let mut footer = Vec::new();
+    if omitted > 0 {
+        footer.push(format!(
+            "{omitted} additional field(s) omitted from this view."
+        ));
+    }
+    footer.push("Use --json for the lossless machine-readable record.".to_owned());
+    let nested = visible
+        .iter()
+        .filter(|key| fields.iter().any(|(name, scalar)| !scalar && name == **key))
+        .collect::<Vec<_>>();
+    let inline = visible
+        .iter()
+        .filter(|key| !lossless.contains(key))
+        .collect::<Vec<_>>();
+    json!({"fields":visible,"inline":inline,"nested":nested,"limits":super::format::limits(),"labels":super::format::labels(&visible),"lossless":lossless,"omitted":omitted,"footer":footer})
 }
 
 pub(super) fn envelope(keys: &[(String, bool)]) -> Option<&str> {
@@ -679,20 +707,21 @@ pub(super) fn envelope(keys: &[(String, bool)]) -> Option<&str> {
 }
 
 pub(super) fn view(name: &str) -> Value {
+    use super::cloud::View;
     let kind = match name {
-        "GET /scans/{scanId}/trace" => Some("trace"),
-        "GET /chat/{chatId}/findings" | "GET /vulnerabilities" => Some("location"),
-        "GET /pr-reviews/findings" => Some("pull_finding"),
-        "GET /vulnerabilities/{vulnerabilityId}/history" => Some("history"),
-        "GET /repositories/{repositoryId}/supply-chain/findings" => Some("package"),
-        "GET /schedules" => Some("schedule"),
-        "GET /organization/members" | "GET /organization/invitations" => Some("member"),
-        "GET /tokens" => Some("token"),
-        "GET /scans" => Some("scan"),
-        "GET /pr-reviews" => Some("review"),
+        "GET /scans/{scanId}/trace" => Some(View::Trace),
+        "GET /chat/{chatId}/findings" | "GET /vulnerabilities" => Some(View::Location),
+        "GET /pr-reviews/findings" => Some(View::PullFinding),
+        "GET /vulnerabilities/{vulnerabilityId}/history" => Some(View::History),
+        "GET /repositories/{repositoryId}/supply-chain/findings" => Some(View::Package),
+        "GET /schedules" => Some(View::Schedule),
+        "GET /organization/members" | "GET /organization/invitations" => Some(View::Member),
+        "GET /tokens" => Some(View::Token),
+        "GET /scans" => Some(View::Scan),
+        "GET /pr-reviews" => Some(View::Review),
         _ => None,
     };
-    json!({"list":list_key(name),"detail":detail_key(name),"kind":kind})
+    json!({"list":list_key(name),"detail":detail_key(name),"kind":kind,"projection":kind.map(View::fields)})
 }
 
 #[cfg(test)]
@@ -706,6 +735,9 @@ mod tests {
             .collect();
         Table {
             view: view.into(),
+            width: 120,
+            numbered: false,
+            json_hint: true,
             omit: HashSet::new(),
             rows: vec![row],
         }
@@ -720,6 +752,8 @@ mod tests {
         );
         assert_eq!(p["columns"], json!(["title", "severity", "id"]));
         assert_eq!(p["nowrap"], json!(["id"]));
+        assert_eq!(p["cards"], false);
+        assert_eq!(p["footer"], "1 item(s). Use --json for the full records.");
         let p = plan(
             "GET /integrations",
             &["id", "installation_id", "user_id", "provider"],
@@ -733,6 +767,9 @@ mod tests {
         assert_eq!(p["columns"], json!(["name", "custom", "nested_id"]));
         let t = Table {
             view: "".into(),
+            width: 80,
+            numbered: true,
+            json_hint: false,
             omit: HashSet::from(["name".into()]),
             rows: vec![vec![
                 ("name".into(), true, true, 2),
@@ -740,6 +777,9 @@ mod tests {
                 ("nested".into(), true, false, 0),
             ]],
         };
+        assert_eq!(t.plan()["cards"], true);
+        assert_eq!(t.plan()["continuation"], "   ");
+        assert_eq!(t.plan()["footer"], "1 item(s).");
         assert_eq!(t.plan()["selectors"], json!(["id"]));
         assert_eq!(t.plan()["columns"], json!(["id"]));
     }
@@ -759,6 +799,8 @@ mod tests {
             ("nested_secret".into(), false),
         ]);
         assert_eq!(p["lossless"], json!(["command", "key_token"]));
+        assert_eq!(p["inline"], json!(["nested_secret"]));
+        assert_eq!(p["nested"], p["inline"]);
     }
 
     #[test]

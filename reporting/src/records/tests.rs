@@ -49,6 +49,7 @@ fn round_trip_preserves_numeric_text_and_unicode() -> Result<()> {
     assert!(actual.contains("1e-09"));
     assert!(!actual.ends_with('\n'));
     let roundtrip = handle(&format!("read\t{name}"))?;
+    assert_eq!(roundtrip, record);
     assert!(!roundtrip.contains(['\r', '\n']));
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&roundtrip)?,
@@ -175,18 +176,42 @@ fn writer_formats_and_publishes_the_same_sarif() -> Result<()> {
 fn snapshot(
     root: &Fixture,
     reports: &serde_json::Value,
-    saved: &str,
     deleted: bool,
 ) -> Result<serde_json::Value> {
     let path = json!(root.0.join("run.json"));
-    let options = json!({"tool_version":"9.9.9","executive":"Scan complete. No critical issues.","deleted":deleted});
+    let options = json!({"tool_version":"9.9.9","executive":"Scan complete. No critical issues."});
     let coverage = json!({"entries":[],"agents":[],"skill_gaps":[],"findings":reports.as_array().unwrap().len()});
-    let record =
-        r#"{"run_name":"sample","run_id":1,"status":"completed","custom":18446744073709551618}"#;
+    let history = if deleted {
+        r#","deleted_vulnerability_reports":[{"id":"vuln-0003"}]"#
+    } else {
+        ""
+    };
+    let record = format!(
+        r#"{{"run_name":"sample","run_id":1,"status":"completed","custom":18446744073709551618{history}}}"#
+    );
     let result = handle(&format!(
-        "publish-run\t{path}\t{record}\t{options}\t{saved}\t{reports}\t{coverage}"
+        "publish-run\t{path}\t{record}\t{options}\t{reports}\t{coverage}"
     ))?;
     Ok(serde_json::from_str(&result)?)
+}
+
+#[test]
+fn first_empty_save_and_last_withdrawal_have_distinct_index_behavior() -> Result<()> {
+    let root = Fixture::new();
+    let index = root.0.join("vulnerabilities.json");
+    let csv = root.0.join("vulnerabilities.csv");
+    snapshot(&root, &json!([]), false)?;
+    assert!(!index.exists() && !csv.exists());
+    let one = json!([{"id":"vuln-0003","title":"Sample","severity":"medium"}]);
+    snapshot(&root, &one, false)?;
+    assert!(fs::read_to_string(&csv)?.contains("vuln-0003"));
+    snapshot(&root, &json!([]), true)?;
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&fs::read(index)?)?,
+        json!([])
+    );
+    assert_eq!(fs::read_to_string(csv)?.lines().count(), 1);
+    Ok(())
 }
 
 #[test]
@@ -197,13 +222,10 @@ fn run_publication_replaces_indexes_sarif_and_coverage() -> Result<()> {
     };
     let one = json!({"id":"vuln-0001","title":"Sample","severity":"medium","timestamp":"2026-07-02 11:00:00 UTC"});
     let two = json!({"id":"vuln-0002","title":"Another","severity":"critical","timestamp":"2026-07-02 09:00:00 UTC"});
-    for reports in [json!([one]), json!([one, two]), json!([])] {
-        let result = snapshot(&root, &reports, "[]", true)?;
+    for (reports, count) in [(json!([one]), 1), (json!([one, two]), 1), (json!([]), 0)] {
+        let result = snapshot(&root, &reports, true)?;
         assert_eq!(result["warnings"], json!([]));
-        assert_eq!(
-            result["published"].as_array().unwrap().len(),
-            reports.as_array().unwrap().len()
-        );
+        assert_eq!(result["published"].as_array().unwrap().len(), count);
         assert_eq!(load("vulnerabilities.json")?, reports);
         let coverage = load("coverage.json")?;
         assert_eq!(coverage["run_name"], "sample");
@@ -246,18 +268,20 @@ fn saved_markdown_is_skipped_and_auxiliary_failures_are_isolated() -> Result<()>
     let root = Fixture::new();
     fs::create_dir(root.0.join("coverage.json"))?;
     let reports = json!([{"id":"one","title":"Sample","severity":"high"}]);
-    let result = snapshot(&root, &reports, r#"["one"]"#, false)?;
+    let first = snapshot(&root, &reports, false)?;
+    assert_eq!(first["published"], json!(["one"]));
+    let result = snapshot(&root, &reports, false)?;
     assert_eq!(result["published"], json!([]));
     assert_eq!(result["warnings"], json!(["coverage.json"]));
     assert!(root.0.join("coverage.json").is_dir());
-    assert!(!root.0.join("vulnerabilities/one.md").exists());
+    assert!(root.0.join("vulnerabilities/one.md").is_file());
     assert!(root.0.join("vulnerabilities.csv").is_file());
     let file = root.0.join("findings.sarif");
     assert!(file.is_file());
     fs::remove_file(&file)?;
     fs::create_dir(file)?;
     fs::remove_file(root.0.join("run.json"))?;
-    let result = snapshot(&root, &reports, "[]", false)?;
+    let result = snapshot(&root, &reports, false)?;
     assert_eq!(
         result["warnings"],
         json!(["coverage.json", "findings.sarif"])
@@ -271,8 +295,160 @@ fn saved_markdown_is_skipped_and_auxiliary_failures_are_isolated() -> Result<()>
 fn failure_to_commit_run_record_fails_publication() -> Result<()> {
     let root = Fixture::new();
     fs::create_dir(root.0.join("run.json"))?;
-    assert!(snapshot(&root, &json!([]), "[]", true).is_err());
+    assert!(snapshot(&root, &json!([]), true).is_err());
     assert!(root.0.join("vulnerabilities.json").is_file());
     assert!(root.0.join("run.json").is_dir());
+    Ok(())
+}
+
+#[test]
+fn report_snapshot_restores_both_files_and_keeps_numeric_lexemes() -> Result<()> {
+    let root = Fixture::new();
+    let file = root.0.join("run.json");
+    let request = format!("snapshot\t{}", serde_json::to_string(&file)?);
+    let missing: serde_json::Value =
+        serde_json::from_str(handle(&request)?.strip_prefix("{}\t").unwrap())?;
+    assert_eq!(
+        missing,
+        json!({"record":{},"times":[null,null],"markdown":null,"findings":null})
+    );
+    fs::write(
+        &file,
+        r#"{"large":123456789012345678901234567890123,"scan_results":{"executive_summary":"Summary containing \"quotes\""}} "#,
+    )?;
+    fs::write(
+        root.0.join("vulnerabilities.json"),
+        r#"[{"id":"vuln-0001","title":"Old\n name"},{"id":"vuln-0002","title":"Stable"}]"#,
+    )?;
+    let output = handle(&request)?;
+    assert!(output.contains("123456789012345678901234567890123"));
+    let snapshot: serde_json::Value = serde_json::from_str(output.strip_prefix("{}\t").unwrap())?;
+    assert!(snapshot["markdown"]
+        .as_str()
+        .unwrap()
+        .contains("Summary containing \"quotes\""));
+    assert_eq!(snapshot["findings"][0]["title"], "Old name");
+    Ok(())
+}
+
+#[test]
+fn report_snapshot_fails_closed_on_either_corrupt_file() -> Result<()> {
+    let root = Fixture::new();
+    let file = root.0.join("run.json");
+    let rows = root.0.join("vulnerabilities.json");
+    fs::write(&file, "{")?;
+    assert!(super::snapshot(&file)
+        .unwrap_err()
+        .to_string()
+        .contains("run.json"));
+    fs::write(&file, "[]")?;
+    assert_eq!(super::snapshot(&file)?, "null");
+    fs::write(&file, r#"{"status":"completed"}"#)?;
+    fs::write(&rows, "[")?;
+    assert!(super::snapshot(&file)
+        .unwrap_err()
+        .to_string()
+        .contains("vulnerabilities.json"));
+    assert_eq!(fs::read_to_string(&rows)?, "[");
+    Ok(())
+}
+
+#[test]
+fn restore_separates_usage_without_reencoding_or_confusing_nested_fields() -> Result<()> {
+    let root = Fixture::new();
+    let file = root.0.join("run.json");
+    let usage = r#"{"cost":1.2300e-1,"label":"\t\n","large":123456789012345678901234}"#;
+    let source = format!("{{\n\t\"nested\":{{\"llm_usage\":{usage}}},\"llm_\\u0075sage\":\t{usage},\"start_time\":\"then\",\"end_time\":false,\"scan_results\":[]}}");
+    fs::write(&file, &source)?;
+    let reply = super::snapshot(&file)?;
+    assert_eq!(reply.matches('\t').count(), 1);
+    let (raw, body) = reply.split_once('\t').unwrap();
+    assert_eq!(raw, usage);
+    let view: serde_json::Value = serde_json::from_str(body)?;
+    assert_eq!(view["times"], json!(["then", null]));
+    assert!(view["markdown"].is_null());
+    assert!(view["record"]["llm_usage"].is_null());
+    assert!(body.contains(usage));
+    assert_eq!(fs::read_to_string(file)?, source);
+    Ok(())
+}
+
+#[test]
+fn restore_accepts_only_usage_objects_and_rejects_ambiguous_bills() -> Result<()> {
+    let root = Fixture::new();
+    let file = root.0.join("run.json");
+    for raw in ["null", "17", "[]", r#""invalid""#] {
+        fs::write(&file, format!(r#"{{"llm_usage":{raw},"end_time":"now"}}"#))?;
+        let output = super::snapshot(&file)?;
+        let view: serde_json::Value = serde_json::from_str(output.strip_prefix("{}\t").unwrap())?;
+        assert_eq!(view["times"], json!([null, "now"]));
+        assert!(view["record"]["llm_usage"].is_null());
+    }
+    fs::write(&file, r#"{"llm_usage":{},"llm_usage":{"cost":5}}"#)?;
+    assert!(super::snapshot(&file).is_err());
+    Ok(())
+}
+
+#[test]
+fn saved_ledger_matches_compact_input_after_pretty_printing() -> Result<()> {
+    let root = Fixture::new();
+    let file = root.0.join("run.json");
+    let usage = r#"{"label":" a  b \" \\ \t ","provider":"x y","cost":2.25}"#;
+    replace(&file, &format!(r#"{{"llm_usage":{usage}}}"#))?;
+    assert_eq!(super::snapshot(&file)?.split_once('\t').unwrap().0, usage);
+    Ok(())
+}
+
+#[test]
+fn markdown_sync_repairs_missing_and_stale_files_without_a_host_cache() -> Result<()> {
+    let root = Fixture::new();
+    let mut reports = json!([{"id":"one","title":"First"},{"id":"two","title":"Other"}]);
+    reports[0]["description"] = json!("data ".repeat(4000));
+    snapshot(&root, &reports, false)?;
+    let md = root.0.join("vulnerabilities/one.md");
+    let original = fs::read(&md)?;
+    assert!(original.len() > 16384);
+    let mut altered = original.clone();
+    altered[16384] ^= 1;
+    for incorrect in [
+        altered,
+        original[..8192].to_vec(),
+        [original.as_slice(), b"extra"].concat(),
+    ] {
+        fs::write(&md, incorrect)?;
+        assert_eq!(
+            snapshot(&root, &reports, false)?["published"],
+            json!(["one"])
+        );
+        assert_eq!(fs::read(&md)?, original);
+    }
+    fs::remove_file(&md)?;
+    assert_eq!(
+        snapshot(&root, &reports, false)?["published"],
+        json!(["one"])
+    );
+    reports[0]["title"] = json!("Later");
+    assert_eq!(
+        snapshot(&root, &reports, false)?["published"],
+        json!(["one"])
+    );
+    assert!(fs::read_to_string(&md)?.starts_with("# Later"));
+    assert_eq!(snapshot(&root, &reports, false)?["published"], json!([]));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn markdown_sync_never_reads_through_a_link() -> Result<()> {
+    let root = Fixture::new();
+    let reports = json!([{"id":"one","title":"First"}]);
+    snapshot(&root, &reports, false)?;
+    let md = root.0.join("vulnerabilities/one.md");
+    let other = root.0.join("other");
+    fs::rename(&md, &other)?;
+    std::os::unix::fs::symlink(&other, &md)?;
+    assert!(snapshot(&root, &reports, false).is_err());
+    assert!(md.is_symlink());
+    assert!(fs::read_to_string(other)?.starts_with("# First"));
     Ok(())
 }

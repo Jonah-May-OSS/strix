@@ -44,12 +44,11 @@ def test_missing_worker_does_not_unlock_history(monkeypatch: pytest.MonkeyPatch)
 def test_otp_handoff_only_returns_email(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     path = tmp_path / "viewer-auth.json"
     monkeypatch.setattr(native, "AUTH_PATH", path)
-    relay = Mock(return_value={"ok": True, "email": "user@example.invalid"})
-    monkeypatch.setattr(native, "viewer_relay", relay)
-    assert native.otp_verify("user@example.invalid", "fixture") == "user@example.invalid"
-    relay.assert_called_once_with(
-        kind="verify", email="user@example.invalid", code="fixture", auth_path=str(path)
-    )
+    relay = Mock(return_value={"ok": True, "email": "user@example.invalid", "token": "private"})
+    monkeypatch.setattr(native, "_relay", relay)
+    action = {"kind": "verify", "email": "user@example.invalid", "code": "fixture"}
+    assert native.viewer_relay(**action) == {"verified": True, "email": "user@example.invalid"}
+    relay.assert_called_once_with(["viewer-relay"], {"action": {**action, "auth_path": str(path)}})
     relay.return_value = {"ok": True}
     with pytest.raises(native.RelayError):
-        native.otp_verify("user@example.invalid", "fixture")
+        native.viewer_relay(**action)

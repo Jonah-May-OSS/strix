@@ -5,12 +5,13 @@ from __future__ import annotations
 import json
 import logging
 import threading
+from time import monotonic_ns
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from strix.config.loader import load_settings
 from strix.interface.viewer.native import terminal_stats
-from strix.report.pricing import pricing_models
+from strix.report.pricing import pricing_models, sdk_quote
 from strix.report.writer import reporter_path
 
 
@@ -39,6 +40,9 @@ class LLMUsageLedger:
     """SDK adapter. Keep serialized receipts for recovery across reporter restarts."""
 
     def __init__(self) -> None:
+        # This origin belongs to the host, independent of saved runs and
+        # reporter restarts. Clock samples never enter the persisted journal.
+        self._started_ns = monotonic_ns()
         self._lock = threading.RLock()
         self.zero_cost = False
         self._id = uuid4().hex
@@ -53,7 +57,7 @@ class LLMUsageLedger:
             if len(self._journal) - self._offset >= 128:
                 self._request("cost")
 
-    def _request(self, mode: str, baseline: dict[str, Any] | None = None) -> Any:
+    def _request(self, mode: str) -> Any:
         with self._lock:
             model, rates = _configured_prices()
             key = (len(self._journal), self.zero_cost, model, rates)
@@ -61,6 +65,7 @@ class LLMUsageLedger:
                 return self._cached[1]
             binary = reporter_path()
             offset = self._offset
+            clock = {"clock_ns": [self._started_ns, monotonic_ns()]} if mode == "delta" else {}
             while True:
                 header = _encode(
                     {
@@ -70,7 +75,7 @@ class LLMUsageLedger:
                         "subscription": self.zero_cost,
                         "id": self._id,
                         "offset": offset,
-                        "baseline": baseline,
+                        **clock,
                     }
                 )
                 request = b"ledger\t" + header + b"\t" + b"\t".join(self._journal[offset:])
@@ -98,14 +103,15 @@ class LLMUsageLedger:
             return False
         from agents.usage import serialize_usage
 
-        estimate = None if self.zero_cost else _estimate_litellm_cost(usage, model)
+        snapshot = serialize_usage(usage)
+        estimates = [] if self.zero_cost else _sdk_estimates(snapshot, model)
         self._append(
             "add",
             id=str(agent_id or "unknown"),
             name=agent_name,
             model=model,
-            usage=serialize_usage(usage),
-            estimate=estimate or 0.0,
+            usage=snapshot,
+            estimate=estimates,
         )
         return True
 
@@ -140,38 +146,81 @@ class LLMUsageLedger:
     def to_record(self) -> dict[str, Any]:
         return dict(self._request("record"))
 
-    def since(self, baseline: dict[str, Any]) -> dict[str, Any]:
-        return dict(self._request("delta", baseline))
+    def process_totals(self) -> dict[str, Any]:
+        return dict(self._request("delta"))
 
-    def hydrate(self, raw_usage: Any) -> None:
-        # Restore into a distinct journal. Only swap once the worker acknowledges it.
-        replacement = LLMUsageLedger()
-        replacement.zero_cost = self.zero_cost
-        if isinstance(raw_usage, dict) and raw_usage:
-            rows = []
-            for row in raw_usage.get("agents") or []:
-                if not isinstance(row, dict):
-                    continue
-                if "estimated_cost" not in row and raw_usage.get("observed_cost") is not None:
-                    model = row.get("model")
-                    priced = False
-                    if isinstance(model, str):
-                        from agents.usage import deserialize_usage
+    def hydrate(self, raw_usage: Any) -> dict[str, Any]:
+        """Apply a saved ledger only after the worker returns a complete checkpoint."""
+        saved = raw_usage if isinstance(raw_usage, dict) else {}
+        return self.hydrate_document(_encode(saved), saved)
 
-                        try:
-                            priced = bool(_estimate_litellm_cost(deserialize_usage(row), model))
-                        except (TypeError, ValueError, AttributeError):
-                            logger.warning("Invalid legacy usage row")
-                    rows.append({**row, "priced": priced})
-                else:
-                    rows.append(row)
-            replacement._append("restore", record={**raw_usage, "agents": rows})
-            replacement._request("cost")
+    def hydrate_document(
+        self, payload: bytes, saved: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        """Decode saved counters only on a canonical match or a legacy SDK request."""
         with self._lock:
-            self._id = replacement._id
-            self._journal = replacement._journal
-            self._offset = replacement._offset
-            self._cached = replacement._cached
+            identity = uuid4().hex
+            model, rates = _configured_prices()
+            header: dict[str, Any] = {
+                "id": identity,
+                "offset": 0,
+                "mode": "import",
+                "model": model,
+                "rates": rates,
+                "subscription": self.zero_cost,
+            }
+            binary = reporter_path()
+
+            def request() -> bytes:
+                return terminal_stats(binary, b"ledger\t" + _encode(header) + b"\t" + payload)
+
+            reply = request()
+            try:
+                if reply.startswith(b"price\t"):
+                    if saved is None:
+                        saved = json.loads(payload)
+                    indexes = json.loads(reply.split(b"\t", 1)[1])
+                    header["priced"] = [i for i in indexes if _legacy_priced(saved["agents"][i])]
+                    reply = request()
+                event, record = _restored(reply, saved, payload)
+                cost = float(record["cost"])
+            except (IndexError, KeyError, TypeError, ValueError) as exc:
+                raise OSError("Invalid saved usage response") from exc
+            self._id = identity
+            self._journal = [event]
+            self._offset = 1
+            self._cached = ((1, self.zero_cost, model, rates), cost)
+            return record
+
+
+def _restored(
+    reply: bytes, saved: dict[str, Any] | None, payload: bytes
+) -> tuple[bytes, dict[str, Any]]:
+    status, event, data = reply.removesuffix(b"\n").split(b"\t")
+    if (
+        status != b"ready"
+        or not event.startswith(b'{"kind":"checkpoint",')
+        or not event.endswith(b"}")
+    ):
+        raise ValueError("Invalid checkpoint")
+    if data == b"same":
+        record = saved if saved is not None else json.loads(payload)
+    else:
+        record = json.loads(data)
+    if not isinstance(record, dict) or not isinstance(record.get("agents"), list):
+        raise TypeError("Missing saved usage record")
+    return event, record
+
+
+def _legacy_priced(row: dict[str, Any]) -> bool:
+    """Resolve only the SDK estimates requested for pre-estimate reports."""
+    from agents.usage import deserialize_usage, serialize_usage
+
+    try:
+        return bool(_sdk_estimates(serialize_usage(deserialize_usage(row)), row["model"]))
+    except (TypeError, ValueError, AttributeError):
+        logger.warning("Invalid legacy usage row")
+        return False
 
 
 def _usage_has_activity(usage: Usage) -> bool:
@@ -184,81 +233,19 @@ def _usage_has_activity(usage: Usage) -> bool:
     )
 
 
-def _estimate_litellm_cost(usage: Usage, model: str | None) -> float | None:
-    if not model:
-        return None
-
-    entries = list(usage.request_usage_entries)
-    if not entries:
-        return _estimate_litellm_entry_cost(usage, model)
-
-    total = 0.0
-    estimated_any = False
-    for entry in entries:
-        cost = _estimate_litellm_entry_cost(entry, model)
-        if cost is None:
-            continue
-        total += cost
-        estimated_any = True
-
-    return total if estimated_any else None
-
-
-def _estimate_litellm_entry_cost(entry: Any, model: str) -> float | None:
-    prompt_tokens = _int_or_zero(getattr(entry, "input_tokens", 0))
-    completion_tokens = _int_or_zero(getattr(entry, "output_tokens", 0))
-    total_tokens = _int_or_zero(getattr(entry, "total_tokens", 0))
-    if total_tokens <= 0:
-        total_tokens = prompt_tokens + completion_tokens
-    if total_tokens <= 0:
-        return None
-
-    usage_payload: dict[str, Any] = {
-        "prompt_tokens": prompt_tokens,
-        "completion_tokens": completion_tokens,
-        "total_tokens": total_tokens,
-    }
-    prompt_details = _details_to_dict(getattr(entry, "input_tokens_details", None))
-    completion_details = _details_to_dict(getattr(entry, "output_tokens_details", None))
-    if prompt_details:
-        usage_payload["prompt_tokens_details"] = prompt_details
-    if completion_details:
-        usage_payload["completion_tokens_details"] = completion_details
-
-    from litellm import completion_cost
-
-    for resolved in pricing_models(model, ledger=True):
-        try:
-            cost = completion_cost(
-                completion_response={"model": resolved, "usage": usage_payload},
-                model=resolved,
-            )
-        except Exception:  # nosec B112  # noqa: BLE001, S112
-            continue
-        if cost > 0:
-            return float(cost)
-    logger.debug("LiteLLM cost estimate unavailable for model %s", model)
-    return None
-
-
-def _details_to_dict(details: Any) -> dict[str, Any]:
-    if details is None:
-        return {}
-    if isinstance(details, list):
-        for item in details:
-            result = _details_to_dict(item)
-            if result:
-                return result
-        return {}
-    if hasattr(details, "model_dump"):
-        return _details_to_dict(details.model_dump())
-    if not isinstance(details, dict):
-        return {}
-    return {str(k): v for k, v in details.items() if v is not None}
-
-
-def _int_or_zero(value: Any) -> int:
+def _sdk_estimates(snapshot: dict[str, Any], model: str | None) -> list[float]:
+    """Request one native batch per priced snapshot, regardless of history length."""
+    if not model or not (models := pricing_models(model, ledger=True)):
+        return []
+    request = b"estimate\t" + _encode(snapshot)
+    binary = reporter_path()
+    # Preparation is read-only. A broken pipe is safe to retry before calling
+    # the SDK or appending the event to the recovery journal.
     try:
-        return max(0, int(value or 0))
-    except (TypeError, ValueError):
-        return 0
+        reply = terminal_stats(binary, request)
+    except (OSError, ValueError):
+        reply = terminal_stats(binary, request)
+    payloads = json.loads(reply)
+    if not isinstance(payloads, list) or not all(isinstance(row, dict) for row in payloads):
+        raise OSError("Invalid usage pricing response")
+    return [quote for payload in payloads if (quote := sdk_quote(payload, models)) is not None]

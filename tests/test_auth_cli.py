@@ -104,3 +104,27 @@ def test_login_accepts_provider_aliases(provider: str, monkeypatch: pytest.Monke
 
     assert auth_cli.run_auth(["login", provider]) == 0
     assert reached["flow"] is True
+
+
+def test_callback_page_uses_no_login_data(monkeypatch: pytest.MonkeyPatch) -> None:
+    def unavailable(operation: str) -> None:
+        assert operation == "callback_page"
+        raise OSError
+
+    assert "data:image/png;base64," in auth_cli._render_callback_html()
+    monkeypatch.setattr(auth_cli, "local_policy", unavailable)
+    assert "Return to your terminal" in auth_cli._render_callback_html()
+
+
+def test_account_status_renders_untrusted_labels_as_literal_text(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(
+        codex,
+        "read_record",
+        lambda: {"account_id": "[bold]test[/]\x1b[2J\u202eabc", "access": "private"},
+    )
+    assert auth_cli.run_auth(["status"]) == 0
+    text = capsys.readouterr().out
+    assert r"[bold]test[/]\x1b[2J\u202eabc" in text
+    assert "private" not in text

@@ -104,7 +104,7 @@ We welcome feature ideas! Please:
 
 `strix view` serves a prebuilt web UI whose source lives in
 `strix/interface/viewer/frontend/` (a Vite + React project) and whose built output is
-committed to `strix/interface/viewer/static/` and shipped in the package. End users never
+committed to `strix/interface/viewer/static/` and embedded in `strix-report`. End users never
 run a JS build. If you change anything under `strix/interface/viewer/frontend/`, rebuild
 and commit the output:
 
@@ -112,7 +112,7 @@ and commit the output:
 make viewer   # or: cd strix/interface/viewer/frontend && npm ci && npm run build
 ```
 
-Commit both the source change and the regenerated `strix/interface/viewer/static/`.
+Rebuild the reporter with `make report-build` to preview the embedded assets. Commit both the source change and the regenerated `strix/interface/viewer/static/`.
 
 ## Package builds
 

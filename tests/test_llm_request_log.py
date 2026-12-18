@@ -128,19 +128,23 @@ def _anthropic_error(
 # --------------------------------------------------------------------------- #
 
 
-def test_header_request_id_accepts_raw_and_litellm_prefixed_names() -> None:
-    assert request_log.request_id_from_headers({"Request-Id": "req_a"}) == "req_a"
-    assert request_log.request_id_from_headers({"llm_provider-request-id": "req_b"}) == "req_b"
-    assert request_log.request_id_from_headers({"x-request-id": "req_c"}) == "req_c"
-    assert request_log.request_id_from_headers({"x-amzn-requestid": "abc-123"}) == "abc-123"
-    assert request_log.request_id_from_headers({"content-type": "json"}) is None
-    assert request_log.request_id_from_headers({"request-id": "   "}) is None
-    assert request_log.request_id_from_headers(None) is None
+def test_diagnostic_plan_never_receives_header_values(monkeypatch: pytest.MonkeyPatch) -> None:
+    request_log._header_plan.cache_clear()
+    original = request_log.local_policy
+    calls = []
 
+    def capture(operation: str, **fields: Any) -> Any:
+        calls.append(fields)
+        return original(operation, **fields)
 
-def test_header_request_id_prefers_provider_id_over_cdn_ray() -> None:
-    headers = {"cf-ray": "8f0-FRA", "request-id": "req_real"}
-    assert request_log.request_id_from_headers(headers) == "req_real"
+    monkeypatch.setattr(request_log, "local_policy", capture)
+    for value in ["first-private-id", "second-private-id"]:
+        headers = {"Request-Id": value, "set-cookie": "private-cookie"}
+        assert request_log.request_id_from_headers(headers) == value
+        assert request_log.headers_from_response(headers) == {
+            "request-id": value,
+        }
+    assert calls == [{"keys": (("Request-Id", True), ("set-cookie", True))}]
 
 
 def test_body_request_id_extraction() -> None:
@@ -423,7 +427,7 @@ def test_log_line_names_upstream_recorded_during_attempt(
 # --------------------------------------------------------------------------- #
 
 
-def test_response_headers_keep_everything_as_sent() -> None:
+def test_response_headers_keep_vendor_metadata_without_cookies() -> None:
     picked = request_log.headers_from_response(
         {
             "llm_provider-anthropic-ratelimit-requests-remaining": "49",
@@ -453,19 +457,40 @@ def test_response_headers_keep_everything_as_sent() -> None:
         "x-should-retry": "false",
         "openai-processing-ms": "812",
         "www-authenticate": "Bearer realm=x",
-        "set-cookie": "__cf_bm=abc",
         "x-vendor-new-header": "kept without a code change",
     }
     assert request_log.headers_from_response({}) is None
     assert request_log.headers_from_response(None) is None
 
 
-def test_response_headers_are_bounded() -> None:
-    headers = {f"x-h{i}": "v" * 5000 for i in range(200)}
-    picked = request_log.headers_from_response(headers)
-    assert picked is not None
-    assert len(picked) == request_log.HEADERS_MAX_COUNT
-    assert all(len(v) <= request_log.HEADER_VALUE_MAX_CHARS for v in picked.values())
+def test_detail_plan_keeps_private_values_and_keys_in_process(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original = request_log.local_policy
+    calls = []
+
+    def capture(operation: str, **fields: Any) -> Any:
+        calls.append(fields)
+        return original(operation, **fields)
+
+    monkeypatch.setattr(request_log, "local_policy", capture)
+    assert request_log.bound_details(
+        {
+            "private-name": [
+                None,
+                {"access_token": "private-token", "input_tokens": 3},
+                "private-text",
+            ],
+            "_dropped": ["fake"],
+        }
+    ) == {"private-name": [None, {"input_tokens": 3}, "private-text"]}
+    assert calls and "private" not in repr(calls)
+
+    def unavailable(*_args: Any, **_kwargs: Any) -> None:
+        raise OSError
+
+    monkeypatch.setattr(request_log, "local_policy", unavailable)
+    assert request_log.bound_details({"note": "private-text"}) is None
 
 
 def test_details_keep_everything_as_written_and_bound_it() -> None:
@@ -510,28 +535,31 @@ def test_details_keep_everything_as_written_and_bound_it() -> None:
     assert request_log.bound_details({"messages": []}) is None
 
 
-def test_details_are_bounded_by_size_and_name_the_dropped_keys() -> None:
-    big = {"small": 1, "huge": ["x" * 200] * 32, "medium": {"k": "y" * 200}}
-    request_log.DETAILS_MAX_BYTES, saved = 1024, request_log.DETAILS_MAX_BYTES
-    try:
-        details = request_log.bound_details(big)
-    finally:
-        request_log.DETAILS_MAX_BYTES = saved
-    assert details is not None
-    assert details["small"] == 1
-    assert details["_dropped"] == ["huge"]
-    assert "huge" not in details
-    assert (request_log.json_size(details) or 0) <= 1024
+def test_oversized_details_use_exact_compact_encoding() -> None:
+    key = '鍵"'
+    details = request_log.bound_details({key: ["鍵" * 256] * 32, "small": 0})
+    assert details == {"small": 0, "_dropped": [key]}
+
+
+def test_empty_properties_do_not_displace_later_metadata() -> None:
+    data: dict[str, Any] = {str(i): {"empty": []} for i in range(34)}
+    data["tail"] = False
+    assert request_log.bound_details(data) == {"tail": False}
+
+
+def test_excessive_or_invalid_details_are_omitted() -> None:
+    assert request_log.bound_details({"invalid": float("nan")}) is None
+    assert request_log.bound_details({"too_many": [[[True] * 32] * 32] * 32}) is None
 
 
 def test_details_list_and_string_bounds() -> None:
     details = request_log.bound_details(
-        {"items": list(range(100)), "long": "z" * 1000, "keys": {str(i): i for i in range(100)}}
+        {"items": range(10**9), "long": "z" * 1000, "keys": {str(i): i for i in range(100)}}
     )
     assert details is not None
-    assert len(details["items"]) == request_log.DETAILS_MAX_ITEMS
-    assert len(details["long"]) == request_log.DETAILS_MAX_STRING
-    assert len(details["keys"]) == request_log.DETAILS_MAX_ITEMS
+    assert len(details["items"]) == 32
+    assert len(details["long"]) == 256
+    assert len(details["keys"]) == 32
 
 
 def test_json_size_counts_utf8_bytes_of_compact_json() -> None:
@@ -594,7 +622,6 @@ def test_litellm_success_carries_sizes_finish_reason_headers_and_details() -> No
         "max_tokens": 4096,
         "temperature": 0,
         "tools": [{"name": "a"}, {"name": "b"}],
-        "extra_headers": {"authorization": "Bearer x"},
         "message_count": 1,
         "tool_count": 2,
     }
@@ -1075,7 +1102,7 @@ async def test_openai_route_success_reads_request_id_and_headers_from_the_wire(
     assert event.response_headers is not None
     assert event.response_headers["openai-processing-ms"] == "812"
     assert event.response_headers["x-ratelimit-remaining-tokens"] == "999"
-    assert event.response_headers["set-cookie"] == "__cf_bm=abc"
+    assert "set-cookie" not in event.response_headers
 
 
 @pytest.mark.asyncio

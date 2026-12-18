@@ -2,8 +2,27 @@
 use crate::{history, terminal, Result};
 use serde_json::{json, Value};
 use std::path::Path;
+mod forms;
+pub(crate) use forms::embedded;
 mod session;
 pub use session::run;
+
+// Browsers scope cookies by host, so concurrent local viewers need a port suffix.
+const COOKIE_PREFIX: &str = "strix_viewer_session_";
+const COOKIE_ATTRIBUTES: &str = "Path=/; HttpOnly; SameSite=Strict";
+
+const POST_BYTES: usize = 64 * 1024;
+
+pub(crate) fn policy() -> Value {
+    json!({
+        "cookie_prefix": COOKIE_PREFIX,
+        "cookie_attributes": COOKIE_ATTRIBUTES,
+        "headers": strix_viewer::SESSION_HEADERS,
+        "events": crate::analytics::browser_events(),
+        "post_bytes": POST_BYTES,
+        "relay": forms::policy()
+    })
+}
 
 const USAGE: &str = "usage: strix view [-h] [--port PORT] [--host HOST] [--no-open] [run]";
 const HELP: &str = r#"Open a local web view of a Strix run (live or finished).

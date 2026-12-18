@@ -6,13 +6,12 @@ import os
 from typing import TYPE_CHECKING, Any, cast
 
 from rich.console import Console
-from rich.markup import escape
 
 import strix.interface.cloud.http as http  # noqa: PLR0402
 from strix.interface.cloud.arguments import CloudArgumentParser
 from strix.interface.cloud.render import emit, json_mode
-from strix.interface.platform_cli import read_record, save_record
-from strix.interface.terminal_text import sanitize_terminal_text
+from strix.interface.platform_cli import update_scope_metadata
+from strix.interface.terminal_text import print_account, terminal_markup
 
 
 if TYPE_CHECKING:
@@ -32,7 +31,7 @@ def run_session(argv: list[str]) -> int:
         normalized.pop(0)
         return _run_scopes_set(console, normalized)
     if verb not in {"show", "scopes"}:
-        console.print(f"[red]Unknown session command:[/] {escape(sanitize_terminal_text(verb))}")
+        console.print(f"[red]Unknown session command:[/] {terminal_markup(verb)}")
         _print_help(console)
         return http.EXIT_USAGE
     return _run_show(console, normalized, scopes_only=verb == "scopes")
@@ -76,17 +75,7 @@ def _run_show(console: Console, argv: list[str], *, scopes_only: bool) -> int:
     if as_json:
         emit(console, record, as_json=True)
         return http.EXIT_OK
-    scopes = _string_list(record.get("scopes"))
-    ceiling = _string_list(record.get("scope_ceiling"))
-    profile = str(record.get("scope_profile") or "custom").title()
-    if not scopes_only:
-        device_name = escape(str(record.get("device_name") or "this device"))
-        console.print(f"[green]Active CLI session[/] on [bold]{device_name}[/]")
-        console.print(f"  Workspace: {escape(str(record.get('organization_id') or 'unknown'))}")
-    console.print(f"  Access: {profile} · {len(scopes)} scopes granted · {len(ceiling)} maximum")
-    if args.show_scopes or scopes_only:
-        console.print(f"  Granted: [dim]{escape(' '.join(scopes))}[/]")
-        console.print(f"  Ceiling: [dim]{escape(' '.join(ceiling))}[/]")
+    print_account(console, "scopes" if scopes_only else "session", record, show=args.show_scopes)
     return http.EXIT_OK
 
 
@@ -117,32 +106,21 @@ def _run_scopes_set(console: Console, argv: list[str]) -> int:
         return _error(console, http.CloudError("invalid CLI session response"), as_json=as_json)
     result = cast("dict[str, Any]", payload)
     if not external:
-        stored = read_record()
-        if stored is not None:
-            stored.update(
-                {
-                    key: result[key]
-                    for key in ("scopes", "requested_scopes", "scope_ceiling", "scope_profile")
-                    if key in result
-                }
+        try:
+            update_scope_metadata(result)
+        except OSError:
+            return _error(
+                console,
+                http.CloudError(
+                    "Session changed remotely, but local scope metadata could not be saved."
+                ),
+                as_json=as_json,
             )
-            save_record(stored)
     if as_json:
         emit(console, result, as_json=True)
     else:
-        scopes = _string_list(result.get("scopes"))
-        profile = str(result.get("scope_profile") or "custom").title()
-        console.print(f"[green]✓ CLI access updated.[/] {profile} · {len(scopes)} scopes granted")
-        if args.show_scopes:
-            console.print(f"  Scopes: [dim]{escape(' '.join(scopes))}[/]")
+        print_account(console, "updated", result, show=args.show_scopes)
     return http.EXIT_OK
-
-
-def _string_list(value: Any) -> list[str]:
-    if not isinstance(value, list):
-        return []
-    items = cast("list[Any]", cast("Any", value))
-    return [str(item) for item in items]
 
 
 def _error(console: Console, error: http.CloudError, *, as_json: bool) -> int:
@@ -155,7 +133,7 @@ def _error(console: Console, error: http.CloudError, *, as_json: bool) -> int:
             payload.pop("detail", None)
         emit(console, payload, as_json=True)
     else:
-        console.print(f"[red]Error:[/] {escape(sanitize_terminal_text(error))}")
+        console.print(f"[red]Error:[/] {terminal_markup(error)}")
     return error.exit_code
 
 

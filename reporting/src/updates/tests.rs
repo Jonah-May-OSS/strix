@@ -87,3 +87,81 @@ fn atomic_cache_roundtrip() -> Result<()> {
     fs::remove_dir(root)?;
     Ok(())
 }
+
+#[test]
+fn package_manager_commands() {
+    for (frozen, prefix, method, command) in [
+        (true, "/uv/tools/strix", "binary", "strix --update"),
+        (
+            false,
+            r"C:\apps\pipx\venvs\strix",
+            "pipx",
+            "pipx upgrade strix-agent",
+        ),
+        (false, "/home/me/pipx", "pipx", "pipx upgrade strix-agent"),
+        (
+            false,
+            "/home/me/uv/tools/strix",
+            "uv",
+            "uv tool upgrade strix-agent",
+        ),
+        (
+            false,
+            "/opt/pipx-other",
+            "pip",
+            "pip install --upgrade strix-agent",
+        ),
+    ] {
+        let result = installation(frozen, prefix);
+        assert_eq!(result["method"], method);
+        assert_eq!(result["commands"][method], command);
+    }
+}
+
+#[test]
+fn notices_suppress_invalid_current_skipped_and_older_releases() {
+    for (version, current, skipped) in [
+        ("1.0", "1.0", ""),
+        ("1.0", "2.0", ""),
+        ("9.9.9", "unknown", ""),
+        ("9.9.9", "[red]1.0", ""),
+        ("9.9.9[link]", "1.0", ""),
+        (" v9.9.9 ", "1.0", "9.9.9"),
+        ("9.9.9", "1.0", "v9.9.9"),
+    ] {
+        let data = json!({"latest_version":version,"skipped_version":skipped});
+        for interactive in [true, false] {
+            assert_eq!(
+                notice(&data, current, false, "", interactive, 100.),
+                json!({})
+            );
+        }
+    }
+    assert_eq!(notice(&json!({}), "1.0", false, "", false, 100.), json!({}));
+}
+
+#[test]
+fn notices_use_one_normalized_release_and_the_detected_installation() {
+    let data = json!({"latest_version":" v9.9.10 ","skipped_version":"9.9.9"});
+    for (binary, prefix, method) in [
+        (true, "", "binary"),
+        (false, "/uv/tools/strix", "uv"),
+        (false, "/pipx/env", "pipx"),
+        (false, "", "pip"),
+    ] {
+        let show = |interactive| notice(&data, "1.0", binary, prefix, interactive, 100.);
+        let info = show(false);
+        let line = info["lines"][0].as_str().unwrap();
+        assert!(line.contains("9.9.10") && line.contains(command(method)));
+        assert!(info.get("prompt").is_none());
+        let prompt = show(true);
+        assert_eq!(prompt["method"], method);
+        assert_eq!(prompt["version"], "9.9.10");
+        assert_eq!(prompt["choices"], json!(["y", "n", "s"]));
+        assert_eq!(prompt["default"], "n");
+        assert!(!prompt["lines"][1]
+            .as_str()
+            .unwrap()
+            .contains(command(method)));
+    }
+}

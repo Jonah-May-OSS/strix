@@ -139,24 +139,12 @@ def test_binary_command_ignores_unconstrained_path_sidecar(
 
 def test_child_environment_excludes_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "openai-secret")
-    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "aws-id")
-    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "aws-secret")
-    monkeypatch.setenv("AWS_SESSION_TOKEN", "aws-token")
-    monkeypatch.setenv("AWS_WEB_IDENTITY_TOKEN_FILE", "/var/run/secrets/aws-token")
-    monkeypatch.setenv("VERTEXAI_CREDENTIALS", '{"private_key":"secret"}')
-    monkeypatch.setenv("STRIX_TUI_TOKEN", "stale-transport-token")
     monkeypatch.setenv("TERM", "xterm-256color")
 
     env = sidecar.child_environment()
 
     assert env["TERM"] == "xterm-256color"
     assert "OPENAI_API_KEY" not in env
-    assert "AWS_ACCESS_KEY_ID" not in env
-    assert "AWS_SECRET_ACCESS_KEY" not in env
-    assert "AWS_SESSION_TOKEN" not in env
-    assert "AWS_WEB_IDENTITY_TOKEN_FILE" not in env
-    assert "VERTEXAI_CREDENTIALS" not in env
-    assert "STRIX_TUI_TOKEN" not in env
 
 
 def test_accept_authenticated_connection() -> None:

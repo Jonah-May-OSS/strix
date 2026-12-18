@@ -59,14 +59,8 @@ def _get(url: str, *, cookie: str | None = None) -> tuple[int, str, bytes]:
         return resp.status, resp.headers.get("Content-Type", ""), resp.read()
 
 
-def test_server_serves_api_and_static(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_server_serves_api_and_static(tmp_path: Path) -> None:
     run_dir = _make_run(tmp_path, "served", status="completed", end_time="2026-01-01T00:00:00Z")
-
-    assets = tmp_path / "bundle"
-    (assets / "assets").mkdir(parents=True)
-    (assets / "index.html").write_text("<!doctype html><div id=root></div>", encoding="utf-8")
-    (assets / "assets" / "app.js").write_text("console.log(1)", encoding="utf-8")
-    monkeypatch.setattr("strix.interface.viewer.server.bundle_dir", lambda: assets)
 
     httpd, url, token = serve(run_dir, open_browser=False)
     try:
@@ -80,103 +74,140 @@ def test_server_serves_api_and_static(tmp_path: Path, monkeypatch: pytest.Monkey
         assert {a["id"] for a in json.loads(body)["agents"]} == {"root", "child"}
 
         # Real asset is served.
-        status, ctype, _ = _get(f"{url}/assets/app.js")
+        status, ctype, image = _get(f"{url}/logo.png")
         assert status == 200
+        assert ctype == "image/png"
+        assert image.startswith(b"\x89PNG")
 
         # Unknown non-API route falls back to index.html (SPA routing).
         status, ctype, body = _get(f"{url}/agents/root")
         assert status == 200
-        assert b"<div id=root>" in body
+        assert b'<div id="root">' in body
     finally:
         httpd.shutdown()
         httpd.server_close()
 
 
-def test_server_event_endpoint_forwards_cta(
+def test_viewer_applies_native_event_projection(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    run_dir = _make_run(tmp_path, "evt", status="running", end_time=None)
-    assets = tmp_path / "bundle"
-    assets.mkdir()
-    (assets / "index.html").write_text("x", encoding="utf-8")
-    monkeypatch.setattr("strix.interface.viewer.server.bundle_dir", lambda: assets)
-
-    seen: list[tuple[str, str | None]] = []
+    run_dir = _make_run(tmp_path, "events", status="running", end_time=None)
+    seen: list[tuple[str, dict[str, str]]] = []
     monkeypatch.setattr(
-        "strix.telemetry.posthog.viewer_cta_clicked",
-        lambda cta, surface=None: seen.append((cta, surface)),
+        "strix.telemetry.posthog._send", lambda name, props: seen.append((name, props))
     )
-
-    httpd, url, _ = serve(run_dir, open_browser=False)
+    httpd, url, token = serve(run_dir, open_browser=False)
     try:
-        body = json.dumps(
-            {"event": "cta_clicked", "cta": "PR reviews", "surface": "sidebar_nav"}
-        ).encode()
-        req = urllib.request.Request(  # noqa: S310 - localhost test server
-            f"{url}/api/event", data=body, headers={"Content-Type": "application/json"}
-        )
-        with urllib.request.urlopen(req) as resp:  # noqa: S310  # nosec B310
-            assert resp.status == 204
-        assert seen == [("PR reviews", "sidebar_nav")]
+        cookie = _session_cookie(url, token)
+        assert _post(url, "/api/event", {"event": "cta_clicked"})[0] == 403
+        assert not seen
+        for body in [
+            {"event": "cta_clicked", "cta": " pr_reviews ", "surface": "sidebar"},
+            {"event": "cta_clicked", "cta": "customer_id", "surface": "internal.host"},
+            {"event": "email_submitted", "purpose": "private", "code": "123456"},
+            {"event": "email_verified", "purpose": "report", "email": "private@example.org"},
+            {"event": "agent_steered", "message": "private"},
+            {"event": "feedback_submitted"},
+            {"event": "not_a_real_event"},
+            {"event": []},
+        ]:
+            assert _post(url, "/api/event", body, cookie=cookie)[0] == 204
+        assert seen == [
+            ("viewer_cta_clicked", {"cta": "pr_reviews", "surface": "sidebar"}),
+            ("viewer_cta_clicked", {}),
+            ("viewer_email_submitted", {}),
+            ("viewer_email_verified", {"purpose": "report"}),
+            ("viewer_agent_steered", {}),
+        ]
     finally:
         httpd.shutdown()
         httpd.server_close()
 
 
-def test_server_event_endpoint_forwards_email_funnel(
+def test_embedded_viewer_rejects_large_body_before_dispatch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    run_dir = _make_run(tmp_path, "evt2", status="running", end_time=None)
-    assets = tmp_path / "bundle"
-    assets.mkdir()
-    (assets / "index.html").write_text("x", encoding="utf-8")
-    monkeypatch.setattr("strix.interface.viewer.server.bundle_dir", lambda: assets)
+    run_dir = _make_run(tmp_path, "limited", status="running", end_time=None)
+    sent: list[str] = []
 
-    seen: list[tuple[str, str | None]] = []
-    monkeypatch.setattr(
-        "strix.telemetry.posthog.viewer_email_event",
-        lambda step, purpose=None: seen.append((step, purpose)),
-    )
+    def capture(**action: str) -> dict[str, bool]:
+        assert action["kind"] == "feedback"
+        sent.append(action["message"])
+        return {"ok": True}
 
-    httpd, url, _ = serve(run_dir, open_browser=False)
+    monkeypatch.setattr("strix.interface.viewer.native.viewer_relay", capture)
+    monkeypatch.setattr("strix.telemetry.posthog.viewer_feedback_submitted", lambda: None)
+    httpd, url, token = serve(run_dir, open_browser=False)
     try:
-        # A whitelisted funnel event is forwarded; an unknown event is ignored.
-        for payload, expected in (
-            ({"event": "email_verified", "purpose": "report"}, [("email_verified", "report")]),
-            ({"event": "not_a_real_event"}, [("email_verified", "report")]),
-        ):
-            req = urllib.request.Request(  # noqa: S310 - localhost test server
-                f"{url}/api/event",
-                data=json.dumps(payload).encode(),
-                headers={"Content-Type": "application/json"},
+        cookie = _session_cookie(url, token)
+        for size, status in [(6000, 200), (65536, 413)]:
+            assert (
+                _post(
+                    url, "/api/feedback", {"email": "a@b.com", "message": "a" * size}, cookie=cookie
+                )[0]
+                == status
             )
-            with urllib.request.urlopen(req) as resp:  # noqa: S310  # nosec B310
-                assert resp.status == 204
-            assert seen == expected
+        assert sent == ["a" * 6000]  # Rust applies the delivery limit after handoff.
     finally:
         httpd.shutdown()
         httpd.server_close()
 
 
-def test_server_event_endpoint_forwards_agent_steered(
+def test_embedded_form_projection_and_error_privacy(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    run_dir = _make_run(tmp_path, "steerevt", status="running", end_time=None)
-    _bundle(tmp_path, monkeypatch)
+    from strix.interface.viewer import native  # noqa: PLC0415
 
-    seen: list[bool] = []
-    monkeypatch.setattr("strix.telemetry.posthog.viewer_agent_steered", lambda: seen.append(True))
+    run_dir = _make_run(tmp_path, "forms", status="running", end_time=None)
+    actions = []
 
-    httpd, url, _ = serve(run_dir, open_browser=False)
+    def capture(**action: str) -> dict[str, bool]:
+        actions.append(action)
+        if action["kind"] == "verify":
+            raise native.RelayError("invalid_code")
+        raise native.RelayError("provider private message")
+
+    monkeypatch.setattr(native, "viewer_relay", capture)
+    httpd, url, token = serve(run_dir, open_browser=False)
     try:
-        req = urllib.request.Request(  # noqa: S310 - localhost test server
-            f"{url}/api/event",
-            data=json.dumps({"event": "agent_steered"}).encode(),
-            headers={"Content-Type": "application/json"},
-        )
-        with urllib.request.urlopen(req) as resp:  # noqa: S310  # nosec B310
-            assert resp.status == 204
-        assert seen == [True]
+        cookie = _session_cookie(url, token)
+        form = {
+            "email": " name@example.invalid ",
+            "code": " 123 ",
+            "message": "hidden",
+            "auth_path": "ignored",
+        }
+        status, body = _post(url, "/api/auth/otp/start", form, cookie=cookie)
+        assert status == 502 and json.loads(body) == {"error": "unavailable"}
+        status, body = _post(url, "/api/auth/otp/verify", form, cookie=cookie)
+        assert status == 403 and json.loads(body) == {"error": "invalid_code"}
+        assert actions == [
+            {"kind": "start", "email": " name@example.invalid "},
+            {"kind": "verify", "email": " name@example.invalid ", "code": " 123 "},
+        ]
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_invalid_forms_rejected_by_real_worker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "strix.interface.viewer.native.relay_url", lambda: "https://example.invalid"
+    )
+    monkeypatch.setenv("STRIX_REQUIRE_PQC", "1")
+    run_dir = _make_run(tmp_path, "invalid", status="running", end_time=None)
+    httpd, url, token = serve(run_dir, open_browser=False)
+    try:
+        cookie = _session_cookie(url, token)
+        for endpoint, fields, reason in [
+            ("auth/otp/start", {"email": []}, "invalid_email"),
+            ("auth/otp/verify", {"email": "x", "code": "  "}, "invalid_code"),
+            ("feedback", {"email": "x", "message": 3}, "invalid_message"),
+        ]:
+            status, body = _post(url, f"/api/{endpoint}", fields, cookie=cookie)
+            assert status == 400 and json.loads(body) == {"error": reason}
     finally:
         httpd.shutdown()
         httpd.server_close()
@@ -186,10 +217,9 @@ def test_feedback_records_telemetry_on_success(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     run_dir = _make_run(tmp_path, "fbtel", status="running", end_time=None)
-    _bundle(tmp_path, monkeypatch)
 
     sent: list[bool] = []
-    monkeypatch.setattr("strix.interface.viewer.native.feedback_submit", lambda *_a: None)
+    monkeypatch.setattr("strix.interface.viewer.native.viewer_relay", lambda **_kw: {"ok": True})
     monkeypatch.setattr(
         "strix.telemetry.posthog.viewer_feedback_submitted", lambda: sent.append(True)
     )
@@ -253,22 +283,8 @@ def _get_status(url: str, *, cookie: str | None = None) -> int:
         return int(exc.code)
 
 
-def _bundle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    assets = tmp_path / "bundle"
-    assets.mkdir()
-    (assets / "index.html").write_text("<!doctype html><div id=root></div>", encoding="utf-8")
-    monkeypatch.setattr("strix.interface.viewer.server.bundle_dir", lambda: assets)
-
-
-def test_capability_issued_only_for_tokened_bootstrap(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_capability_issued_only_for_tokened_bootstrap(tmp_path: Path) -> None:
     run_dir = _make_run(tmp_path, "cookie", status="running", end_time=None)
-    assets = tmp_path / "bundle"
-    (assets / "assets").mkdir(parents=True)
-    (assets / "index.html").write_text("<!doctype html>index", encoding="utf-8")
-    (assets / "assets" / "app.js").write_text("1", encoding="utf-8")
-    monkeypatch.setattr("strix.interface.viewer.server.bundle_dir", lambda: assets)
 
     httpd, url, token = serve(run_dir, open_browser=False)
     try:
@@ -286,19 +302,23 @@ def test_capability_issued_only_for_tokened_bootstrap(
         assert f"{_cookie_name(url)}=" in cookie
         assert "HttpOnly" in cookie and "SameSite=Strict" in cookie
 
+        for suffix in (f"?token={token}&token=", f"?token={token}&token={token}", "?token=%C3%A9"):
+            with urllib.request.urlopen(f"{url}/{suffix}") as resp:  # noqa: S310  # nosec B310
+                assert resp.headers.get("Set-Cookie") is None
+        pair = cookie.split(";", 1)[0]
+        assert _get_status(url + "/api/run", cookie=f"{pair}; {pair}") == 403
+        assert _get_status(url + "/api/run", cookie=f"{_cookie_name(url)}=é") == 403
+
         # Static assets never carry it.
-        with urllib.request.urlopen(url + "/assets/app.js") as resp:  # noqa: S310  # nosec B310
+        with urllib.request.urlopen(url + "/logo.png") as resp:  # noqa: S310  # nosec B310
             assert resp.headers.get("Set-Cookie") is None
     finally:
         httpd.shutdown()
         httpd.server_close()
 
 
-def test_unauthorized_client_cannot_acquire_capability(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_unauthorized_client_cannot_acquire_capability(tmp_path: Path) -> None:
     run_dir = _make_run(tmp_path, "exposed", status="running", end_time=None)
-    _bundle(tmp_path, monkeypatch)
 
     delivered: list[tuple[str, str]] = []
 
@@ -325,9 +345,8 @@ def test_unauthorized_client_cannot_acquire_capability(
         httpd.server_close()
 
 
-def test_run_data_requires_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_run_data_requires_session(tmp_path: Path) -> None:
     run_dir = _make_run(tmp_path, "private", status="completed", end_time="2026-01-01T00:00:00Z")
-    _bundle(tmp_path, monkeypatch)
 
     httpd, url, token = serve(run_dir, open_browser=False)
     try:
@@ -341,21 +360,28 @@ def test_run_data_requires_session(tmp_path: Path, monkeypatch: pytest.MonkeyPat
         httpd.server_close()
 
 
-def test_no_other_page_may_frame_the_viewer(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_viewer_privacy_headers_and_access_logs(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     run_dir = _make_run(tmp_path, "framed", status="running", end_time=None)
-    _bundle(tmp_path, monkeypatch)
 
-    httpd, url, _token = serve(run_dir, open_browser=False)
+    caplog.set_level("DEBUG", logger="strix.interface.viewer.server")
+    httpd, url, token = serve(run_dir, open_browser=False)
     try:
+        _session_cookie(url, token)
+        assert token not in caplog.text
         for path in ("/", "/api/run"):
             try:
                 headers = urllib.request.urlopen(url + path, timeout=5).headers  # noqa: S310
             except urllib.error.HTTPError as exc:
                 headers = exc.headers
             assert headers.get("X-Frame-Options") == "DENY", path
-            assert headers.get("Content-Security-Policy") == "frame-ancestors 'none'", path
+            assert (
+                headers.get("Content-Security-Policy") == "frame-ancestors 'none'; base-uri 'none'"
+            ), path
+            assert headers.get_all("Cache-Control") == ["private, no-store"]
+            assert headers.get("Referrer-Policy") == "no-referrer"
+            assert headers.get("X-Content-Type-Options") == "nosniff"
     finally:
         httpd.shutdown()
         httpd.server_close()
@@ -363,7 +389,6 @@ def test_no_other_page_may_frame_the_viewer(
 
 def test_auth_status_reflects_expiry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     run_dir = _make_run(tmp_path, "status", status="running", end_time=None)
-    _bundle(tmp_path, monkeypatch)
 
     verified = {"value": True}
     monkeypatch.setattr(
@@ -393,7 +418,6 @@ def test_auth_status_reflects_expiry(tmp_path: Path, monkeypatch: pytest.MonkeyP
 
 def test_auth_mutations_require_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     run_dir = _make_run(tmp_path, "authmut", status="running", end_time=None)
-    _bundle(tmp_path, monkeypatch)
     forgotten = {"value": False}
     monkeypatch.setattr(
         "strix.interface.viewer.native.forget", lambda: forgotten.update(value=True)
@@ -410,9 +434,8 @@ def test_auth_mutations_require_session(tmp_path: Path, monkeypatch: pytest.Monk
         httpd.server_close()
 
 
-def test_steer_requires_session_cookie(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_steer_requires_session_cookie(tmp_path: Path) -> None:
     run_dir = _make_run(tmp_path, "steer", status="running", end_time=None)
-    _bundle(tmp_path, monkeypatch)
 
     delivered: list[tuple[str, str]] = []
 
@@ -442,7 +465,6 @@ def test_report_send_requires_session_cookie(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     run_dir = _make_run(tmp_path, "report", status="completed", end_time="2026-01-01T00:00:00Z")
-    _bundle(tmp_path, monkeypatch)
 
     # A verified machine token exists, but that alone must not authorize a caller.
     monkeypatch.setattr("strix.interface.viewer.native.is_verified", lambda: True)
@@ -468,7 +490,6 @@ def test_report_send_rejects_live_run(tmp_path: Path, monkeypatch: pytest.Monkey
     # A running scan would only produce a partial report, so the endpoint must
     # fail closed even for a verified, session-holding caller.
     run_dir = _make_run(tmp_path, "live", status="running", end_time=None)
-    _bundle(tmp_path, monkeypatch)
     monkeypatch.setattr("strix.interface.viewer.native.is_verified", lambda: True)
 
     httpd, url, token = serve(run_dir, open_browser=False)
@@ -485,7 +506,6 @@ def test_historical_run_data_requires_verification(
 ) -> None:
     launched = _make_run(tmp_path, "launched", status="completed", end_time="2026-01-01T00:00:00Z")
     _make_run(tmp_path, "other", status="completed", end_time="2026-01-01T00:00:00Z")
-    _bundle(tmp_path, monkeypatch)
 
     verified = {"value": False}
     monkeypatch.setattr("strix.interface.viewer.native.is_verified", lambda: verified["value"])
@@ -519,7 +539,6 @@ def test_runs_list_requires_session_and_verification(
 ) -> None:
     launched = _make_run(tmp_path, "launched", status="completed", end_time="2026-01-01T00:00:00Z")
     _make_run(tmp_path, "other", status="completed", end_time="2026-01-01T00:00:00Z")
-    _bundle(tmp_path, monkeypatch)
 
     monkeypatch.setattr("strix.interface.viewer.native.is_verified", lambda: True)
 
@@ -555,7 +574,6 @@ def test_concurrent_servers_use_distinct_cookies(
     session gate."""
     run_a = _make_run(tmp_path / "a", "run-a", status="running", end_time=None)
     run_b = _make_run(tmp_path / "b", "run-b", status="running", end_time=None)
-    _bundle(tmp_path, monkeypatch)
     monkeypatch.setattr(
         "strix.interface.viewer.native.auth_status",
         lambda: {"verified": True, "email": "user@example.invalid"},
@@ -594,15 +612,10 @@ def test_concurrent_servers_use_distinct_cookies(
         httpd_b.server_close()
 
 
-def test_server_rejects_path_traversal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_server_rejects_path_traversal(tmp_path: Path) -> None:
     run_dir = _make_run(tmp_path, "guard", status="completed", end_time="2026-01-01T00:00:00Z")
     secret = tmp_path / "secret.txt"
     secret.write_text("top secret", encoding="utf-8")
-
-    assets = tmp_path / "bundle"
-    assets.mkdir()
-    (assets / "index.html").write_text("<!doctype html>index", encoding="utf-8")
-    monkeypatch.setattr("strix.interface.viewer.server.bundle_dir", lambda: assets)
 
     httpd, url, _ = serve(run_dir, open_browser=False)
     try:
@@ -618,12 +631,12 @@ def test_missing_native_reporter_returns_actionable_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     run_dir = _make_run(tmp_path, "finished", status="completed", end_time="2026-01-01T00:00:00Z")
-    _bundle(tmp_path, monkeypatch)
     monkeypatch.setattr("strix.interface.viewer.native.is_verified", lambda: True)
-    monkeypatch.setenv("STRIX_REPORT_BIN", "unavailable")
     httpd, url, token = serve(run_dir, open_browser=False)
     try:
-        status, body = _post(url, "/api/report/send", {}, cookie=_session_cookie(url, token))
+        cookie = _session_cookie(url, token)
+        monkeypatch.setenv("STRIX_REPORT_BIN", "unavailable")
+        status, body = _post(url, "/api/report/send", {}, cookie=cookie)
         assert status == 503
         assert json.loads(body)["error"] == "pdf_unavailable"
     finally:

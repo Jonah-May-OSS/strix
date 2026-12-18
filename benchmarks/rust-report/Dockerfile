@@ -5,7 +5,8 @@ USER 65532:65532
 ENTRYPOINT ["/report-bench"]
 
 FROM python:3.13-alpine AS python
-COPY strix /app/strix
+WORKDIR /app
+COPY baseline /app/benchmarks/rust-report/target/baseline
 COPY reference.py /app/reference.py
 USER 65532:65532
 ENTRYPOINT ["python", "-B", "/app/reference.py"]

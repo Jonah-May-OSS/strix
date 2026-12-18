@@ -9,19 +9,15 @@ path for the standalone binary install.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import os
 import platform
-import shutil
-import stat
 import subprocess
 import sys
-import tarfile
 import tempfile
 import threading
-import zipfile
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -30,13 +26,10 @@ from rich.prompt import Prompt
 
 from strix.interface.viewer.native import executable, run_native
 from strix.telemetry._common import get_version
+from strix.utils.local_policy import process_environment
 
 
 logger = logging.getLogger(__name__)
-
-GITHUB_REPO = "usestrix/strix"
-PYPI_PACKAGE = "strix-agent"
-REQUEST_TIMEOUT_SECONDS = 5
 
 _CACHE_PATH = Path.home() / ".strix" / "update-check.json"
 
@@ -54,26 +47,21 @@ def is_binary_install() -> bool:
     return bool(getattr(sys, "frozen", False))
 
 
+@lru_cache(maxsize=1)
+def _installation(binary: bool, prefix: str) -> tuple[str, dict[str, str]]:
+    result = _metadata("installation", binary=binary, prefix=prefix)
+    if not result:
+        raise RuntimeError("Install the matching strix-report to check the upgrade method")
+    return result["method"], result["commands"]
+
+
 def get_install_method() -> str:
-    if is_binary_install():
-        return "binary"
-    prefix = str(Path(sys.prefix)).replace("\\", "/")
-    if "/pipx/" in prefix or prefix.endswith("/pipx"):
-        return "pipx"
-    if "/uv/tools/" in prefix:
-        return "uv"
-    return "pip"
+    return _installation(is_binary_install(), sys.prefix)[0]
 
 
 def get_upgrade_command(method: str | None = None) -> str:
-    method = method or get_install_method()
-    commands = {
-        "binary": "strix --update",
-        "pipx": "pipx upgrade strix-agent",
-        "uv": "uv tool upgrade strix-agent",
-        "pip": "pip install --upgrade strix-agent",
-    }
-    return commands[method]
+    detected, commands = _installation(is_binary_install(), sys.prefix)
+    return commands[method or detected]
 
 
 _cache_lock = threading.Lock()
@@ -99,57 +87,32 @@ def _cache(operation: str, **fields: object) -> dict[str, Any]:
         return _metadata(operation, cache=str(_CACHE_PATH), **fields)
 
 
-def _fetch_latest_version() -> str | None:
-    import requests  # noqa: PLC0415 - cached notifications are offline
+def _download(operation: str, **fields: str | bool) -> dict[str, Any]:
+    # The isolated worker must never silently bypass a custom network policy.
+    mode = os.getenv("STRIX_REQUIRE_PQC", "0")
+    if mode not in {"0", "1"} or any(
+        os.getenv(key) or os.getenv(key.lower())
+        for key in ("HTTPS_PROXY", "ALL_PROXY", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE")
+    ):
+        raise RuntimeError("Unsupported update network settings")
+    binary = executable("strix-report", "STRIX_REPORT_BIN")
+    if binary is None:
+        raise FileNotFoundError("Install the matching strix-report binary")
+    request = json.dumps({"operation": operation, "strict": mode == "1", **fields}).encode()
+    timeout = 10 if operation == "latest" else 120
+    response = json.loads(run_native([str(binary), "update-download"], request, timeout=timeout))
+    if not isinstance(response, dict):
+        raise TypeError("Invalid update response")
+    return response
 
+
+def _fetch_latest_version() -> str | None:
     try:
-        if is_binary_install():
-            with requests.get(
-                f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest",
-                timeout=REQUEST_TIMEOUT_SECONDS,
-            ) as response:
-                response.raise_for_status()
-                tag = response.json().get("tag_name", "")
-            return tag.lstrip("v") or None
-        with requests.get(
-            f"https://pypi.org/pypi/{PYPI_PACKAGE}/json",
-            timeout=REQUEST_TIMEOUT_SECONDS,
-        ) as response:
-            response.raise_for_status()
-            version = response.json().get("info", {}).get("version")
-        return str(version) if version else None
-    except Exception:  # noqa: BLE001
+        version = _download("latest", binary=is_binary_install()).get("version")
+        return version if isinstance(version, str) else None
+    except (OSError, RuntimeError, TypeError, ValueError, subprocess.SubprocessError):
         logger.debug("update check failed", exc_info=True)
         return None
-
-
-def _fetch_asset_digest(version: str, filename: str) -> str | None:
-    """Return the expected sha256 (hex) for a release asset, if the API provides one."""
-    import requests  # noqa: PLC0415 - cached notifications are offline
-
-    try:
-        with requests.get(
-            f"https://api.github.com/repos/{GITHUB_REPO}/releases/tags/v{version}",
-            timeout=REQUEST_TIMEOUT_SECONDS,
-        ) as response:
-            response.raise_for_status()
-            assets = response.json().get("assets", [])
-        for asset in assets:
-            if asset.get("name") == filename:
-                digest = asset.get("digest") or ""
-                if digest.startswith("sha256:"):
-                    return digest.removeprefix("sha256:")
-    except Exception:  # noqa: BLE001
-        logger.debug("release asset digest lookup failed", exc_info=True)
-    return None
-
-
-def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def skip_version(version: str) -> None:
@@ -173,25 +136,33 @@ def start_background_check() -> None:
     _background_thread.start()
 
 
-def get_available_update(*, respect_skip: bool = True) -> str | None:
+def _cached_update(operation: str, **fields: object) -> dict[str, Any]:
     if _is_disabled():
-        return None
+        return {}
     if _background_thread is not None:
         _background_thread.join(timeout=0.2)
-    latest = _cache("status", current=get_version(), respect_skip=respect_skip).get("available")
+    return _cache(operation, current=get_version(), **fields)
+
+
+def get_available_update(*, respect_skip: bool = True) -> str | None:
+    latest = _cached_update("status", respect_skip=respect_skip).get("available")
     return latest if isinstance(latest, str) else None
 
 
-def notify_update(console: Console) -> None:
-    latest = get_available_update()
-    if not latest:
-        return
-    console.print(
-        f"[#eab308]A new version of strix is available:[/] "
-        f"[dim]{get_version()}[/] [dim]→[/] [bold #22c55e]{latest}[/]"
-        f"  [dim]·[/]  [#60a5fa]{get_upgrade_command()}[/]"
+def _show_notice(console: Console, *, interactive: bool) -> dict[str, Any]:
+    plan = _cached_update(
+        "notice",
+        binary=is_binary_install(),
+        prefix=sys.prefix,
+        interactive=interactive,
     )
-    console.print()
+    for line in plan.get("lines", []):
+        console.print(line)
+    return plan
+
+
+def notify_update(console: Console) -> None:
+    _show_notice(console, interactive=False)
 
 
 def run_package_upgrade(console: Console, method: str) -> bool:
@@ -218,27 +189,23 @@ def prompt_update_if_available(console: Console) -> bool:
 
     Returns True if strix was updated (caller should re-exec / exit).
     """
-    latest = get_available_update()
-    if not latest or not sys.stdin.isatty() or not sys.stdout.isatty():
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
         return False
-    console.print()
-    console.print(
-        f"[#eab308]A new version of strix is available:[/] "
-        f"[dim]{get_version()}[/] [dim]→[/] [bold #22c55e]{latest}[/]"
+    plan = _show_notice(console, interactive=True)
+    if not plan:
+        return False
+    choice = Prompt.ask(
+        plan["prompt"], choices=plan["choices"], default=plan["default"], console=console
     )
-    console.print(
-        "[dim]  y — update now    n — not now (ask again next run)    s — skip this version[/]"
-    )
-    choice = Prompt.ask("Update strix?", choices=["y", "n", "s"], default="n")
     console.print()
     if choice == "s":
-        skip_version(latest)
+        skip_version(plan["version"])
         return False
     if choice != "y":
         return False
-    method = get_install_method()
+    method = plan["method"]
     if method == "binary":
-        return self_update(console, version=latest)
+        return self_update(console, version=plan["version"])
     return run_package_upgrade(console, method)
 
 
@@ -253,18 +220,7 @@ def restart_env() -> dict[str, str]:
     Library-path variables the bootloader overrode are restored from the
     ``*_ORIG`` copies it saved.
     """
-    env = {
-        key: value
-        for key, value in os.environ.items()
-        if key != "_MEIPASS2" and not key.startswith("_PYI_")
-    }
-    for var in ("LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "DYLD_FRAMEWORK_PATH"):
-        orig = env.pop(f"{var}_ORIG", None)
-        if orig is not None:
-            env[var] = orig
-        elif var in os.environ:
-            env.pop(var, None)
-    return env
+    return process_environment("restart")
 
 
 def restart_after_update() -> None:
@@ -272,70 +228,29 @@ def restart_after_update() -> None:
     os.execve(sys.executable, sys.argv, restart_env())  # noqa: S606  # nosec B606
 
 
-def _download_and_replace(version: str, target: str, console: Console) -> bool:
-    import requests  # noqa: PLC0415 - cached notifications are offline
-
-    is_windows = target.startswith("windows")
-    archive_ext = ".zip" if is_windows else ".tar.gz"
-    filename = f"strix-{version}-{target}{archive_ext}"
-    url = f"https://github.com/{GITHUB_REPO}/releases/download/v{version}/{filename}"
-    binary_name = f"strix-{version}-{target}" + (".exe" if is_windows else "")
-    current_exe = Path(sys.executable).resolve()
-
-    with tempfile.TemporaryDirectory() as tmp:
-        tmp_dir = Path(tmp)
-        archive_path = tmp_dir / filename
-        console.print(f"[dim]Downloading[/] {url}")
-        with requests.get(  # nosec B113
-            url,
-            stream=True,
-            timeout=REQUEST_TIMEOUT_SECONDS * 12,
-        ) as response:
-            response.raise_for_status()
-            with archive_path.open("wb") as f:
-                for chunk in response.iter_content(chunk_size=1 << 20):
-                    f.write(chunk)
-
-        expected_digest = _fetch_asset_digest(version, filename)
-        if expected_digest:
-            actual_digest = _sha256_file(archive_path)
-            if actual_digest != expected_digest:
-                raise RuntimeError(
-                    f"checksum mismatch for {filename}: "
-                    f"expected sha256 {expected_digest}, got {actual_digest}"
-                )
-        else:
-            console.print("[dim yellow]No published checksum available; skipping verification[/]")
-
-        if is_windows:
-            with zipfile.ZipFile(archive_path) as zf:
-                zf.extract(binary_name, tmp_dir)
-        else:
-            with tarfile.open(archive_path, "r:gz") as tf:
-                tf.extract(binary_name, tmp_dir, filter="data")
-
-        new_binary = tmp_dir / binary_name
-        new_binary.chmod(new_binary.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-
-        staged = current_exe.with_name(current_exe.name + ".new")
+def _download_and_replace(version: str, target: str, console: Console) -> None:
+    current = Path(sys.executable).resolve()
+    console.print(f"[dim]Downloading and verifying strix {version} for {target}[/]")
+    # Stage on the same filesystem so publication is an atomic rename.
+    with tempfile.TemporaryDirectory(dir=current.parent) as tmp:
         try:
-            shutil.copy2(new_binary, staged)
-            if is_windows:
-                # Windows can't replace a running executable in place; move it aside first.
-                old = current_exe.with_name(current_exe.name + ".old")
-                old.unlink(missing_ok=True)
-                current_exe.rename(old)
-                try:
-                    staged.replace(current_exe)
-                except Exception:
-                    old.rename(current_exe)
-                    raise
-            else:
-                staged.replace(current_exe)
-        except Exception:
-            staged.unlink(missing_ok=True)
+            response = _download("stage", version=version, platform=target, directory=tmp)
+        except subprocess.CalledProcessError as exc:
+            raise RuntimeError("Could not download or verify the release and its SHA-256") from exc
+        staged = Path(tmp) / "strix.new"
+        if response.get("staged") is not True or staged.is_symlink() or not staged.is_file():
+            raise RuntimeError("Missing verified release")
+        if not target.startswith("windows-"):
+            staged.replace(current)
+            return
+        # Windows cannot overwrite a running executable. Keep a rollback copy.
+        old = current.with_name(current.name + ".old")
+        current.replace(old)
+        try:
+            staged.replace(current)
+        except OSError:
+            old.rename(current)
             raise
-    return True
 
 
 def self_update(console: Console | None = None, version: str | None = None) -> bool:
@@ -347,11 +262,15 @@ def self_update(console: Console | None = None, version: str | None = None) -> b
     console = console or Console()
 
     if not is_binary_install():
-        method = get_install_method()
-        console.print(
-            f"[#eab308]This strix was installed via {method};[/] "
-            f"upgrade it with: [#60a5fa]{get_upgrade_command(method)}[/]"
-        )
+        try:
+            method = get_install_method()
+        except RuntimeError as exc:
+            console.print(f"[bold red]Update unavailable[/] {exc}")
+        else:
+            console.print(
+                f"[#eab308]This strix was installed via {method};[/] "
+                f"upgrade it with: [#60a5fa]{get_upgrade_command(method)}[/]"
+            )
         return False
 
     latest = version or _fetch_latest_version()

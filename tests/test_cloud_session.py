@@ -174,3 +174,14 @@ def test_identity_adapter_fails_closed_without_native_helper(
     with pytest.raises(FileNotFoundError, match="STRIX_REPORT_BIN"):
         platform_cli.read_or_create_identity()
     assert not auth_path.with_name("cli-identity.json").exists()
+
+
+def test_scope_storage_error_reports_remote_change(
+    auth_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    platform_cli.save_record({"api_token": "example", "scopes": ["read"]})
+    before = auth_path.read_bytes()
+    monkeypatch.setattr(http, "request", lambda *_args, **_kwargs: Response({"scopes": [123]}))
+    assert cloud.run_cloud(["session", "scopes", "set", "minimal", "--json"]) == 1
+    assert "changed remotely" in json.loads(capsys.readouterr().out)["error"]
+    assert auth_path.read_bytes() == before

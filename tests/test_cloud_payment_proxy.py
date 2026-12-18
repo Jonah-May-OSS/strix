@@ -139,4 +139,23 @@ def test_bridge_limits_valid_wallet_attempts(monkeypatch: pytest.MonkeyPatch) ->
             _post(wallet_url, b"{}")
 
     assert extra_request.value.code == 429
-    assert calls == payment_proxy._MAX_WALLET_REQUESTS
+    assert calls == 3
+
+
+def test_bridge_blocks_redirect_and_stops_listening(monkeypatch: pytest.MonkeyPatch) -> None:
+    response = _StreamingResponse([b"ignored"])
+    response.status_code = 307
+    response.headers["Location"] = "https://example.invalid/"
+    monkeypatch.setattr(requests, "request", lambda *_a, **_kw: response)
+    with payment_proxy.wallet_payment_bridge(
+        upstream_url="https://app.example.test/api/v1/billing/topup",
+        api_token="placeholder",  # noqa: S106
+        expected_body=b"{}",
+    ) as url:
+        with pytest.raises(urllib.error.HTTPError) as rejected:
+            _post(url, b"{}")
+        assert rejected.value.code == 502
+        assert rejected.value.headers.get("Location") is None
+        assert rejected.value.headers.get("Cache-Control") == "no-store"
+    with pytest.raises(urllib.error.URLError):
+        _post(url, b"{}")

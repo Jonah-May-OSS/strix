@@ -12,7 +12,6 @@ import os
 from typing import TYPE_CHECKING, Any, cast
 
 from rich.console import Console
-from rich.markup import escape
 
 import strix.interface.cloud.http as http  # noqa: PLR0402
 from strix.interface.cloud.arguments import CloudArgumentParser
@@ -23,7 +22,7 @@ from strix.interface.platform_cli import (
     read_record,
     save_record,
 )
-from strix.interface.terminal_text import sanitize_terminal_text
+from strix.interface.terminal_text import print_account, sanitize_terminal_text, terminal_markup
 
 
 if TYPE_CHECKING:
@@ -95,9 +94,7 @@ def run_workspace_use(argv: list[str]) -> int:
         return exc.exit_code
 
 
-def _use(  # noqa: PLR0912, PLR0915
-    console: Console, args: argparse.Namespace, *, as_json: bool
-) -> int:
+def _use(console: Console, args: argparse.Namespace, *, as_json: bool) -> int:
     workspace = _find_workspace(args.workspace, token=args.token)
     stored_record: dict[str, Any] = read_record() or {}
     # An override token may belong to a different account. Never mix its new
@@ -185,22 +182,14 @@ def _use(  # noqa: PLR0912, PLR0915
     if as_json:
         emit(console, result, as_json=True)
         return http.EXIT_OK
-    workspace_name = escape(sanitize_terminal_text(record["organization_name"]))
-    console.print(f"[green]✓ Switched to workspace [bold]{workspace_name}[/].[/]")
-    scopes = record.get("scopes")
-    if isinstance(scopes, list) and scopes:
-        scope_items = cast("list[Any]", cast("Any", scopes))
-        scope_names = [scope for scope in scope_items if isinstance(scope, str)]
-        if scope_names and args.show_scopes:
-            rendered_scopes = escape(sanitize_terminal_text(" ".join(scope_names)))
-            console.print(f"  Scopes: [dim]{rendered_scopes}[/]")
-        elif scope_names:
-            profile = str(record.get("scope_profile") or "custom").title()
-            console.print(f"  Access: [dim]{profile} · {len(scope_names)} scopes granted[/]")
-    if external_token:
-        console.print("  Token:  [dim]override used for this command only; not stored[/]")
-    else:
-        console.print(f"  Token:  stored in [dim]{escape(sanitize_terminal_text(AUTH_PATH))}[/]")
+    print_account(
+        console,
+        "workspace",
+        record,
+        show=args.show_scopes,
+        external=bool(external_token),
+        path=AUTH_PATH,
+    )
     return http.EXIT_OK
 
 
@@ -252,7 +241,7 @@ def _emit_cloud_error(console: Console, error: http.CloudError, *, as_json: bool
         payload["error"] = str(error)
         emit(console, payload, as_json=True)
         return
-    console.print(f"[red]Error:[/] {escape(sanitize_terminal_text(error))}")
+    console.print(f"[red]Error:[/] {terminal_markup(error)}")
 
 
 def _find_workspace(selector: str, *, token: str | None) -> dict[str, Any]:

@@ -69,6 +69,23 @@ def pricing_models(
         return ()
 
 
+def sdk_quote(payload: dict[str, Any], models: tuple[str, ...]) -> float | None:
+    """Call the SDK in native resolver order, ignoring unavailable quotes."""
+    from litellm import completion_cost
+
+    for model in models:
+        try:
+            value = completion_cost(
+                completion_response={"model": model, "usage": payload},
+                model=model,
+            )
+            if type(value) in (int, float) and value > 0 and math.isfinite(value):
+                return float(value)
+        except Exception:  # nosec B112  # noqa: BLE001, S112
+            continue
+    return None
+
+
 def _field(source: Any, key: str) -> Any:
     return source.get(key) if isinstance(source, dict) else getattr(source, key, None)
 

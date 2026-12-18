@@ -4,7 +4,22 @@
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-const PREVIEW: usize = 5;
+pub(super) fn callback_page() -> String {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let logo = strix_viewer::session_asset("/logo.png")
+        .filter(|(mime, _)| *mime == "image/png")
+        .map(|(_, bytes)| {
+            format!(
+                r#"<img class="logo" src="data:image/png;base64,{}" alt="" />"#,
+                STANDARD.encode(bytes)
+            )
+        })
+        .unwrap_or_default();
+    include_str!("callback.html").replace("<!--LOGO-->", &logo)
+}
+
+pub(super) const PREVIEW: usize = 5;
+pub(super) const CELL_WIDTH: usize = 60;
 const LIST_PREVIEW: usize = 12;
 const DETAIL_WIDTH: usize = 2000;
 const SUFFIX: &str = "… [truncated; use --json]";
@@ -28,14 +43,10 @@ pub(super) fn label(key: &str) -> String {
             let mut text = String::new();
             let mut prev = false;
             for c in key.chars() {
-                if c.is_control() {
-                    text.push_str(&format!("\\x{:02x}", c as u32));
-                } else {
-                    if prev && c.is_ascii_uppercase() {
-                        text.push(' ');
-                    }
-                    text.push(if c == '_' { ' ' } else { c });
+                if prev && c.is_ascii_uppercase() {
+                    text.push(' ');
                 }
+                super::push_visible(&mut text, if c == '_' { ' ' } else { c });
                 prev = c.is_ascii_lowercase() || c.is_ascii_digit();
             }
             return text.to_lowercase();
@@ -53,7 +64,7 @@ pub(super) fn labels(keys: &[&str]) -> Value {
 }
 
 pub(super) fn limits() -> Value {
-    json!({"width":DETAIL_WIDTH,"prefix":DETAIL_WIDTH-SUFFIX.chars().count(),"suffix":SUFFIX})
+    json!({"cell":CELL_WIDTH,"preview":PREVIEW,"width":DETAIL_WIDTH,"prefix":DETAIL_WIDTH-SUFFIX.chars().count(),"suffix":SUFFIX})
 }
 
 type Fields = Vec<(String, usize, bool)>;

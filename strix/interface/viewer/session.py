@@ -40,11 +40,7 @@ def _host(child: subprocess.Popen[bytes], argv: list[str]) -> int:
         code = int(plan["exit"])
         print(plan["message"], file=sys.stderr if code else sys.stdout)
         return code
-    sys.stdout.write(
-        f"\nServing {plan['banner']} ({plan['state_label']}) at:\n  {plan['url']}\n"
-        "Keep this link private. It authorizes access to the viewer.\n"
-        "Press Ctrl-C to stop the viewer.\n\n"
-    )
+    sys.stdout.write(plan["message"])
     sys.stdout.flush()
     if plan["open_browser"]:
         import webbrowser  # noqa: PLC0415 - optional browser

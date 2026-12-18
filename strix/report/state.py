@@ -12,15 +12,16 @@ from uuid import uuid4
 from strix.config import codex
 from strix.config.loader import load_settings
 from strix.core.paths import run_dir_for, runtime_state_dir
-from strix.report.pricing import pricing_models, provider_receipt
+from strix.report.pricing import pricing_models, provider_receipt, sdk_quote
 from strix.report.usage import LLMUsageLedger
 from strix.report.writer import (
     finding_record,
-    format_record,
-    next_finding_id,
+    finish_withdrawal,
+    format_document,
     publish_run,
-    read_run_record,
     repository_context,
+    restore_report,
+    usage_deadline,
 )
 
 
@@ -31,12 +32,6 @@ if TYPE_CHECKING:
 
 
 logger = logging.getLogger(__name__)
-
-# Token usage changes after every model reply, and one save rewrites every
-# artifact, so usage-triggered saves are spaced out: at least this many seconds
-# apart, and at least this multiple of how long the last save took.
-_USAGE_SAVE_MIN_INTERVAL = 5.0
-_USAGE_SAVE_COST_MULTIPLE = 20.0
 
 _global_report_state: Optional["ReportState"] = None
 
@@ -91,7 +86,6 @@ class ReportState:
         self.run_name = run_name
         self.run_id = run_name or f"run-{uuid4().hex[:8]}"
         self.start_time = datetime.now(UTC).isoformat()
-        self.process_start_time = self.start_time
         self.end_time: str | None = None
 
         self.vulnerability_reports: list[dict[str, Any]] = []
@@ -100,7 +94,6 @@ class ReportState:
         self.scan_results: dict[str, Any] | None = None
         self.scan_config: dict[str, Any] | None = None
         self._llm_usage = LLMUsageLedger()
-        self._telemetry_llm_usage_baseline: dict[str, Any] = {}
         auth_mode = codex.auth_mode(load_settings().llm.model)
         self._llm_usage.zero_cost = auth_mode == "subscription"
         self.run_record: dict[str, Any] = {
@@ -114,10 +107,9 @@ class ReportState:
             "llm_usage": self._build_llm_usage_record(),
         }
         self._run_dir: Path | None = None
-        self._saved_vuln_ids: set[str] = set()
         self._llm_usage_record_stale = False
-        self._last_save_at: float | None = None
-        self._last_save_seconds = 0.0
+        self._last_publication: tuple[int, int] | None = None
+        self._usage_deadline_ns = 0
         self._pending_usage_save: asyncio.TimerHandle | None = None
 
         self.caido_url: str | None = None
@@ -160,44 +152,26 @@ class ReportState:
         """
         run_dir = self.get_run_dir()
 
-        data = read_run_record(run_dir)
+        saved, usage = restore_report(run_dir)
+        data = saved["record"]
         if data:
+            # Validate accounting before committing any of the saved state.
+            data["llm_usage"] = self._llm_usage.hydrate_document(usage)
+            self._llm_usage_record_stale = False
             self.run_record.update(data)
-            if isinstance(data.get("start_time"), str):
-                self.start_time = data["start_time"]
-            if isinstance(data.get("end_time"), str):
-                self.end_time = data["end_time"]
-            scan_results = data.get("scan_results")
-            if isinstance(scan_results, dict):
-                self.scan_results = scan_results
-                self.final_scan_result = self._format_final_scan_result(scan_results)
-            self._hydrate_llm_usage(data.get("llm_usage"))
-            self._telemetry_llm_usage_baseline = {
-                key: value
-                for key, value in self.run_record["llm_usage"].items()
-                if key
-                in {
-                    "requests",
-                    "input_tokens",
-                    "output_tokens",
-                    "total_tokens",
-                    "cost",
-                    "providers",
-                }
-            }
+            start, end = saved["times"]
+            if start is not None:
+                self.start_time = start
+            if end is not None:
+                self.end_time = end
+            if saved["markdown"] is not None:
+                self.scan_results = data["scan_results"]
+                self.final_scan_result = saved["markdown"]
             logger.info("report state hydrated run.json from %s", run_dir)
 
-        json_path = run_dir / "vulnerabilities.json"
-        try:
-            snapshot = finding_record("read", json_path.absolute())
-        except OSError as exc:
-            raise RuntimeError(
-                f"vulnerabilities.json at {json_path} is corrupt or unreadable ({exc}). "
-                "Refusing to overwrite prior findings."
-            ) from exc
+        snapshot = saved["findings"]
         if snapshot is not None:
-            self.vulnerability_reports = snapshot["reports"]
-            self._saved_vuln_ids = set(snapshot["saved"])
+            self.vulnerability_reports = snapshot
             logger.info(
                 "report state hydrated %d vulnerability report(s)", len(self.vulnerability_reports)
             )
@@ -235,12 +209,11 @@ class ReportState:
         agent_id: str | None = None,
         agent_name: str | None = None,
     ) -> str:
-        report_id = self._next_report_id()
-
         report = finding_record(
             "create",
             {
-                "id": report_id,
+                "active_ids": [row.get("id") for row in self.vulnerability_reports],
+                "history": self.run_record.get("deleted_vulnerability_reports"),
                 "title": title,
                 "severity": severity,
                 "description": description,
@@ -273,9 +246,10 @@ class ReportState:
                 "agent_name": agent_name,
             },
         )
-        if report is None:
-            raise OSError("Missing report from native writer")
+        if report is None or not isinstance(report.get("id"), str) or not report["id"]:
+            raise OSError("Missing report ID from native writer")
 
+        report_id: str = report["id"]
         if self.vulnerability_found_callback:
             self.vulnerability_found_callback(report)
 
@@ -288,24 +262,6 @@ class ReportState:
 
         self.save_run_data()
         return report_id
-
-    def _deleted_vulnerability_reports(self) -> list[dict[str, Any]]:
-        raw = self.run_record.get("deleted_vulnerability_reports")
-        return [e for e in raw if isinstance(e, dict)] if isinstance(raw, list) else []
-
-    def _next_report_id(self) -> str:
-        """Allocate the id after every id this run has ever handed out.
-
-        A deleted report leaves the list, so counting entries would hand its id
-        to the next finding and let that finding overwrite the deleted MD on disk
-        and inherit its history in every consumer that keys on the id.
-        """
-        return next_finding_id(
-            [
-                row.get("id")
-                for row in [*self.vulnerability_reports, *self._deleted_vulnerability_reports()]
-            ]
-        )
 
     def update_vulnerability_report(
         self,
@@ -350,10 +306,6 @@ class ReportState:
         report.clear()
         report.update(revised)
 
-        # The markdown on disk still shows the superseded evidence, so let the
-        # writer re-render it.
-        self._saved_vuln_ids.discard(report_id)
-
         logger.info(
             "Updated vulnerability report %s (%s)",
             report_id,
@@ -390,40 +342,46 @@ class ReportState:
             logger.warning("cannot delete unknown vulnerability report %s", report_id)
             return None
 
-        entry = finding_record(
+        history_key = "deleted_vulnerability_reports"
+        had_history = history_key in self.run_record
+        history = self.run_record.get(history_key, [])
+        patch = finding_record(
             "deletion",
             {
-                "report": report,
+                "history": history,
+                "report": {
+                    key: report.get(key)
+                    for key in ("id", "title", "severity", "timestamp", "agent_id")
+                },
                 "reason": delete_reason,
                 "agent_id": deleted_by_agent_id,
                 "agent_name": deleted_by_agent_name,
             },
         )
-        if entry is None:
+        if patch is None:
             raise OSError("Missing deletion record from native writer")
 
+        entry = patch["entry"]
+        updated = [history[i] for i in patch["keep"]]
+        updated.append(entry)
+        deleted_at = entry["deleted_at"]
         position = self.vulnerability_reports.index(report)
-        was_saved = report_id in self._saved_vuln_ids
-        history = self._deleted_vulnerability_reports()
 
         self.vulnerability_reports.remove(report)
-        self._saved_vuln_ids.discard(report_id)
-        self.run_record["deleted_vulnerability_reports"] = [*history, entry]
+        self.run_record[history_key] = updated
         try:
             # Local artifacts first: they can be put back if persistence then
             # refuses, whereas a row deleted elsewhere cannot.
             self._sync_llm_usage_record()
             self._write_artifacts()
             if self.vulnerability_deleted_callback:
-                self.vulnerability_deleted_callback({**report, "deletion": entry})
+                self.vulnerability_deleted_callback({**report, "deletion": entry.copy()})
         except Exception as exc:
             self.vulnerability_reports.insert(position, report)
-            if was_saved:
-                self._saved_vuln_ids.add(report_id)
-            if history:
-                self.run_record["deleted_vulnerability_reports"] = history
+            if had_history:
+                self.run_record[history_key] = history
             else:
-                self.run_record.pop("deleted_vulnerability_reports", None)
+                self.run_record.pop(history_key, None)
             try:
                 self._write_artifacts()
             except Exception as rollback_exc:
@@ -433,11 +391,10 @@ class ReportState:
                 raise ReportRollbackError(report_id, cause=exc) from rollback_exc
             raise
 
-        md_path = self.get_run_dir() / "vulnerabilities" / f"{report_id}.md"
         try:
-            md_path.unlink(missing_ok=True)
+            finish_withdrawal(self.get_run_dir(), report_id, deleted_at)
         except OSError:
-            logger.exception("could not remove %s", md_path)
+            logger.exception("could not remove withdrawn report Markdown for %s", report_id)
 
         logger.info("Deleted vulnerability report %s - %s", report_id, report.get("title"))
         return report
@@ -471,13 +428,17 @@ class ReportState:
         """
         if self._pending_usage_save is not None:
             return
-        wait = 0.0
-        if self._last_save_at is not None:
-            interval = max(
-                _USAGE_SAVE_MIN_INTERVAL, self._last_save_seconds * _USAGE_SAVE_COST_MULTIPLE
-            )
-            wait = self._last_save_at + interval - time.monotonic()
-        if wait <= 0:
+        # Resolve once, only if usage arrives after a publication. Keep the
+        # deadline locally even when a synchronous caller has no event loop.
+        if self._last_publication is not None:
+            try:
+                self._usage_deadline_ns = usage_deadline(*self._last_publication)
+            except OSError:
+                logger.warning("Usage deadline unavailable, retaining pending usage", exc_info=True)
+                return
+            self._last_publication = None
+        remaining = self._usage_deadline_ns - time.monotonic_ns()
+        if remaining <= 0:
             self.save_run_data()
             return
         try:
@@ -485,7 +446,9 @@ class ReportState:
         except RuntimeError:
             # No loop to defer on: the next save of any kind carries the usage.
             return
-        self._pending_usage_save = loop.call_later(wait, self._save_pending_usage)
+        self._pending_usage_save = loop.call_later(
+            remaining / 1_000_000_000, self._save_pending_usage
+        )
 
     def _save_pending_usage(self) -> None:
         self._pending_usage_save = None
@@ -513,8 +476,8 @@ class ReportState:
         )
 
     def get_process_accounting(self) -> dict[str, Any]:
-        """Read usage and provider deltas from one ledger snapshot."""
-        return self._llm_usage.since(self._telemetry_llm_usage_baseline)
+        """Read elapsed time, usage and provider deltas from one ledger snapshot."""
+        return self._llm_usage.process_totals()
 
     def get_process_llm_providers(self) -> dict[str, dict[str, float]]:
         """Per-provider usage since this process started, like get_process_llm_usage."""
@@ -529,15 +492,6 @@ class ReportState:
         """Return LLM usage accumulated since this process started."""
         return dict(self.get_process_accounting()["usage"])
 
-    def get_process_duration_seconds(self) -> float:
-        """Return this process's elapsed wall time for telemetry."""
-        try:
-            start = datetime.fromisoformat(self.process_start_time.replace("Z", "+00:00"))
-            duration = (datetime.now(start.tzinfo) - start).total_seconds()
-            return max(0.0, duration)
-        except (ValueError, TypeError, AttributeError):
-            return 0.0
-
     def get_total_llm_cost(self) -> float:
         """Live accumulated LLM cost, independent of the persisted run-record snapshot."""
         return self._llm_usage.total_cost
@@ -549,16 +503,15 @@ class ReportState:
         technical_analysis: str,
         recommendations: str,
     ) -> None:
-        self.scan_results = {
-            "scan_completed": True,
-            "executive_summary": executive_summary.strip(),
-            "methodology": methodology.strip(),
-            "technical_analysis": technical_analysis.strip(),
-            "recommendations": recommendations.strip(),
-            "success": True,
-        }
-
-        self.final_scan_result = self._format_final_scan_result(self.scan_results)
+        document = format_document(
+            "report-state",
+            {
+                "action": "finalize",
+                "sections": [executive_summary, methodology, technical_analysis, recommendations],
+            },
+        )
+        self.scan_results = document["results"]
+        self.final_scan_result = document["markdown"]
         self.run_record["scan_results"] = self.scan_results
 
         logger.info("Updated scan final fields")
@@ -568,78 +521,64 @@ class ReportState:
         posthog.end(self, exit_reason="finished_by_tool")
         scarf.end(self, exit_reason="finished_by_tool")
 
-    def record_mcp_connections(self, names: list[str]) -> None:
-        """Note the MCP servers this run connected, and persist it.
+    def _record_connections(self, action: str, field: str, rows: list[Any]) -> None:
+        patch = format_document(
+            "report-state",
+            {"action": action, "previous": self.run_record.get(field), "rows": rows},
+        )
+        if patch:
+            self.run_record.update(patch)
+            self.save_run_data()
 
-        Saved as soon as the run connects rather than at the end, so an interface
-        reading the record mid-run can already attribute a tool call to the
-        server it went out to.
-        """
-        if self.run_record.get("mcp_connections") == names:
-            return
-        self.run_record["mcp_connections"] = names
-        self.save_run_data()
+    def record_mcp_connections(self, names: list[str]) -> None:
+        self._record_connections("connection_names", "mcp_connections", names)
 
     def record_mcp_connection_status(self, status: list[dict[str, Any]]) -> None:
-        """Persist the run's non-secret MCP connection status roster.
-
-        ``status`` is one entry per connection carrying only ``name``,
-        ``provider``, ``tool_count``, and ``dead`` (no config, url, token, or
-        auth). Saved as soon as the run connects and rewritten each time a
-        connection dies, so the viewer, which rebuilds its display by re-reading
-        the run's files from disk, can show a live connections panel and health
-        without any in-memory event sink. Kept separate from the
-        ``mcp_connections`` name list so neither field repurposes the other.
-        """
-        if self.run_record.get("mcp_connection_status") == status:
-            return
-        self.run_record["mcp_connection_status"] = status
-        self.save_run_data()
+        # Drop connection configuration before crossing the private pipe.
+        fields = ("name", "provider", "tool_count", "dead")
+        rows = [{k: row[k] for k in fields if k in row} for row in status]
+        self._record_connections("connection_status", "mcp_connection_status", rows)
 
     def set_scan_config(self, config: dict[str, Any]) -> None:
+        plan = format_document("report-state", {"action": "begin"})
+        fields = {
+            key: config.get(source, default) for key, (source, default) in plan["fields"].items()
+        }
+        fields["non_interactive"] = bool(fields["non_interactive"])
+        fields["skills"] = list(fields["skills"] or [])
         self.scan_config = config
-        self.run_record["status"] = "running"
-        self.run_record["end_time"] = None
-        self.run_record.pop("scan_results", None)
+        for key in plan["remove"]:
+            self.run_record.pop(key, None)
+        self.run_record.update(plan["set"])
+        self.run_record.update(fields)
         self.end_time = None
         self.scan_results = None
         self.final_scan_result = None
-        self.run_record.update(
-            {
-                "targets_info": config.get("targets", []),
-                "instruction": config.get("user_instructions", ""),
-                "scan_mode": config.get("scan_mode", "deep"),
-                "diff_scope": config.get("diff_scope", {"active": False}),
-                "non_interactive": bool(config.get("non_interactive", False)),
-                "local_sources": config.get("local_sources", []),
-                "scope_mode": config.get("scope_mode", "auto"),
-                "diff_base": config.get("diff_base"),
-                "skills": list(config.get("skills") or []),
-            }
-        )
+        self._sarif_repo_ctx_ready = False
+        self._sarif_repo_ctx = None
 
     def save_run_data(self, mark_complete: bool = False, status: str | None = None) -> None:
-        if mark_complete:
-            self.end_time = datetime.now(UTC).isoformat()
-            self.run_record["end_time"] = self.end_time
-            self.run_record["status"] = "completed"
-        elif status and self.run_record.get("status") != "completed":
-            current_status = self.run_record.get("status")
-            if status == "stopped" and current_status in {"failed", "interrupted"}:
-                status = str(current_status)
-            if self.end_time is None:
-                self.end_time = datetime.now(UTC).isoformat()
-            self.run_record["end_time"] = self.end_time
-            self.run_record["status"] = status
+        if mark_complete or status:
+            patch = format_document(
+                "report-state",
+                {
+                    "action": "close",
+                    "current": self.run_record.get("status"),
+                    "complete": mark_complete,
+                    "status": status,
+                    "end_time": self.end_time,
+                    "now": datetime.now(UTC).isoformat(),
+                },
+            )
+            if patch:
+                self.run_record.update(patch)
+                self.end_time = patch["end_time"]
 
         self._sync_llm_usage_record()
         self._save_artifacts()
 
     def cleanup(self, status: str = "stopped") -> None:
         self.save_run_data(status=status)
-
-    def _format_final_scan_result(self, scan_results: dict[str, Any]) -> str:
-        return format_record("format-sections", scan_results)
 
     def _coverage_snapshot(self) -> dict[str, Any] | None:
         """Assemble the coverage record, or None when it can't be built.
@@ -675,12 +614,11 @@ class ReportState:
         if self._pending_usage_save is not None:
             self._pending_usage_save.cancel()
             self._pending_usage_save = None
-        started = time.monotonic()
+        started = time.monotonic_ns()
         try:
             self._write_artifacts_now()
         finally:
-            self._last_save_at = time.monotonic()
-            self._last_save_seconds = self._last_save_at - started
+            self._last_publication = (started, time.monotonic_ns())
 
     def _write_artifacts_now(self) -> None:
         run_dir = self.get_run_dir()
@@ -693,12 +631,10 @@ class ReportState:
             run_dir,
             self.run_record,
             self.vulnerability_reports,
-            self._saved_vuln_ids,
             coverage=self._coverage_snapshot(),
             executive=self.final_scan_result,
             tool_version=_strix_version(),
             context=context,
-            deleted=bool(self._deleted_vulnerability_reports()),
         )
         for artifact in warnings:
             logger.warning("%s publication failed (non-fatal)", artifact)
@@ -716,10 +652,6 @@ class ReportState:
 
     def _build_llm_usage_record(self) -> dict[str, Any]:
         return self._llm_usage.to_record()
-
-    def _hydrate_llm_usage(self, raw_usage: Any) -> None:
-        self._llm_usage.hydrate(raw_usage)
-        self._sync_llm_usage_record()
 
 
 def _response_id(completion_response: Any) -> str | None:
@@ -874,8 +806,6 @@ def _estimate_response_cost(kwargs: Any, completion_response: Any) -> float | No
     returns no ``response_cost`` for models missing from its cost map, so try
     the provider-prefixed name, the raw name, and the bare model name.
     """
-    from litellm import completion_cost
-
     model = kwargs.get("model") if isinstance(kwargs, dict) else None
     if not isinstance(model, str) or not model:
         if isinstance(completion_response, dict):
@@ -894,17 +824,9 @@ def _estimate_response_cost(kwargs: Any, completion_response: Any) -> float | No
     if usage_payload is None:
         return None
 
-    for resolved in pricing_models(model, provider if isinstance(provider, str) else None):
-        try:
-            value = completion_cost(
-                completion_response={"model": resolved, "usage": usage_payload},
-                model=resolved,
-            )
-        except Exception:  # nosec B112  # noqa: BLE001, S112
-            continue
-        if isinstance(value, int | float) and value > 0:
-            return float(value)
-    return None
+    return sdk_quote(
+        usage_payload, pricing_models(model, provider if isinstance(provider, str) else None)
+    )
 
 
 def _usage_payload(completion_response: Any) -> dict[str, Any] | None:

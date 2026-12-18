@@ -8,12 +8,10 @@ subscription.
 from __future__ import annotations
 
 import argparse
-import base64
 import logging
 import threading
 import webbrowser
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, urlparse
 
@@ -22,6 +20,8 @@ from rich.panel import Panel
 from rich.text import Text
 
 from strix.config import codex, load_settings
+from strix.interface.terminal_text import sanitize_terminal_text, terminal_markup
+from strix.utils.local_policy import local_policy
 
 
 if TYPE_CHECKING:
@@ -61,7 +61,7 @@ def run_auth(argv: list[str]) -> int:
     if handler is not None:
         return handler()
 
-    console.print(f"[red]Unknown auth command:[/] {subcommand}\n")
+    console.print(f"[red]Unknown auth command:[/] {terminal_markup(subcommand)}\n")
     console.print(_USAGE)
     return 2
 
@@ -86,7 +86,7 @@ def _login(console: Console, argv: list[str]) -> int:
 
     if args.provider.lower() not in _ACCEPTED_PROVIDERS:
         console.print(
-            f"[red]Unsupported provider:[/] {args.provider}. "
+            f"[red]Unsupported provider:[/] {terminal_markup(args.provider)}. "
             f"Only '{LOGIN_PROVIDER}' (ChatGPT subscription) is supported."
         )
         return 2
@@ -127,7 +127,7 @@ def _run_oauth_flow(
     server = None if manual else _try_start_callback_server()
 
     console.print("Open this URL in your browser to authorize:")
-    console.print(f"[cyan]{authorize_url}[/]")
+    console.print(Text(sanitize_terminal_text(authorize_url), style="cyan"))
     console.print()
     if not manual:
         try:
@@ -249,9 +249,10 @@ def _status(console: Console) -> int:
         return 1
     settings = load_settings()
     console.print("[green]Signed in[/] with a ChatGPT subscription.")
-    console.print(f"  Account: [bold]{record.get('account_id')}[/]")
+    console.print(f"  Account: [bold]{terminal_markup(record.get('account_id'))}[/]")
     if codex.subscription_model(settings.llm.model):
-        console.print(f"  Runs use the subscription (STRIX_LLM=[bold]{settings.llm.model}[/]).")
+        model = terminal_markup(settings.llm.model)
+        console.print(f"  Runs use the subscription (STRIX_LLM=[bold]{model}[/]).")
     else:
         console.print(
             "  [yellow]Note:[/] set [cyan]STRIX_LLM[/] to e.g. [cyan]chatgpt/gpt-5.4[/] "
@@ -270,7 +271,7 @@ def _fail(console: Console, exc: codex.CodexAuthError) -> int:
     error_text = Text()
     error_text.append("SIGN-IN FAILED", style="bold red")
     error_text.append("\n\n", style="white")
-    error_text.append(f"{exc}", style="white")
+    error_text.append(sanitize_terminal_text(exc), style="white")
     console.print()
     console.print(
         Panel(
@@ -311,109 +312,12 @@ def _print_success(console: Console) -> None:
     console.print()
 
 
-_LOGO_PATH = Path(__file__).resolve().parent.parent / "viewer" / "static" / "logo.png"
-
-
-def _logo_img_tag() -> str:
-    """Return an ``<img>`` for the Strix logo as an inline data URI, or "".
-
-    The callback page is served offline by the local OAuth server, so the logo
-    is embedded rather than linked. Missing/unreadable file degrades to just the
-    "Strix" wordmark.
-    """
-    try:
-        data = _LOGO_PATH.read_bytes()
-    except OSError:
-        return ""
-    encoded = base64.b64encode(data).decode("ascii")
-    return f'<img class="logo" src="data:image/png;base64,{encoded}" alt="" />'
-
-
 def _render_callback_html() -> str:
-    return _CALLBACK_HTML.replace("<!--LOGO-->", _logo_img_tag())
-
-
-_CALLBACK_HTML = """<!doctype html>
-<html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Strix — signed in</title>
-<style>
-  :root { color-scheme: dark; }
-  * { box-sizing: border-box; }
-  body {
-    margin: 0; min-height: 100vh; padding: 24px;
-    font-family: 'Geist', 'Geist Sans', ui-sans-serif, system-ui, -apple-system,
-      "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-    -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale;
-    background: #000; color: #ededed;
-    display: flex; flex-direction: column; align-items: center; justify-content: center;
-  }
-  .topbar {
-    position: absolute; top: 20px; left: 22px;
-    display: flex; align-items: center; gap: 6px; text-decoration: none;
-  }
-  .topbar .logo { width: 40px; height: 40px; display: block; }
-  .topbar span {
-    font-size: 1.1rem; font-weight: 600; letter-spacing: -.01em; color: #fff;
-    transition: color .15s ease;
-  }
-  .topbar:hover span { color: #c9c9c9; }
-  .brand {
-    font-size: 2.1rem; font-weight: 700; letter-spacing: -.02em; color: #fff;
-    text-align: center; margin: 0 0 10px;
-  }
-  h1 {
-    font-size: 1.35rem; font-weight: 600; letter-spacing: -.01em; color: #f5f5f5;
-    text-align: center; margin: 0 0 28px;
-  }
-  .card {
-    width: 100%; max-width: 430px; text-align: center;
-    background: #171717; border: 1px solid rgba(255, 255, 255, .06);
-    border-radius: 24px; padding: 40px 40px 34px;
-  }
-  .badge {
-    margin: 0 auto 22px; width: 52px; height: 52px; border-radius: 50%;
-    display: flex; align-items: center; justify-content: center; font-size: 23px; color: #fff;
-    background: rgba(255, 255, 255, .05); border: 1px solid rgba(255, 255, 255, .14);
-  }
-  .msg { margin: 0 auto; max-width: 34ch; color: #b5b5b5; line-height: 1.6; font-size: .98rem; }
-  .rule { height: 1px; background: rgba(255, 255, 255, .07); margin: 26px 0 0; }
-  .tagline { margin: 22px 0 0; color: #7c7c7c; font-size: .9rem; line-height: 1.55; }
-  .tagline b { color: #ededed; font-weight: 500; }
-  .links {
-    margin-top: 18px; display: flex; gap: 8px; justify-content: center;
-    align-items: center; flex-wrap: wrap; font-size: .84rem;
-  }
-  .links a { color: #a3a3a3; text-decoration: none; transition: color .15s ease; }
-  .links a:hover { color: #fff; }
-  .links .dot { color: #3a3a3a; }
-  .close { margin: 24px 0 0; color: #5a5a5a; font-size: .78rem; text-align: center; }
-</style></head>
-<body>
-  <a class="topbar" href="https://strix.ai" target="_blank" rel="noopener"
-     aria-label="Strix — strix.ai">
-    <!--LOGO-->
-    <span>Strix</span>
-  </a>
-  <div class="brand">Strix</div>
-  <h1>You're signed in</h1>
-  <main class="card">
-    <div class="badge">✓</div>
-    <p class="msg">Strix is connected to your ChatGPT subscription. Head back to your
-      terminal — your security test runs there.</p>
-    <div class="rule"></div>
-    <p class="tagline">Autonomous AI hackers that <b>find and fix</b> your app's
-      vulnerabilities.</p>
-    <nav class="links">
-      <a href="https://strix.ai" target="_blank" rel="noopener">strix.ai</a>
-      <span class="dot">·</span>
-      <a href="https://docs.strix.ai" target="_blank" rel="noopener">docs</a>
-      <span class="dot">·</span>
-      <a href="https://discord.gg/strix-ai" target="_blank" rel="noopener">community</a>
-    </nav>
-  </main>
-  <p class="close">You can close this tab.</p>
-</body></html>"""
+    """The static page needs no authorization code, token or state."""
+    try:
+        return str(local_policy("callback_page"))
+    except OSError:
+        return "<!doctype html><title>Strix</title>Return to your terminal to check sign-in."
 
 
 __all__ = ["run_auth"]

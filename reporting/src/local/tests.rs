@@ -52,9 +52,12 @@ fn reject_ambiguous_private_and_active_content() {
 }
 
 #[test]
-fn terminal_table_covers_c0_del_and_c1_only() {
+fn terminal_table_covers_controls_and_direction_overrides() {
     let table = escapes();
-    assert_eq!(table.as_object().unwrap().len(), 65);
+    for code in [32, 126, 0x200d, 0x05d0, 0x1f600] {
+        assert!(table.get(code.to_string()).is_none());
+    }
+    assert_eq!(format::label("abc\u{202e}txt"), r"abc\u202etxt");
     for (k, v) in [
         (0, "\\x00"),
         (7, "\\x07"),
@@ -62,6 +65,10 @@ fn terminal_table_covers_c0_del_and_c1_only() {
         (127, "\\x7f"),
         (155, "\\x9b"),
         (159, "\\x9f"),
+        (0x2028, r"\u2028"),
+        (0x202e, r"\u202e"),
+        (0x2066, r"\u2066"),
+        (0x61c, r"\u061c"),
     ] {
         assert_eq!(table[k.to_string()], v);
     }
@@ -166,8 +173,8 @@ fn human_rows_keep_payloads_out_of_summaries() {
     let trace = rows(
         Trace,
         &[
-            json!({"args":{"token":"private"}}),
-            json!({"content":"λ!"}),
+            json!({"args":["dict",1]}),
+            json!({"content":["str",2]}),
             json!({"finding":{"severity":"high","title":"sample"}}),
         ],
     );
@@ -251,26 +258,39 @@ fn repository_risk_summary_omits_unrelated_fields() {
 
 #[test]
 fn bounded_metrics_keep_input_order_and_prefer_activity() -> Result<()> {
-    let input =
-        br#"{"operation":"metrics","data":{"z":{"b":1,"a":2},"a":[{"x":1}],"c":4},"limit":3}"#;
+    let input = br#"{"operation":"metrics","data":{"group":[["z",{"group":[["b",{"scalar":0}],["a",{"scalar":1}]]}],["a",{"points":1}],["c",{"list":{"slot":2,"size":2}}]]}}"#;
     let mut output = vec![];
     display(input.as_slice(), &mut output)?;
+    let result = serde_json::from_slice::<Value>(&output)?;
     assert_eq!(
-        serde_json::from_slice::<Value>(&output)?,
-        json!({"total":4,"rows":[[["z","b"],1],[["z","a"],2],[["a"],"1 data point(s)"]]})
+        result["rows"],
+        json!([
+            ["z / b", null, [0]],
+            ["z / a", null, [1]],
+            ["a", null, ["1 data point(s)"]],
+            ["c", 2, [0, ", ", 1]]
+        ])
     );
-    let mut points = vec![json!({"count":0}); 300];
+    let many = cloud::Metrics::Group(
+        (0..200)
+            .map(|i| (i.to_string(), cloud::Metrics::Scalar(i)))
+            .collect(),
+    )
+    .summary();
+    assert_eq!(many["rows"].as_array().unwrap().len(), 36);
+    assert_eq!(
+        many["footer"],
+        "Showing 36 of 200 summary metrics. Use --json for all data."
+    );
+    let mut points = vec![false; 300];
     assert_eq!(cloud::frequency(&points)["indexes"][0], 286);
-    points[100] = json!({"count":3});
-    points[250] = json!({"scans":7});
+    points[100] = true;
+    points[250] = true;
     assert_eq!(
         cloud::frequency(&points),
-        json!({"active":true,"indexes":[100,250]})
+        json!({"indexes":[100,250],"footer":"Showing 2 non-zero point(s) from 300 total. Use --json for the full series."})
     );
-    assert_eq!(
-        cloud::frequency(&vec![json!({"value":1}); 100])["indexes"][0],
-        70
-    );
+    assert_eq!(cloud::frequency(&[true; 100])["indexes"][0], 70);
     Ok(())
 }
 
@@ -322,7 +342,7 @@ fn display_lifecycle_and_scope_bounds() {
     assert_eq!(a[0]["access"], "team:one, two (+1 more)");
     let schedule = rows(
         Schedule,
-        &[json!({"domain_ids":[1,2],"repository_ids":[1],"isPaused":true})],
+        &[json!({"domain_ids":2,"repository_ids":1,"isPaused":true})],
     );
     assert_eq!(schedule[0]["target"], "2 domains · 1 repo");
     assert_eq!(schedule[0]["state"], "paused");
@@ -336,19 +356,216 @@ fn display_lifecycle_and_scope_bounds() {
 #[test]
 fn display_pipe_reuses_worker_and_denies_file_operations() -> Result<()> {
     let mut out = Vec::new();
-    let input=b"{\"operation\":\"frequency\",\"records\":[]}\n{\"operation\":\"pagination\",\"meta\":{}}\n";
+    let input = br#"{"operation":"frequency","active":[]}
+{"operation":"presentation","view":"GET /schedules","data":{"direct":[0,3]},"meta":{}}
+"#;
     display(input.as_slice(), &mut out)?;
     let values = serde_json::Deserializer::from_slice(&out)
         .into_iter::<Value>()
         .collect::<std::result::Result<Vec<_>, _>>()?;
-    assert_eq!(
-        values,
-        vec![json!({"active":false,"indexes":[]}), Value::Null]
-    );
+    assert_eq!(values.len(), 2);
+    assert_eq!(values[0], json!({"footer":null,"indexes":[]}));
+    assert_eq!(values[1]["slot"], 0);
+    assert_eq!(values[1]["kind"], "schedule");
     assert!(display(
-        br#"{"operation":"private","path":"bad","text":"bad"}"#.as_slice(),
+        br#"{"operation":"profile","path":"/platform-auth.json","data":{"action":"read"}}"#
+            .as_slice(),
         Vec::new()
     )
     .is_err());
+    Ok(())
+}
+
+#[test]
+fn callback_is_offline_and_waits_for_terminal_confirmation() {
+    let page = super::format::callback_page();
+    assert!(page.contains("data:image/png;base64,iVBOR"));
+    assert!(!page.contains("<!--LOGO-->"));
+    assert!(!page.contains("<script"));
+    assert!(!page.contains("signed in"));
+    assert!(page.contains("check whether sign-in succeeded"));
+}
+
+#[test]
+fn subscription_lifecycle_preserves_other_providers() -> Result<()> {
+    use profiles::{apply, Action::*};
+    let dir = temp();
+    let path = dir.join("nested/subscription-auth.json");
+    assert_eq!(apply(&path, Read)?, Value::Null);
+    assert!(!dir.exists());
+    let record =
+        json!({"type":"oauth","access":"a","refresh":"r","account_id":"example","expires_at":123});
+    apply(
+        &path,
+        Save {
+            record: record.as_object().unwrap().clone(),
+        },
+    )?;
+    assert_eq!(apply(&path, Read)?["record"], record);
+    apply(&path, Remove)?;
+    apply(&path, Remove)?;
+    assert!(!path.exists());
+    let sibling = json!({"other":{"name":"Résumé"}});
+    fs::write(&path, sibling.to_string())?;
+    apply(
+        &path,
+        Save {
+            record: record.as_object().unwrap().clone(),
+        },
+    )?;
+    assert_eq!(apply(&path, Read)?["record"], record);
+    apply(&path, Remove)?;
+    assert_eq!(serde_json::from_slice::<Value>(&fs::read(&path)?)?, sibling);
+    for incomplete in [
+        json!({"type":"oauth","access":"a"}),
+        json!({"type":"other","refresh":"r","access":"a","account_id":"x"}),
+        json!({"type":"oauth","access":42,"refresh":"r","account_id":"x"}),
+    ] {
+        apply(
+            &path,
+            Save {
+                record: incomplete.as_object().unwrap().clone(),
+            },
+        )?;
+        assert_eq!(apply(&path, Read)?, Value::Null);
+    }
+    fs::write(&path, "{")?;
+    assert!(apply(
+        &path,
+        Save {
+            record: Default::default()
+        }
+    )
+    .is_err());
+    assert_eq!(fs::read_to_string(&path)?, "{");
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn platform_profile_is_private_and_rejects_invalid_records() -> Result<()> {
+    use profiles::{apply, Action::*};
+    let dir = temp();
+    let path = dir.join("platform-auth.json");
+    for version in [1, 2] {
+        let record = json!({"api_token":"example","version":version,"local_error":"metadata"});
+        apply(
+            &path,
+            Save {
+                record: record.as_object().unwrap().clone(),
+            },
+        )?;
+        assert_eq!(apply(&path, Read)?["record"], record);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&path)?.permissions().mode() & 0o777, 0o600);
+        }
+    }
+    for bad in ["{", "[]", "null", "{}", r#"{"api_token":""}"#] {
+        fs::write(&path, bad)?;
+        assert_eq!(apply(&path, Read)?, Value::Null);
+    }
+    apply(&path, Remove)?;
+    apply(&path, Remove)?;
+    assert!(!path.exists());
+    fs::create_dir(&path)?;
+    let mut out = Vec::new();
+    let request = json!({"operation":"profile","path":path,"data":{"action":"save","record":{"api_token":"private payload"}}});
+    run(request.to_string().as_bytes(), &mut out)?;
+    let error = String::from_utf8(out)?;
+    assert!(error.contains("local_error"));
+    assert!(!error.contains("private payload"));
+    assert_eq!(fs::read_dir(&dir)?.count(), 1);
+    assert!(apply(&dir.join("unrelated"), Remove).is_err());
+    assert!(apply(std::path::Path::new("platform-auth.json"), Read).is_err());
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn only_one_process_can_claim_the_first_run_marker() -> Result<()> {
+    let home = temp();
+    let dir = home.join(".strix");
+    assert!(private::first_run(&home).is_err());
+    let winners = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..12)
+            .map(|_| scope.spawn(|| private::first_run(&dir).unwrap()))
+            .collect();
+        workers
+            .into_iter()
+            .map(|w| w.join().unwrap())
+            .filter(|&v| v)
+            .count()
+    });
+    assert_eq!(winners, 1);
+    fs::write(dir.join(".seen"), "existing")?;
+    assert!(!private::first_run(&dir)?);
+    assert_eq!(fs::read_to_string(dir.join(".seen"))?, "existing");
+    fs::remove_dir_all(home)?;
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn profiles_do_not_follow_symlinks() -> Result<()> {
+    use profiles::{apply, Action::*};
+    let dir = temp();
+    fs::create_dir(&dir)?;
+    let path = dir.join("platform-auth.json");
+    let other = dir.join("other");
+    fs::write(&other, r#"{"api_token":"other"}"#)?;
+    std::os::unix::fs::symlink(&other, &path)?;
+    assert_eq!(apply(&path, Read)?, Value::Null);
+    assert!(apply(
+        &path,
+        Save {
+            record: Default::default()
+        }
+    )
+    .is_err());
+    assert!(apply(&path, Remove).is_err());
+    assert!(path.is_symlink());
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn status_and_scope_updates_never_return_a_bearer() -> Result<()> {
+    use profiles::{apply, Action::*};
+    let dir = temp();
+    let path = dir.join("platform-auth.json");
+    let scopes = |value: Value| Scopes {
+        fields: value.as_object().unwrap().clone(),
+    };
+    let changes =
+        json!({"scope_profile":"minimal","scopes":["read"],"scope_ceiling":["read","write"]});
+    assert_eq!(apply(&path, scopes(changes.clone()))?, Value::Null);
+    assert!(!path.exists());
+    let record = json!({"api_token":"private","organization_id":"org","other":"private","email":{"secret":"private"}});
+    apply(
+        &path,
+        Save {
+            record: record.as_object().unwrap().clone(),
+        },
+    )?;
+    assert_eq!(apply(&path, scopes(changes))?, Value::Null);
+    let reply = apply(&path, Status)?;
+    assert!(!reply.to_string().contains("private"));
+    assert_eq!(
+        reply["record"]["public"],
+        json!({"organization_id":"org","organization_name":null,"email":"unknown","signed_in":true,"expires_at":null,"scopes":["read"]})
+    );
+    assert_eq!(reply["record"]["scope_profile"], "minimal");
+    for invalid in [
+        json!({"api_token":"different"}),
+        json!({"scopes":[{}]}),
+        json!({"scope_profile":55}),
+    ] {
+        assert!(apply(&path, scopes(invalid)).is_err());
+    }
+    assert_eq!(apply(&path, Read)?["record"]["api_token"], "private");
+    assert!(apply(&dir.join("subscription-auth.json"), Status).is_err());
+    fs::remove_dir_all(dir)?;
     Ok(())
 }

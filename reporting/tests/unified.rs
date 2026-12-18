@@ -689,3 +689,91 @@ fn summary_fallbacks_and_streaming_match_small_records() {
     assert_eq!(damaged["findings"], 0);
     assert_eq!(damaged["title"], "");
 }
+
+#[test]
+fn installed_report_dispatch_cannot_invoke_private_workers() {
+    let f = Fixture::new("public");
+    for worker in [
+        "shell-completions",
+        "history-picker",
+        "tui-history",
+        "terminal-projection",
+        "terminal-stats",
+        "deliver",
+        "viewer-launch",
+        "viewer-serve",
+        "viewer-pages",
+        "viewer-data",
+        "viewer-relay",
+        "viewer-auth",
+        "publish-artifact",
+        "run-records",
+        "private-history",
+        "display-policy",
+        "local-policy",
+        "wallet-bridge",
+        "update-download",
+        "update-metadata",
+        "analytics-submit",
+        "cli-identity",
+        "public-report",
+        "future-worker",
+    ] {
+        let out = f.invoke(&["public-report", worker]);
+        assert_eq!(out.status.code(), Some(2), "{worker}");
+        assert!(out.stdout.is_empty(), "{worker}");
+    }
+    for args in [
+        &["--help"][..],
+        &["--version"],
+        &["list", "."],
+        &["summary", "example"],
+        &["export", "summary", "example"],
+        &["ticket", "github", "--help"],
+    ] {
+        let wrapped = f.invoke(&[&["public-report"][..], args].concat());
+        let direct = f.invoke(args);
+        assert!(wrapped.status.success(), "{args:?}");
+        assert_eq!(wrapped.stdout, direct.stdout);
+    }
+}
+
+#[test]
+fn viewer_relay_rejects_invalid_input_without_disclosing_private_fields() {
+    use std::{io::Write, process::Stdio};
+    let request = |body: &[u8]| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_strix-report"))
+            .arg("viewer-relay")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(body).unwrap();
+        let output = child.wait_with_output().unwrap();
+        for stream in [&output.stderr, &output.stdout] {
+            let text = String::from_utf8_lossy(stream);
+            assert!(!text.contains("private sample"));
+            assert!(!text.contains("example@example.invalid"));
+        }
+        output
+    };
+    let mut body = json!({"app_url":"http://example.invalid","strict":true,
+        "action":{"kind":"feedback","email":"example@example.invalid","message":"private sample"}});
+    let out = request(body.to_string().as_bytes());
+    assert!(out.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&out.stdout).unwrap(),
+        json!({"error":"unavailable"})
+    );
+    body["extra"] = json!(true);
+    for invalid in [
+        b"{}".to_vec(),
+        vec![b'x'; 65537],
+        serde_json::to_vec(&body).unwrap(),
+    ] {
+        let result = request(&invalid);
+        assert!(!result.status.success());
+        assert!(result.stdout.is_empty());
+    }
+}

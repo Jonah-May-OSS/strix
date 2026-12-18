@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -13,12 +12,13 @@ import webbrowser
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from subprocess import run as _run_wallet_command
+from typing import TYPE_CHECKING, Any
 
 import strix.interface.cloud.http as http  # noqa: PLR0402
 from strix.interface.cloud.payment_proxy import WalletUpstreamResponse, wallet_payment_bridge
 from strix.interface.cloud.render import emit
-from strix.interface.terminal_text import sanitize_terminal_text
+from strix.utils.local_policy import local_policy, process_environment
 
 
 if TYPE_CHECKING:
@@ -27,7 +27,6 @@ if TYPE_CHECKING:
     from rich.console import Console
 
 
-_MAX_WALLET_DETAIL_CHARS = 2_000
 # Keep the wallet client on the exact protocol implementation used by the
 # platform. This version is also old enough to remain installable in npm
 # environments that apply a short package-publication safety window.
@@ -50,42 +49,6 @@ _LINK_APPROVAL_TIMEOUT_S = (
     _LINK_APPROVAL_POLL_INTERVAL_S * _LINK_APPROVAL_MAX_ATTEMPTS + _WALLET_STEP_TIMEOUT_S
 )
 _NPM_REGISTRY = "https://registry.npmjs.org"
-_WALLET_ENV_NAMES = frozenset(
-    {
-        "ALL_PROXY",
-        "APPDATA",
-        "COLORTERM",
-        "COMSPEC",
-        "FORCE_COLOR",
-        "HOME",
-        "HTTPS_PROXY",
-        "HTTP_PROXY",
-        "LANG",
-        "LC_ALL",
-        "LC_CTYPE",
-        "LOCALAPPDATA",
-        "NO_COLOR",
-        "NO_PROXY",
-        "PATH",
-        "PATHEXT",
-        "SSL_CERT_DIR",
-        "SSL_CERT_FILE",
-        "SYSTEMROOT",
-        "TEMP",
-        "TERM",
-        "TMP",
-        "TMPDIR",
-        "USERPROFILE",
-        "XDG_CONFIG_HOME",
-        "XDG_DATA_HOME",
-        "XDG_STATE_HOME",
-        "all_proxy",
-        "http_proxy",
-        "https_proxy",
-        "no_proxy",
-    }
-)
-_AUTHORIZATION_SECRET = re.compile(r"(?i)((?:bearer|payment)\s+)[^\s\"']+")
 _LOOPBACK_NO_PROXY = ("127.0.0.1", "localhost", "::1")
 
 
@@ -219,12 +182,11 @@ def run_topup(  # noqa: PLR0911, PLR0912, PLR0915
         )
         detail = _wallet_detail(stderr or stdout or "")
         if detail:
-            console.print(f"[dim]Wallet output: {detail}[/]")
+            console.print(f"Wallet output: {detail}", style="dim", markup=False)
         return http.EXIT_PAYMENT
     if result.returncode == 0:
-        try:
-            receipt = json.loads(stdout)
-        except (TypeError, ValueError):
+        diagnostic = _diagnostic(stdout)
+        if not diagnostic["json"]:
             emit(
                 console,
                 {
@@ -238,7 +200,7 @@ def run_topup(  # noqa: PLR0911, PLR0912, PLR0915
                 as_json=True,
             )
             return http.EXIT_PAYMENT
-        if not _valid_topup_receipt(receipt):
+        if not diagnostic["valid"]:
             emit(
                 console,
                 {
@@ -246,7 +208,7 @@ def run_topup(  # noqa: PLR0911, PLR0912, PLR0915
                         "The wallet returned an invalid top-up receipt. Check the credit balance "
                         "before retrying payment."
                     ),
-                    "detail": _wallet_detail(stdout),
+                    "detail": diagnostic["detail"],
                     "payment_outcome_unknown": True,
                 },
                 as_json=True,
@@ -259,7 +221,7 @@ def run_topup(  # noqa: PLR0911, PLR0912, PLR0915
                     "The wallet returned a receipt, but the Strix billing endpoint did not "
                     "confirm it. Check the credit balance before retrying payment."
                 ),
-                "detail": _wallet_detail(stdout),
+                "detail": diagnostic["detail"],
                 "payment_outcome_unknown": True,
             },
             as_json=True,
@@ -338,7 +300,7 @@ def _run_wallet_client(
                 if payment_method:
                     command += ["-M", f"paymentMethod={payment_method}"]
                 try:
-                    process = subprocess.run(  # noqa: S603
+                    process = _run_wallet_command(  # noqa: S603
                         command,
                         check=False,
                         capture_output=capture_output,
@@ -382,7 +344,7 @@ def _run_link_wallet_flow(
 
         def run() -> subprocess.CompletedProcess[str]:
             try:
-                return subprocess.run(  # noqa: S603
+                return _run_wallet_command(  # noqa: S603
                     command,
                     check=False,
                     capture_output=True,
@@ -420,7 +382,7 @@ def _run_link_wallet_flow(
         ],
         "Starting the Stripe Link wallet…",
     )
-    spend_request = _pending_spend_request(created.stdout)
+    spend_request = _spend_status(created.stdout).get("pending")
     if spend_request is None:
         return created
     request_id, approval_url = spend_request
@@ -445,7 +407,7 @@ def _run_link_wallet_flow(
         "Waiting for the approval in the Link app…",
         timeout=_LINK_APPROVAL_TIMEOUT_S,
     )
-    if _final_spend_request_status(polled.stdout) != "approved":
+    if _spend_status(polled.stdout).get("status") != "approved":
         return polled
 
     return run_step(
@@ -475,67 +437,11 @@ def _decoded_stream(stream: str | bytes | None) -> str:
     return stream
 
 
-def _embedded_json_documents(text: str) -> list[Any]:
-    """Extract JSON documents from wallet output that can contain other text."""
-    documents: list[Any] = []
-    decoder = json.JSONDecoder()
-    position = 0
-    while position < len(text):
-        start_candidates = [
-            index for index in (text.find("[", position), text.find("{", position)) if index != -1
-        ]
-        if not start_candidates:
-            break
-        start = min(start_candidates)
-        try:
-            document, end = decoder.raw_decode(text, start)
-        except ValueError:
-            position = start + 1
-            continue
-        documents.append(document)
-        position = end
-    return documents
-
-
-def _spend_request_records(stdout: str) -> list[dict[str, Any]]:
-    """Parse spend-request records from JSON or JSON-lines wallet output."""
-    records: list[dict[str, Any]] = []
-    for candidate in _embedded_json_documents((stdout or "").strip()):
-        items = candidate if isinstance(candidate, list) else [candidate]
-        for item in items:
-            if not isinstance(item, dict):
-                continue
-            record = cast("dict[str, Any]", item)
-            data = record.get("data")
-            if isinstance(data, dict):
-                record = cast("dict[str, Any]", data)
-            records.append(record)
-    return records
-
-
-def _pending_spend_request(stdout: str) -> tuple[str, str] | None:
-    """Find a spend request that waits for approval in the Link app."""
-    for record in _spend_request_records(stdout):
-        request_id = record.get("id")
-        approval_url = record.get("approval_url")
-        if (
-            record.get("status") == "pending_approval"
-            and isinstance(request_id, str)
-            and request_id
-            and isinstance(approval_url, str)
-        ):
-            return request_id, approval_url
-    return None
-
-
-def _final_spend_request_status(stdout: str) -> str | None:
-    """Return the last reported status from the approval poll output."""
-    status: str | None = None
-    for record in _spend_request_records(stdout):
-        value = record.get("status")
-        if isinstance(value, str):
-            status = value
-    return status
+def _spend_status(stdout: str) -> dict[str, Any]:
+    try:
+        return dict(local_policy("wallet", data={"kind": "status", "text": stdout or ""}))
+    except OSError:
+        return {}
 
 
 def _npx_prefix(npx: str, wallet_root: Path) -> list[str]:
@@ -586,7 +492,7 @@ def _run_link_cli(
         wallet_root = Path(wallet_cwd)
         (wallet_root / "user.npmrc").touch(mode=0o600)
         (wallet_root / "global.npmrc").touch(mode=0o600)
-        return subprocess.run(  # noqa: S603
+        return _run_wallet_command(  # noqa: S603
             [*_npx_prefix(npx, wallet_root), _LINK_CLI_PACKAGE, *arguments],
             check=False,
             capture_output=capture_output,
@@ -606,15 +512,11 @@ def _link_wallet_authenticated(npx: str) -> bool:
             capture_output=True,
             timeout=_LINK_LOGIN_TIMEOUT_S,
         )
+        return (
+            local_policy("wallet", data={"kind": "connected", "text": result.stdout or ""}) is True
+        )
     except (OSError, subprocess.SubprocessError):
         return False
-    try:
-        payload = json.loads(result.stdout or "null")
-    except (TypeError, ValueError):
-        return False
-    if isinstance(payload, list):
-        payload = payload[0] if payload else None
-    return bool(isinstance(payload, dict) and payload.get("authenticated"))
 
 
 def _prepare_link_wallet(console: Console, npx: str, *, as_json: bool) -> str | None:
@@ -661,11 +563,7 @@ def _prepare_link_wallet(console: Console, npx: str, *, as_json: bool) -> str | 
 
 def _wallet_environment() -> dict[str, str]:
     """Pass only platform essentials and explicit wallet variables to npm/mppx."""
-    environment = {
-        name: value
-        for name, value in os.environ.items()
-        if name in _WALLET_ENV_NAMES or name.startswith(("LINK_", "MPPX_"))
-    }
+    environment = process_environment("wallet")
     for name in ("NO_PROXY", "no_proxy"):
         entries = [entry.strip() for entry in environment.get(name, "").split(",") if entry.strip()]
         normalized = {entry.lower().strip("[]") for entry in entries}
@@ -674,45 +572,30 @@ def _wallet_environment() -> dict[str, str]:
     return environment
 
 
+def _diagnostic(text: str) -> dict[str, Any]:
+    try:
+        return dict(local_policy("wallet", data={"kind": "diagnostic", "text": text}))
+    except OSError:
+        # Never fall back to printing an unredacted wallet response.
+        return {"detail": "Wallet diagnostics unavailable", "json": False, "valid": False}
+
+
 def _wallet_detail(value: str) -> str:
-    """Bound and redact third-party wallet diagnostics before returning JSON."""
-    redacted = _AUTHORIZATION_SECRET.sub(r"\1[redacted]", sanitize_terminal_text(value))
-    if len(redacted) <= _MAX_WALLET_DETAIL_CHARS:
-        return redacted
-    return redacted[: _MAX_WALLET_DETAIL_CHARS - 1] + "…"
-
-
-def _valid_topup_receipt(value: Any) -> bool:
-    """Require the documented success shape before reporting a paid top-up."""
-    if not isinstance(value, dict):
-        return False
-    fields = cast("dict[str, Any]", value)
-    credits_granted = fields.get("credits_granted")
-    balance = fields.get("balance")
-    return (
-        isinstance(credits_granted, int)
-        and not isinstance(credits_granted, bool)
-        and credits_granted >= 0
-        and isinstance(fields.get("duplicate"), bool)
-        and isinstance(fields.get("reference"), str)
-        and bool(fields["reference"])
-        and isinstance(balance, int)
-        and not isinstance(balance, bool)
-        and balance >= 0
-    )
+    return str(_diagnostic(value)["detail"])
 
 
 def _confirmed_topup_receipt(
     responses: tuple[WalletUpstreamResponse, ...],
 ) -> dict[str, Any] | None:
-    """Return a receipt only when the trusted bridge observed its successful response."""
-    for response in reversed(responses):
-        if not 200 <= response.status_code < 300:
-            continue
-        try:
-            receipt = json.loads(response.body)
-        except (TypeError, ValueError):
-            continue
-        if _valid_topup_receipt(receipt):
-            return cast("dict[str, Any]", receipt)
-    return None
+    """Only the trusted loopback bridge can supply a confirmed receipt."""
+    if not responses:
+        return None
+    records = []
+    for response in responses:
+        with suppress(UnicodeDecodeError):
+            records.append((response.status_code, response.body.decode("utf-8-sig")))
+    try:
+        receipt = local_policy("wallet", data={"kind": "receipt", "responses": records})
+    except OSError:
+        return None
+    return receipt if isinstance(receipt, dict) else None

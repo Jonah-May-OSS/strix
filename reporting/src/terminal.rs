@@ -307,7 +307,12 @@ pub fn stats_stream(reader: impl std::io::BufRead, mut writer: impl std::io::Wri
     let mut ledger = crate::usage::ledger::Worker::default();
     for line in reader.lines() {
         let line = line?;
-        if let Some(input) = line.strip_prefix("receipt\t") {
+        if let Some(input) = line.strip_prefix("estimate\t") {
+            serde_json::to_writer(
+                &mut writer,
+                &crate::usage::estimate::batch(&serde_json::from_str(input)?),
+            )?;
+        } else if let Some(input) = line.strip_prefix("receipt\t") {
             serde_json::to_writer(
                 &mut writer,
                 &crate::usage::receipt::read(&serde_json::from_str(input)?),

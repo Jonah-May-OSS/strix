@@ -1,4 +1,5 @@
 //! Native accounting with recoverable per-process state.
+pub(crate) mod estimate;
 pub(crate) mod ledger;
 pub(crate) mod receipt;
 use crate::Result;
@@ -157,7 +158,7 @@ pub(super) struct Providers {
     #[serde(default)]
     last: BTreeMap<String, u64>,
     totals: BTreeMap<String, Provider>,
-    #[serde(skip_serializing)]
+    #[serde(default, skip_serializing)]
     calls: Vec<Call>,
 }
 

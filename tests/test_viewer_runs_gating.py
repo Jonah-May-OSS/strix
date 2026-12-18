@@ -1,11 +1,14 @@
-"""Tests for the /api/runs gating and the ?run= resolver (pure functions)."""
+"""Integration tests for embedded viewer assets and named run selection."""
 
 from __future__ import annotations
 
 import json
+from io import BytesIO
 from typing import TYPE_CHECKING
 
-from strix.interface.viewer.server import resolve_run_dir
+import pytest
+
+from strix.interface.viewer.native import ReportReader, _asset_frame
 
 
 if TYPE_CHECKING:
@@ -30,27 +33,30 @@ def _make_run(base: Path, name: str, *, severity: str = "high") -> Path:
     return run_dir
 
 
-def test_resolve_run_dir_defaults_when_absent(tmp_path: Path) -> None:
-    base = tmp_path / "strix_runs"
-    default = _make_run(tmp_path, "alpha")
-    assert resolve_run_dir(base, None, default) == default
-    assert resolve_run_dir(base, "", default) == default
-
-
-def test_resolve_run_dir_valid_named_run(tmp_path: Path) -> None:
-    base = tmp_path / "strix_runs"
+def test_viewer_directory_and_asset_frames_share_one_pipe(tmp_path: Path) -> None:
     default = _make_run(tmp_path, "alpha")
     other = _make_run(tmp_path, "beta")
-    assert resolve_run_dir(base, "beta", default) == other
+    reader = ReportReader()
+    try:
+        assert reader.directory(default, None) == default
+        assert reader.directory(default, "") == default
+        assert reader.directory(default, "beta") == other
+        mime, index = reader.asset("/")
+        assert mime.startswith("text/html")
+        assert b"<!doctype html>" in index
+        script = index.split(b'src="./', 1)[1].split(b'"', 1)[0].decode()
+        mime, js = reader.asset(script)
+        assert mime == "text/javascript"
+        assert len(js) > 1024
+        assert reader.directory(default, "../secret") is None
+        assert reader.directory(default, "beta") == other
+    finally:
+        reader.close()
 
 
-def test_resolve_run_dir_rejects_unknown_and_traversal(tmp_path: Path) -> None:
-    base = tmp_path / "strix_runs"
-    default = _make_run(tmp_path, "alpha")
-    secret = tmp_path / "secret"
-    secret.mkdir()
-    (secret / "run.json").write_text("{}", encoding="utf-8")
-
-    assert resolve_run_dir(base, "nope", default) is None
-    assert resolve_run_dir(base, "../secret", default) is None
-    assert resolve_run_dir(base, "../../etc", default) is None
+def test_asset_frames_reject_truncation_and_oversized_payloads() -> None:
+    with pytest.raises(OSError, match="Truncated"):
+        _asset_frame(b"image/png\t12\n", BytesIO(b"short"))
+    for invalid in (b"bad\n", b"text/html\t0\n", b"text/css\t16777217\n"):
+        with pytest.raises(ValueError, match="Invalid asset"):
+            _asset_frame(invalid, BytesIO())

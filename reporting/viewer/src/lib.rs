@@ -1,5 +1,10 @@
 //! Loopback-only viewer for a single saved run. No runtime or network clients.
+mod browser;
+pub mod roster;
+pub use browser::BrowserQuery;
+mod embedded;
 mod findings;
+pub use embedded::run_directory;
 use findings::Index;
 use include_dir::{include_dir, Dir};
 use serde_json::{json, Value};
@@ -119,6 +124,7 @@ fn summary_with_graph(root: &Path, include_graph: bool) -> Result<Value> {
     if !run.is_object() {
         return Err("invalid run metadata".into());
     }
+    roster::sanitize(&mut run);
     let graph = if include_graph {
         read(root, GRAPH)?
     } else {
@@ -151,14 +157,24 @@ fn document(root: &Path, kind: &str, missing: bool) -> Result<Value> {
     Ok(data)
 }
 
-fn state_label(data: &Value)->&'static str {
+fn state_name(data: &Value) -> &'static str {
     match (data["finished"].as_bool(), data["status"].as_str()) {
-                (Some(true), Some("failed")) => "[#ef4444]failed[/]",
-                (Some(true), Some("stopped")) => "[#eab308]stopped[/]",
-                (Some(true), Some("interrupted")) => "[#eab308]interrupted[/]",
-                (Some(true), Some("completed")) => "[#22c55e]finished[/]",
-                _ => "[#eab308]live[/]",
-            }
+        (Some(true), Some("failed")) => "failed",
+        (Some(true), Some("stopped")) => "stopped",
+        (Some(true), Some("interrupted")) => "interrupted",
+        (Some(true), Some("completed")) => "finished",
+        _ => "live",
+    }
+}
+
+fn state_label(data: &Value) -> String {
+    let name = state_name(data);
+    let color = match name {
+        "failed" => "#ef4444",
+        "finished" => "#22c55e",
+        _ => "#eab308",
+    };
+    format!("[{color}]{name}[/]")
 }
 
 /// Resolve the launch banner without sending the full record to the CLI.
@@ -167,7 +183,7 @@ pub fn display_state(root:&Path)->Result<(bool,&'static str)> {
     if before[0].is_none(){return Err("missing run record".into());}
     let data=summary_with_graph(root,false)?;
     if snapshot(root,&[RUN])?!=before {return Err("report changed".into());}
-    Ok((data["finished"]==true,state_label(&data)))
+    Ok((data["finished"]==true,state_name(&data)))
 }
 
 /// Return only the requested saved artifact. Session checks belong to the caller.
@@ -246,7 +262,26 @@ pub fn pages(
 ) -> Result<()> {
     let mut reader = PageReader::default();
     for request in input.lines() {
-        reader.request(serde_json::from_str(&request?)?, &mut out, &history)?;
+        let line = request?;
+        if let Some(input) = line.strip_prefix("browser\t") {
+            let request: BrowserQuery = serde_json::from_str(input)?;
+            match request.resolve() {
+                Ok(q) => reader.request(q, &mut out, &history)?,
+                Err(status) => {
+                    writeln!(out,"error\t{status}")?;
+                    out.flush()?;
+                }
+            }
+        } else if let Some(path) = line.strip_prefix("asset\t") {
+            embedded::asset_frame(&serde_json::from_str::<String>(path)?, &mut out)?;
+        } else if let Some(args) = line.strip_prefix("directory\t") {
+            let (base, name): (PathBuf, String) = serde_json::from_str(args)?;
+            serde_json::to_writer(&mut out, &run_directory(&base, &name))?;
+            writeln!(out)?;
+            out.flush()?;
+        } else {
+            reader.request(serde_json::from_str(&line)?, &mut out, &history)?;
+        }
     }
     Ok(())
 }
@@ -376,14 +411,33 @@ const CSP: &str = concat!(
     "frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
 );
 
-fn reply(status: u16, mime: &str, body: impl Into<Vec<u8>>) -> Reply {
-    Response::from_data(body)
+/// Shared by the saved-run server and the embedded application.
+/// The offline evidence viewer additionally restricts resource origins.
+pub const SESSION_HEADERS: [(&str,&str);5] = [
+    ("Cache-Control","private, no-store"),
+    ("Referrer-Policy","no-referrer"),
+    ("X-Content-Type-Options","nosniff"),
+    ("X-Frame-Options","DENY"),
+    ("Content-Security-Policy","frame-ancestors 'none'; base-uri 'none'"),
+];
+
+pub fn session_reply(status: u16, mime: &str, body: impl Into<Vec<u8>>) -> Response<Cursor<Vec<u8>>> {
+    secured(status,mime,body,None)
+}
+
+fn secured(status:u16,mime:&str,body:impl Into<Vec<u8>>,csp:Option<&str>) -> Reply {
+    let mut response=Response::from_data(body)
         .with_status_code(status)
-        .with_header(header("Content-Type", mime))
-        .with_header(header("Cache-Control", "private, no-store"))
-        .with_header(header("Referrer-Policy", "no-referrer"))
-        .with_header(header("X-Content-Type-Options", "nosniff"))
-        .with_header(header("Content-Security-Policy", CSP))
+        .with_header(header("Content-Type", mime));
+    for (name,value) in SESSION_HEADERS {
+        let value = if name == "Content-Security-Policy" {csp.unwrap_or(value)} else {value};
+        response.add_header(header(name,value));
+    }
+    response
+}
+
+fn reply(status: u16, mime: &str, body: impl Into<Vec<u8>>) -> Reply {
+    secured(status,mime,body,Some(CSP))
 }
 
 fn empty(status: u16) -> Reply {
@@ -448,10 +502,9 @@ impl Viewer {
         let mut selected = None;
         for (key, v) in form_urlencoded::parse(query.as_bytes()) {
             match (path, key.as_ref()) {
-                ("/api/findings", "page")
-                    if v.len() <= 9 && !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()) =>
-                {
-                    page = v.parse()?
+                ("/api/findings", "page") => {
+                    let Some(n) = browser::number(&v) else { return Ok(empty(400)); };
+                    page = n;
                 }
                 ("/api/findings", "selected") => selected = Some(v.into_owned()),
                 ("/api/run", "viewer") if v == "1" => {}
