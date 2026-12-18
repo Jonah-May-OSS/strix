@@ -1,6 +1,7 @@
 //! One-shot, local-only settings and display policy. Never log the request.
 mod cloud;
 mod config;
+mod environment;
 mod format;
 mod layout;
 mod links;
@@ -16,6 +17,10 @@ use std::{
 #[derive(Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
+    Environment {
+        child: environment::Child,
+        keys: Vec<String>,
+    },
     Settings {
         data: config::Settings,
     },
@@ -82,6 +87,7 @@ fn escapes() -> Value {
 pub fn run(input: impl Read, output: impl Write) -> Result<()> {
     let req: Request = serde_json::from_reader(input).map_err(|_| "invalid local request")?;
     let reply = match req {
+        Request::Environment { child, keys } => environment::plan(child, &keys),
         Request::Settings { data } => data
             .resolve()
             .unwrap_or_else(|e| json!({"local_error":e.to_string()})),

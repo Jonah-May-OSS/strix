@@ -14,22 +14,12 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any
 
+from strix.utils.local_policy import process_environment
+
 
 _WINDOWS_AUTH_TIMEOUT = 10.0
 _WINDOWS_ACCEPT_POLL_INTERVAL = 0.2
 _PROCESS_EXIT_TIMEOUT = 5.0
-_SENSITIVE_ENV_SUFFIXES = ("_API_KEY", "_ACCESS_KEY")
-_SENSITIVE_ENV_PARTS = frozenset(
-    {"CREDENTIAL", "CREDENTIALS", "PASSWORD", "SECRET", "SECRETS", "TOKEN", "TOKENS"}
-)
-_SENSITIVE_ENV_NAMES = {
-    "AWS_ACCESS_KEY_ID",
-    "GOOGLE_APPLICATION_CREDENTIALS",
-    "LLM_API_KEY",
-    "STRIX_TUI_ADDR",
-    "STRIX_TUI_FD",
-    "STRIX_TUI_TOKEN",
-}
 
 
 def tui_executable() -> str:
@@ -46,17 +36,7 @@ def tui_source_dir() -> Path:
 
 def child_environment() -> dict[str, str]:
     """Copy only non-secret process state needed by the terminal sidecar."""
-    child: dict[str, str] = {}
-    for key, value in os.environ.items():
-        normalized = key.upper()
-        if normalized in _SENSITIVE_ENV_NAMES:
-            continue
-        if normalized.endswith(_SENSITIVE_ENV_SUFFIXES):
-            continue
-        if set(normalized.split("_")) & _SENSITIVE_ENV_PARTS:
-            continue
-        child[key] = value
-    return child
+    return process_environment("terminal")
 
 
 def _recv_exactly(connection: socket.socket, size: int) -> bytes:

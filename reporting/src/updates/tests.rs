@@ -87,3 +87,33 @@ fn atomic_cache_roundtrip() -> Result<()> {
     fs::remove_dir(root)?;
     Ok(())
 }
+
+#[test]
+fn package_manager_commands() {
+    for (frozen, prefix, method, command) in [
+        (true, "/uv/tools/strix", "binary", "strix --update"),
+        (
+            false,
+            r"C:\apps\pipx\venvs\strix",
+            "pipx",
+            "pipx upgrade strix-agent",
+        ),
+        (false, "/home/me/pipx", "pipx", "pipx upgrade strix-agent"),
+        (
+            false,
+            "/home/me/uv/tools/strix",
+            "uv",
+            "uv tool upgrade strix-agent",
+        ),
+        (
+            false,
+            "/opt/pipx-other",
+            "pip",
+            "pip install --upgrade strix-agent",
+        ),
+    ] {
+        let result = installation(frozen, prefix);
+        assert_eq!(result["method"], method);
+        assert_eq!(result["commands"][method], command);
+    }
+}

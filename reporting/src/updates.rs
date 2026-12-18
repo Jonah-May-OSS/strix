@@ -17,6 +17,10 @@ const DAY: f64 = 86400.0;
 #[derive(Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
+    Installation {
+        binary: bool,
+        prefix: String,
+    },
     Status {
         cache: PathBuf,
         current: String,
@@ -104,9 +108,29 @@ fn status(data: &Value, current: &str, respect_skip: bool, now: f64) -> Value {
     json!({"fresh":fresh,"available":available})
 }
 
+fn installation(binary: bool, prefix: &str) -> Value {
+    let normalized = prefix.replace('\\', "/");
+    let method = if binary {
+        "binary"
+    } else if normalized.contains("/pipx/") || normalized.ends_with("/pipx") {
+        "pipx"
+    } else if normalized.contains("/uv/tools/") {
+        "uv"
+    } else {
+        "pip"
+    };
+    json!({"method":method,"commands":{
+        "binary":"strix --update",
+        "pipx":"pipx upgrade strix-agent",
+        "uv":"uv tool upgrade strix-agent",
+        "pip":"pip install --upgrade strix-agent"
+    }})
+}
+
 fn handle(request: Request, now: f64) -> Result<Value> {
     let skip = matches!(request, Request::Skip { .. });
     match request {
+        Request::Installation { binary, prefix } => Ok(installation(binary, &prefix)),
         Request::Status {
             cache,
             current,

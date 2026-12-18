@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +26,7 @@ from rich.prompt import Prompt
 
 from strix.interface.viewer.native import executable, run_native
 from strix.telemetry._common import get_version
+from strix.utils.local_policy import process_environment
 
 
 logger = logging.getLogger(__name__)
@@ -45,26 +47,21 @@ def is_binary_install() -> bool:
     return bool(getattr(sys, "frozen", False))
 
 
+@lru_cache(maxsize=1)
+def _installation(binary: bool, prefix: str) -> tuple[str, dict[str, str]]:
+    result = _metadata("installation", binary=binary, prefix=prefix)
+    if not result:
+        raise RuntimeError("Install the matching strix-report to check the upgrade method")
+    return result["method"], result["commands"]
+
+
 def get_install_method() -> str:
-    if is_binary_install():
-        return "binary"
-    prefix = str(Path(sys.prefix)).replace("\\", "/")
-    if "/pipx/" in prefix or prefix.endswith("/pipx"):
-        return "pipx"
-    if "/uv/tools/" in prefix:
-        return "uv"
-    return "pip"
+    return _installation(is_binary_install(), sys.prefix)[0]
 
 
 def get_upgrade_command(method: str | None = None) -> str:
-    method = method or get_install_method()
-    commands = {
-        "binary": "strix --update",
-        "pipx": "pipx upgrade strix-agent",
-        "uv": "uv tool upgrade strix-agent",
-        "pip": "pip install --upgrade strix-agent",
-    }
-    return commands[method]
+    detected, commands = _installation(is_binary_install(), sys.prefix)
+    return commands[method or detected]
 
 
 _cache_lock = threading.Lock()
@@ -219,18 +216,7 @@ def restart_env() -> dict[str, str]:
     Library-path variables the bootloader overrode are restored from the
     ``*_ORIG`` copies it saved.
     """
-    env = {
-        key: value
-        for key, value in os.environ.items()
-        if key != "_MEIPASS2" and not key.startswith("_PYI_")
-    }
-    for var in ("LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "DYLD_FRAMEWORK_PATH"):
-        orig = env.pop(f"{var}_ORIG", None)
-        if orig is not None:
-            env[var] = orig
-        elif var in os.environ:
-            env.pop(var, None)
-    return env
+    return process_environment("restart")
 
 
 def restart_after_update() -> None:
@@ -250,7 +236,7 @@ def _download_and_replace(version: str, target: str, console: Console) -> None:
         staged = Path(tmp) / "strix.new"
         if response.get("staged") is not True or staged.is_symlink() or not staged.is_file():
             raise RuntimeError("Missing verified release")
-        if sys.platform != "win32":
+        if not target.startswith("windows-"):
             staged.replace(current)
             return
         # Windows cannot overwrite a running executable. Keep a rollback copy.
@@ -272,11 +258,15 @@ def self_update(console: Console | None = None, version: str | None = None) -> b
     console = console or Console()
 
     if not is_binary_install():
-        method = get_install_method()
-        console.print(
-            f"[#eab308]This strix was installed via {method};[/] "
-            f"upgrade it with: [#60a5fa]{get_upgrade_command(method)}[/]"
-        )
+        try:
+            method = get_install_method()
+        except RuntimeError as exc:
+            console.print(f"[bold red]Update unavailable[/] {exc}")
+        else:
+            console.print(
+                f"[#eab308]This strix was installed via {method};[/] "
+                f"upgrade it with: [#60a5fa]{get_upgrade_command(method)}[/]"
+            )
         return False
 
     latest = version or _fetch_latest_version()

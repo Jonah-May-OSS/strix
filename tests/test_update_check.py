@@ -9,6 +9,7 @@ import pytest
 from rich.console import Console
 
 from strix.interface import update_check
+from strix.utils import local_policy
 
 
 @pytest.fixture(autouse=True)
@@ -108,13 +109,6 @@ def test_newer_release_overrides_skipped_version(monkeypatch: pytest.MonkeyPatch
     assert update_check.get_available_update() == "9.9.10"
 
 
-def test_get_upgrade_command_all_methods() -> None:
-    assert update_check.get_upgrade_command("binary") == "strix --update"
-    assert update_check.get_upgrade_command("pipx") == "pipx upgrade strix-agent"
-    assert update_check.get_upgrade_command("uv") == "uv tool upgrade strix-agent"
-    assert update_check.get_upgrade_command("pip") == "pip install --upgrade strix-agent"
-
-
 def test_self_update_non_binary_prints_command(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(update_check, "is_binary_install", lambda: False)
     buffer = io.StringIO()
@@ -129,18 +123,18 @@ def test_self_update_already_latest(monkeypatch: pytest.MonkeyPatch) -> None:
     assert update_check.self_update() is True
 
 
-def test_restart_env_strips_pyinstaller_vars(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("_MEIPASS2", "/stale/_MEIold")
-    monkeypatch.setenv("_PYI_APPLICATION_HOME_DIR", "/stale/_MEIold")
-    monkeypatch.setenv("_PYI_ARCHIVE_FILE", "/old/strix")
-    monkeypatch.setenv("_PYI_PARENT_PROCESS_LEVEL", "1")
-    monkeypatch.setenv("SOME_OTHER_VAR", "kept")
+def test_environment_worker_only_sees_names(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PRIVATE_SETTING", "local-only-value")
 
-    env = update_check.restart_env()
+    def worker(operation: str, *, child: str, keys: list[str]) -> list[bool]:
+        assert operation == "environment"
+        assert child == "restart"
+        assert "PRIVATE_SETTING" in keys
+        assert "local-only-value" not in keys
+        return [True] * len(keys)
 
-    assert "SOME_OTHER_VAR" in env
-    assert "_MEIPASS2" not in env
-    assert not any(key.startswith("_PYI_") for key in env)
+    monkeypatch.setattr(local_policy, "local_policy", worker)
+    assert update_check.restart_env()["PRIVATE_SETTING"] == "local-only-value"
 
 
 def test_restart_env_restores_library_paths(monkeypatch: pytest.MonkeyPatch) -> None:

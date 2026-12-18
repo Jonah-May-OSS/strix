@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import atexit
 import json
+import os
 import subprocess
 from typing import Any
 
@@ -20,7 +21,7 @@ def local_policy(operation: str, **fields: object) -> Any:
         raise FileNotFoundError("Install the matching strix-report or set STRIX_REPORT_BIN")
     try:
         payload = json.dumps({"operation": operation, **fields}, allow_nan=False).encode()
-        if operation in {"settings", "private", "link"}:
+        if operation in {"settings", "private", "link", "environment"}:
             response = run_native([str(binary), "local-policy"], payload, timeout=10)
         else:
             response = _display.exchange(binary, payload, timeout=10)
@@ -29,4 +30,21 @@ def local_policy(operation: str, **fields: object) -> Any:
         raise OSError(f"Local {operation} operation failed") from exc
     if isinstance(result, dict) and "local_error" in result:
         raise OSError(result["local_error"])
+    return result
+
+
+def process_environment(child: str) -> dict[str, str]:
+    """Apply a native environment plan without passing any values to the worker."""
+    items = list(os.environ.items())
+    # POSIX may expose undecodable bytes via surrogateescape. Preserve original names.
+    keys = [key.encode("utf-8", "replace").decode() for key, _ in items]
+    plan = local_policy("environment", child=child, keys=keys)
+    result = {}
+    for (key, value), dest in zip(items, plan, strict=True):
+        if dest is True:
+            result[key] = value
+        elif isinstance(dest, str) and child == "restart":
+            result[dest] = value
+        elif dest is not None:
+            raise ValueError("Invalid environment plan")
     return result
