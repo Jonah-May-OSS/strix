@@ -151,6 +151,8 @@ hiddenimports = [
     'strix.interface.terminal_text',
     'webbrowser',
     'strix.interface.cloud.render',
+    'strix.interface.cloud.arguments',
+    'strix.interface.cloud.payment_proxy',
     'rich.table',
     'strix.utils.local_policy',
     'strix.tools',

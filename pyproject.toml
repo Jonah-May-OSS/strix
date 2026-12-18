@@ -101,6 +101,14 @@ cache-keys = [
   { file = "strix/interface/cloud/render/Cargo.lock" },
   { file = "strix/interface/cloud/render/build.rs" },
   { file = "strix/interface/cloud/render/src/**/*.rs" },
+  { file = "strix/interface/cloud/arguments/Cargo.toml" },
+  { file = "strix/interface/cloud/arguments/Cargo.lock" },
+  { file = "strix/interface/cloud/arguments/build.rs" },
+  { file = "strix/interface/cloud/arguments/src/**/*.rs" },
+  { file = "strix/interface/cloud/payment_proxy/Cargo.toml" },
+  { file = "strix/interface/cloud/payment_proxy/Cargo.lock" },
+  { file = "strix/interface/cloud/payment_proxy/build.rs" },
+  { file = "strix/interface/cloud/payment_proxy/src/**/*.rs" },
   { file = "reporting/src/local/links.rs" },
   { file = "reporting/src/local/terminal.rs" },
   { file = "reporting/src/local/session_display.rs" },
@@ -135,6 +143,8 @@ exclude = [
   "strix/interface/viewer/__init__.pyd",
   "strix/interface/viewer/__init__.abi3.so",
   "strix/interface/cloud/render/**",
+  "strix/interface/cloud/arguments/**",
+  "strix/interface/cloud/payment_proxy/**",
   "strix/interface/terminal_text/**",
   "strix/interface/viewer/static/**",
   "strix/interface/viewer/frontend",
@@ -300,7 +310,6 @@ ignore = [
 # Stdlib HTTP handler overrides (do_GET/do_POST) and lazy imports that avoid a
 # circular dependency with strix.telemetry.
 "strix/interface/viewer/server.py" = ["N802", "PLC0415"]
-"strix/interface/cloud/payment_proxy.py" = ["N802"]
 # Lazy imports inside functions to avoid circular dependency with
 # strix.telemetry / strix.report.dedupe / cvss.
 "strix/tools/notes/tools.py" = ["PLC0415", "TC002"]

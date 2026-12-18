@@ -614,3 +614,19 @@ with one finding took 655.06 µs with the Python reader at `365f3fdb` and
 batches of 100 requests. Both readers shared a warmed viewer-pages pipe so
 the worker's validator and response bytes could be compared directly. Both
 matched. The timing includes local pipe I/O.
+
+## Cloud argument errors and wallet bridge
+
+On Windows with CPython 3.14, the Python modules at `d34834fc` and the
+release Rust bindings produced matching usage errors and receipt bytes.
+The figures below are medians of seven alternating batches after warmup.
+
+| Operation | Python | Rust binding |
+| --- | ---: | ---: |
+| Construct a parser and reject an unknown flag (200 per batch) | 394.59 µs | 399.01 µs |
+| Start a loopback bridge, send one local request and close (5 per batch) | 46.08 ms | 43.52 ms |
+
+The bridge used the real local worker with a mocked upstream returning a
+fixed JSON response. No wallet client or external payment service was used.
+The measurements include process startup and are not estimates of payment
+latency.
