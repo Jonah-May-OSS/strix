@@ -1277,16 +1277,6 @@ def test_render_json_mode_when_not_a_tty() -> None:
     assert render.json_mode(flag=False) is True
 
 
-def test_render_list_extraction() -> None:
-    rows = render._list_of_dicts({"scans": [{"id": "a"}, {"id": "b"}]})
-    assert rows == [{"id": "a"}, {"id": "b"}]
-    assert render._list_of_dicts({"scans": [], "total": 1}) == []
-    assert render._list_of_dicts(
-        {"organization_id": "org_1", "docs": [{"id": "doc_1"}], "total": 1}
-    ) == [{"id": "doc_1"}]
-    assert render._list_of_dicts([{"id": "a"}, "x"]) is None
-
-
 def test_spec_paths_are_well_formed() -> None:
     for group, commands in SPEC.items():
         for verb, cmd in commands.items():

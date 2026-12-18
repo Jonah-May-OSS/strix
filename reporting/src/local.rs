@@ -6,6 +6,7 @@ mod environment;
 mod format;
 mod layout;
 mod links;
+mod presentation;
 mod private;
 mod wallet;
 use crate::Result;
@@ -62,7 +63,9 @@ enum DisplayRequest {
         data: cloud::Metrics,
         limit: usize,
     },
-    Pagination {
+    Presentation {
+        view: String,
+        data: presentation::Node,
         meta: Value,
     },
     Table {
@@ -70,16 +73,6 @@ enum DisplayRequest {
     },
     Detail {
         fields: Vec<(String, bool)>,
-    },
-    Envelope {
-        keys: Vec<(String, bool)>,
-    },
-    ViewSchema {
-        view: String,
-    },
-    Hint {
-        view: String,
-        meta: Value,
     },
     Preview {
         data: format::Nested,
@@ -132,12 +125,9 @@ pub fn display(input: impl BufRead, mut output: impl Write) -> Result<()> {
             DisplayRequest::CloudRows { view, records } => cloud::rows(view, &records),
             DisplayRequest::Frequency { records } => cloud::frequency(&records),
             DisplayRequest::Metrics { data, limit } => data.summary(limit),
-            DisplayRequest::Pagination { meta } => json!(cloud::pagination(&meta)),
+            DisplayRequest::Presentation { view, data, meta } => data.plan(&view, &meta),
             DisplayRequest::Table { data } => data.plan(),
             DisplayRequest::Detail { fields } => layout::detail(&fields),
-            DisplayRequest::Envelope { keys } => json!(layout::envelope(&keys)),
-            DisplayRequest::ViewSchema { view } => layout::view(&view),
-            DisplayRequest::Hint { view, meta } => json!(layout::hint(&view, &meta)),
             DisplayRequest::Preview { data } => data.plan(),
             DisplayRequest::DiagnosticHeaders { keys } => diagnostics::headers(keys),
             DisplayRequest::DiagnosticBudget { sizes, limit } => diagnostics::budget(sizes, limit),

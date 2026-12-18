@@ -336,15 +336,17 @@ fn display_lifecycle_and_scope_bounds() {
 #[test]
 fn display_pipe_reuses_worker_and_denies_file_operations() -> Result<()> {
     let mut out = Vec::new();
-    let input=b"{\"operation\":\"frequency\",\"records\":[]}\n{\"operation\":\"pagination\",\"meta\":{}}\n";
+    let input = br#"{"operation":"frequency","records":[]}
+{"operation":"presentation","view":"GET /schedules","data":{"direct":[0,3]},"meta":{}}
+"#;
     display(input.as_slice(), &mut out)?;
     let values = serde_json::Deserializer::from_slice(&out)
         .into_iter::<Value>()
         .collect::<std::result::Result<Vec<_>, _>>()?;
-    assert_eq!(
-        values,
-        vec![json!({"active":false,"indexes":[]}), Value::Null]
-    );
+    assert_eq!(values.len(), 2);
+    assert_eq!(values[0], json!({"active":false,"indexes":[]}));
+    assert_eq!(values[1]["slot"], 0);
+    assert_eq!(values[1]["kind"], "schedule");
     assert!(display(
         br#"{"operation":"private","path":"bad","text":"bad"}"#.as_slice(),
         Vec::new()

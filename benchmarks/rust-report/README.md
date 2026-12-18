@@ -467,10 +467,10 @@ Python environment. An external stopwatch timed each Python invocation.
 
 | Median | Earlier Python rendering | Native layout with Rich output |
 | --- | ---: | ---: |
-| Whole probe including startup and shutdown | 781 ms | 357 ms |
-| First table after imports | 8.28 ms | 19.71 ms |
-| Subsequent table | 5.16 ms | 5.99 ms |
-| Combined working set after rendering | 53.25 MiB | 37.09 MiB |
+| Whole probe including startup and shutdown | 711 ms | 337 ms |
+| First table after imports | 8.36 ms | 15.70 ms |
+| Subsequent table | 4.96 ms | 5.56 ms |
+| Combined working set after rendering | 53.25 MiB | 37.18 MiB |
 
 Deferring the HTTP, session and command modules reduced the offline process
 footprint by 30%. A real request still loads its transport. Isolated table
@@ -483,3 +483,19 @@ The display worker selects columns, checks which selectors need a separate
 line and caps detail fields from metadata. For nested previews, Rust selects
 fields by index and Rich renders the corresponding values in the host.
 Private settings and file writes use their own short-lived processes.
+
+## Embedded viewer assets
+
+Both viewers read the same four embedded files. The Windows x64 wheel built
+with Python 3.14.6 measured 9,143,027 bytes. A fresh installation without
+Python dependencies returned all four files byte for byte through the bundled
+reporter. The removed second copy accounted for 1,066,457 uncompressed bytes.
+Encoding those files separately with Python's default ZIP deflate settings
+would add approximately 323 KB. That figure excludes any change in the size
+of the executable itself.
+
+For the 987,517-byte JavaScript asset, a warm local pipe read on Windows took
+a median of 0.16 ms over 30 reads. Returning the MIME type and bytes separately
+reduced peak Python allocations during a read from 1,975,847 to 988,487 bytes
+(median of three separate tracemalloc samples). These measurements exclude
+browser transfer, process startup and the Rust child's memory.

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import sys
-from functools import lru_cache
 from itertools import islice
 from typing import TYPE_CHECKING, Any, TypeGuard
 
@@ -23,11 +22,6 @@ _MAX_CELL_LENGTH = 60
 _MAX_DETAIL_FIELDS = 36
 _MAX_NESTED_PREVIEW = 5
 _NARROW_TABLE_WIDTH = 120
-
-
-@lru_cache(maxsize=128)
-def _view_schema(view: str | None) -> dict[str, str | None]:
-    return dict(local_policy("view_schema", view=view or ""))
 
 
 def _is_record(value: object) -> TypeGuard[dict[str, Any]]:
@@ -59,75 +53,42 @@ def emit(  # noqa: PLR0911, PLR0912
         return
     if warning:
         console.print(f"[bold yellow]Save this now:[/] {escape(sanitize_terminal_text(warning))}")
-    hint = _combine_hints(hint, _pagination_hint(data))
-    if view == "source_manifest" and _is_record(data):
-        _print_source_manifest(console, data)
+    plan, rows = _presentation(data, view)
+    special = plan["special"]
+    if special == "frequency":
+        _print_scan_frequency(console, data, rows)
         return
-    if view == "GET /analytics/scan-frequency":
-        _print_scan_frequency(console, data)
-        return
-    if view in {"GET /analytics/overview", "GET /analytics/stats"} and _is_record(data):
-        _print_analytics(console, data)
-        return
-    if view == "GET /supply-chain/summary" and _is_record(data):
-        _print_supply_chain_summary(console, data)
-        return
-    if view == "GET /chat/{chatId}/credentials" and _is_record(data):
-        _print_chat_credentials(console, data)
-        return
-    detail_key = _view_schema(view)["detail"]
-    if detail_key and _is_record(data):
-        detail = data.get(detail_key)
+    if _is_record(data):
+        renderer = {
+            "manifest": _print_source_manifest,
+            "analytics": _print_analytics,
+            "supply": _print_supply_chain_summary,
+            "credentials": _print_chat_credentials,
+        }.get(special)
+        if renderer:
+            renderer(console, data)
+            return
+        detail = data.get(plan["detail"]) if plan["detail"] else None
         if _is_record(detail):
             _print_detail(console, _detail_envelope_record(detail, view))
             return
-    if view in {
-        "GET /integrations",
-        "GET /tokens",
-        "GET /scans",
-        "GET /vulnerabilities",
-        "GET /pr-reviews",
-    }:
-        kind = _view_schema(view)["kind"]
-        rows = _report_rows(kind, data) if kind else _integration_rows(data)
-        if rows is not None:
-            guidance = {
-                "GET /scans": "Inspect one scan with `strix cloud scans get ID`.",
-                "GET /vulnerabilities": "Inspect one finding with `strix cloud vulns get ID`.",
-                "GET /pr-reviews": "Use `strix cloud pr-reviews get ID` for one review.",
-            }.get(view)
-            _print_table(
-                console,
-                rows,
-                row_numbers=row_numbers if guidance is None else False,
-                omit_columns=omit_columns | frozenset({"scan_id"})
-                if view == "GET /vulnerabilities"
-                else omit_columns,
-                hint=_combine_hints(
-                    guidance, _view_hint(data, view) if kind == "review" else None, hint
-                ),
-                view=view,
-            )
-            return
-    view_rows = _rows_for_view(data, view)
-    if view_rows is not None:
-        _print_table(
-            console,
-            view_rows,
-            row_numbers=row_numbers,
-            omit_columns=omit_columns,
-            hint=_combine_hints(_view_hint(data, view), hint),
-            view=view,
-        )
-        return
-    rows = _list_of_dicts(data)
+        if special == "integrations":
+            combined = _integration_rows(data)
+            if combined is not None:
+                rows = combined
+    if special == "users":
+        users = _test_user_rows(data)
+        if users is not None:
+            rows = users
     if rows is not None:
+        if plan["kind"]:
+            rows = _report_rows(plan["kind"], rows)
         _print_table(
             console,
             rows,
-            row_numbers=row_numbers,
-            omit_columns=omit_columns,
-            hint=hint,
+            row_numbers=row_numbers and not plan["guidance"],
+            omit_columns=omit_columns.union(plan["omit"]),
+            hint=_combine_hints(plan["guidance"], plan["hint"], hint, plan["pagination"]),
             view=view,
         )
         return
@@ -140,39 +101,49 @@ def emit(  # noqa: PLR0911, PLR0912
     console.print_json(json.dumps(data, default=str))
 
 
-def _list_of_dicts(data: Any) -> list[dict[str, Any]] | None:
-    """Extract a record list from a raw list or a common paginated envelope."""
-    if _is_record(data):
-        # Some endpoints wrap the actual envelope in a top-level ``data`` or
-        # ``result`` object. Only recurse through an object wrapper; a list in
-        # ``data`` is handled with the other named envelope keys below.
-        for wrapper in ("data", "result"):
-            nested = data.get(wrapper)
-            if _is_record(nested):
-                nested_rows = _list_of_dicts(nested)
-                if nested_rows is not None:
-                    return nested_rows
-        keys = [(k, _is_list(v) and all(_is_record(item) for item in v)) for k, v in data.items()]
-        key = local_policy("envelope", keys=keys)
-        if key is not None:
-            data = data[key]
-    if not _is_list(data):
-        return None
-    if not data:
-        return []
-    records = [item for item in data if _is_record(item)]
-    if len(records) != len(data):
-        return None
-    return records
+def _presentation(
+    data: Any, view: str | None
+) -> tuple[dict[str, Any], list[dict[str, Any]] | None]:
+    """Describe collections without forwarding their contents to select a view."""
+    slots: list[list[dict[str, Any]]] = []
+
+    def slot(value: Any) -> tuple[int, int] | None:
+        if not _is_list(value) or not all(_is_record(row) for row in value):
+            return None
+        slots.append(value)
+        return len(slots) - 1, len(value)
+
+    def describe(value: Any, depth: int = 0) -> dict[str, Any]:
+        if not _is_record(value):
+            return {"direct": slot(value)}
+        fields = []
+        children = []
+        for name, child in value.items():
+            fields.append((name, slot(child)))
+            if (
+                depth < 24
+                and _is_record(child)
+                and (name in {"data", "result"} or view == "GET /analytics/scan-frequency")
+            ):
+                children.append((name, describe(child, depth + 1)))
+        page_keys = ("total", "total_items", "page", "total_pages", "has_next", "offset", "limit")
+        pages = [
+            {k: page[k] for k in page_keys if isinstance(page.get(k), int)}
+            for page in (value.get("meta"), value.get("pagination"))
+            if _is_record(page)
+        ]
+        return {"fields": fields, "children": children, "pages": pages}
+
+    plan = local_policy(
+        "presentation", view=view or "", data=describe(data), meta=_hint_metadata(data, view)
+    )
+    index = plan["slot"]
+    return plan, slots[index] if index is not None else None
 
 
 def _records_at_key(data: Any, key: str) -> list[dict[str, Any]] | None:
     """Extract one deliberate collection even when an envelope has other lists."""
-    if _is_list(data):
-        return _list_of_dicts(data)
-    if not _is_record(data):
-        return None
-    value = data.get(key)
+    value = data.get(key) if _is_record(data) else data
     if not _is_list(value) or not all(_is_record(item) for item in value):
         return None
     return list(value)
@@ -187,71 +158,30 @@ def _detail_envelope_record(data: dict[str, Any], view: str | None) -> dict[str,
     return record
 
 
-def _rows_for_view(data: Any, view: str | None) -> list[dict[str, Any]] | None:
-    """Shape non-standard list envelopes into compact, actionable rows."""
-    if view == "GET /domains/{domainId}/test-users":
-        return _test_user_rows(data)
-    key = _view_schema(view)["list"]
-    if key is None:
-        return None
-    records = _records_at_key(data, key)
-    if records is None:
-        return None
-    report_kind = _view_schema(view)["kind"]
-    return _report_rows(report_kind, records) if report_kind else records
-
-
-def _view_hint(data: Any, view: str | None) -> str | None:
-    if not view:
-        return None
-    # Never forward trace records or an entire response to format a footer.
-    source = data if _is_record(data) else {}
-    keys = (
-        "scan_id",
-        "has_more",
-        "cursor",
-        "note",
-        "total",
-        "completed",
-        "running",
-        "counts",
-        "stats",
-        "address",
-    )
-    meta = {k: source[k] for k in keys if k in source}
-    profile = source.get("profile")
-    if _is_record(profile):
-        meta["profile"] = profile.get("title") or "present"
-    policies = source.get("policies")
-    if _is_list(policies):
-        meta["policies"] = len(policies)
-    result = local_policy("hint", view=view, meta=meta)
-    return result if isinstance(result, str) else None
+def _hint_metadata(data: Any, view: str | None) -> dict[str, Any]:
+    if not _is_record(data) or not view:
+        return {}
+    keys = {
+        "GET /scans/{scanId}/trace": ("scan_id", "has_more", "cursor", "note"),
+        "GET /scans/{scanId}/retests": ("total", "completed", "running"),
+        "GET /pr-reviews": ("counts",),
+        "GET /pr-reviews/findings": ("stats",),
+        "GET /domains/{domainId}/test-users/{userId}/inbox": ("address",),
+    }.get(view, ())
+    meta = {key: data[key] for key in keys if key in data}
+    if view == "GET /knowledge/repos/{repo}/entries":
+        profile = data.get("profile")
+        if _is_record(profile):
+            meta["profile"] = profile.get("title") or "present"
+        policies = data.get("policies")
+        if _is_list(policies):
+            meta["policies"] = len(policies)
+    return meta
 
 
 def _combine_hints(*hints: str | None) -> str | None:
     combined = " ".join(hint.strip() for hint in hints if hint and hint.strip())
     return combined or None
-
-
-def _pagination_hint(data: Any) -> str | None:
-    """Explain how to continue a paginated human list without hiding API metadata."""
-    if not _is_record(data):
-        return None
-    candidates = [data.get(key) for key in ("meta", "pagination")]
-    for pagination in candidates:
-        if not _is_record(pagination):
-            continue
-        message = local_policy("pagination", meta=pagination)
-        if isinstance(message, str) and message:
-            return message
-    for wrapper in ("data", "result"):
-        nested = data.get(wrapper)
-        if _is_record(nested):
-            hint = _pagination_hint(nested)
-            if hint:
-                return hint
-    return None
 
 
 def _test_user_rows(data: Any) -> list[dict[str, Any]] | None:
@@ -296,8 +226,7 @@ def _test_user_rows(data: Any) -> list[dict[str, Any]] | None:
     return rows
 
 
-def _report_rows(kind: str, data: Any) -> list[dict[str, Any]] | None:
-    records = _list_of_dicts(data)
+def _report_rows(kind: str, records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     if not records:
         return records
     # Keep token material and raw credentials outside the display worker.
@@ -361,8 +290,6 @@ def _print_chat_credentials(console: Console, data: dict[str, Any]) -> None:
 
 def _integration_rows(data: Any) -> list[dict[str, Any]] | None:
     """Flatten the two integration collections into one compact human view."""
-    if not _is_record(data):
-        return _list_of_dicts(data)
     rows: list[dict[str, Any]] = []
     found_collection = False
     for key in ("integrations", "merge_accounts"):
@@ -596,8 +523,7 @@ def _print_analytics(console: Console, data: dict[str, Any]) -> None:
         console.print("[dim]Use --json for the complete analytics record.[/]")
 
 
-def _print_scan_frequency(console: Console, data: Any) -> None:
-    rows = _find_record_series(data)
+def _print_scan_frequency(console: Console, data: Any, rows: list[dict[str, Any]] | None) -> None:
     if rows is None:
         if _is_record(data):
             _print_analytics(console, data)
@@ -613,19 +539,6 @@ def _print_scan_frequency(console: Console, data: Any) -> None:
             f"[dim]Showing {len(selected)} {qualifier} point(s) from {len(rows)} total. "
             "Use --json for the full series.[/]"
         )
-
-
-def _find_record_series(data: Any) -> list[dict[str, Any]] | None:
-    direct = _list_of_dicts(data)
-    if direct is not None:
-        return direct
-    if _is_record(data):
-        candidates = [
-            series for value in data.values() if (series := _find_record_series(value)) is not None
-        ]
-        if candidates:
-            return max(candidates, key=len)
-    return None
 
 
 def _cell(value: Any) -> str:

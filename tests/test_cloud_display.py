@@ -21,7 +21,7 @@ for name in ("requests", "httpx", "strix.interface.cloud.runner","strix.interfac
     sys.modules[name]=None
 from strix.interface.cloud import render, run_cloud
 assert run_cloud(["--help","--json"])==0
-assert render._list_of_dicts({"items":[{"name":"one"}]})==[{"name":"one"}]
+assert render._presentation({"items":[{"name":"one"}]},None)[1]==[{"name":"one"}]
 """
     result = subprocess.run(  # noqa: S603
         [sys.executable, "-c", probe],
@@ -88,3 +88,32 @@ def test_nested_rendering_keeps_values_local(monkeypatch: pytest.MonkeyPatch) ->
         == "first value: private prose\n… 1 more field(s)"
     )
     assert render._nested_summary(list(range(13))).endswith("11, … 1 more")
+
+
+def test_summary_plan_excludes_values_and_unrelated_metadata(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = []
+    native = render.local_policy
+
+    def capture(operation: str, **fields: Any) -> Any:
+        calls.append((operation, fields))
+        return native(operation, **fields)
+
+    monkeypatch.setattr(render, "local_policy", capture)
+    rows = [{"id": "private record"}]
+    plan, selected = render._presentation(
+        {
+            "data": {
+                "items": rows,
+                "meta": {"page": 1, "total_pages": 2, "token": "private metadata"},
+            },
+            "note": "private note",
+        },
+        "GET /vulnerabilities",
+    )
+    assert selected is rows
+    assert "--page 2" in plan["pagination"]
+    assert len(calls) == 1
+    assert "private" not in repr(calls)
+    assert render._presentation([{"id": "a"}, "x"], None)[1] is None
