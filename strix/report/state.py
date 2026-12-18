@@ -16,7 +16,7 @@ from strix.report.pricing import pricing_models, provider_receipt
 from strix.report.usage import LLMUsageLedger
 from strix.report.writer import (
     finding_record,
-    format_record,
+    format_document,
     next_finding_id,
     publish_run,
     read_run_record,
@@ -100,7 +100,6 @@ class ReportState:
         self.scan_results: dict[str, Any] | None = None
         self.scan_config: dict[str, Any] | None = None
         self._llm_usage = LLMUsageLedger()
-        self._telemetry_llm_usage_baseline: dict[str, Any] = {}
         auth_mode = codex.auth_mode(load_settings().llm.model)
         self._llm_usage.zero_cost = auth_mode == "subscription"
         self.run_record: dict[str, Any] = {
@@ -170,21 +169,10 @@ class ReportState:
             scan_results = data.get("scan_results")
             if isinstance(scan_results, dict):
                 self.scan_results = scan_results
-                self.final_scan_result = self._format_final_scan_result(scan_results)
+                self.final_scan_result = format_document(
+                    "report-state", {"action": "restore", "results": scan_results}
+                )["markdown"]
             self._hydrate_llm_usage(data.get("llm_usage"))
-            self._telemetry_llm_usage_baseline = {
-                key: value
-                for key, value in self.run_record["llm_usage"].items()
-                if key
-                in {
-                    "requests",
-                    "input_tokens",
-                    "output_tokens",
-                    "total_tokens",
-                    "cost",
-                    "providers",
-                }
-            }
             logger.info("report state hydrated run.json from %s", run_dir)
 
         json_path = run_dir / "vulnerabilities.json"
@@ -514,7 +502,7 @@ class ReportState:
 
     def get_process_accounting(self) -> dict[str, Any]:
         """Read usage and provider deltas from one ledger snapshot."""
-        return self._llm_usage.since(self._telemetry_llm_usage_baseline)
+        return self._llm_usage.process_totals()
 
     def get_process_llm_providers(self) -> dict[str, dict[str, float]]:
         """Per-provider usage since this process started, like get_process_llm_usage."""
@@ -549,16 +537,15 @@ class ReportState:
         technical_analysis: str,
         recommendations: str,
     ) -> None:
-        self.scan_results = {
-            "scan_completed": True,
-            "executive_summary": executive_summary.strip(),
-            "methodology": methodology.strip(),
-            "technical_analysis": technical_analysis.strip(),
-            "recommendations": recommendations.strip(),
-            "success": True,
-        }
-
-        self.final_scan_result = self._format_final_scan_result(self.scan_results)
+        document = format_document(
+            "report-state",
+            {
+                "action": "finalize",
+                "sections": [executive_summary, methodology, technical_analysis, recommendations],
+            },
+        )
+        self.scan_results = document["results"]
+        self.final_scan_result = document["markdown"]
         self.run_record["scan_results"] = self.scan_results
 
         logger.info("Updated scan final fields")
@@ -619,27 +606,27 @@ class ReportState:
         )
 
     def save_run_data(self, mark_complete: bool = False, status: str | None = None) -> None:
-        if mark_complete:
-            self.end_time = datetime.now(UTC).isoformat()
-            self.run_record["end_time"] = self.end_time
-            self.run_record["status"] = "completed"
-        elif status and self.run_record.get("status") != "completed":
-            current_status = self.run_record.get("status")
-            if status == "stopped" and current_status in {"failed", "interrupted"}:
-                status = str(current_status)
-            if self.end_time is None:
-                self.end_time = datetime.now(UTC).isoformat()
-            self.run_record["end_time"] = self.end_time
-            self.run_record["status"] = status
+        if mark_complete or status:
+            patch = format_document(
+                "report-state",
+                {
+                    "action": "close",
+                    "current": self.run_record.get("status"),
+                    "complete": mark_complete,
+                    "status": status,
+                    "end_time": self.end_time,
+                    "now": datetime.now(UTC).isoformat(),
+                },
+            )
+            if patch:
+                self.run_record.update(patch)
+                self.end_time = patch["end_time"]
 
         self._sync_llm_usage_record()
         self._save_artifacts()
 
     def cleanup(self, status: str = "stopped") -> None:
         self.save_run_data(status=status)
-
-    def _format_final_scan_result(self, scan_results: dict[str, Any]) -> str:
-        return format_record("format-sections", scan_results)
 
     def _coverage_snapshot(self) -> dict[str, Any] | None:
         """Assemble the coverage record, or None when it can't be built.

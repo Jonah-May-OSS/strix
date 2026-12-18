@@ -164,6 +164,7 @@ struct Record<'a> {
 
 #[derive(Default)]
 struct Ledger {
+    baseline: Value,
     total: Counts,
     estimated: f64,
     resumed: f64,
@@ -180,8 +181,6 @@ struct Query {
     model: Option<String>,
     rates: Option<Rates>,
     subscription: bool,
-    #[serde(default)]
-    baseline: Value,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -205,6 +204,9 @@ enum Event {
         cost: f64,
     },
     Provider(Call),
+    Checkpoint {
+        cost: f64,
+    },
     Restore {
         record: Value,
     },
@@ -283,6 +285,11 @@ impl Ledger {
             }
             Event::Provider(call) => self.providers.calls.push(call),
             Event::Restore { record } => *self = Self::load(record),
+            Event::Checkpoint { cost } => {
+                self.providers = std::mem::take(&mut self.providers).accumulate()?;
+                self.baseline = self.totals(cost);
+                self.baseline["providers"] = serde_json::to_value(&self.providers.totals)?;
+            }
         }
         Ok(())
     }
@@ -332,9 +339,13 @@ impl Ledger {
             providers: &self.providers.totals,
         }
     }
-    fn delta(&self, baseline: &Value, cost: f64) -> Value {
-        let mut usage = json!({"requests":self.total.requests,"input_tokens":self.total.tokens.input_tokens,
-            "output_tokens":self.total.tokens.output_tokens,"total_tokens":self.total.tokens.total_tokens,"cost":cost});
+    fn totals(&self, cost: f64) -> Value {
+        json!({"requests":self.total.requests,"input_tokens":self.total.tokens.input_tokens,
+            "output_tokens":self.total.tokens.output_tokens,"total_tokens":self.total.tokens.total_tokens,"cost":cost})
+    }
+    fn delta(&self, cost: f64) -> Value {
+        let baseline = &self.baseline;
+        let mut usage = self.totals(cost);
         subtract(&mut usage, baseline);
         let mut providers = json!({});
         for (name, tally) in &self.providers.totals {
@@ -389,10 +400,7 @@ impl Worker {
         match query.mode {
             Mode::Cost => serde_json::to_writer(&mut out, &allocation.total)?,
             Mode::Record => serde_json::to_writer(&mut out, &self.ledger.record(allocation))?,
-            Mode::Delta => serde_json::to_writer(
-                &mut out,
-                &self.ledger.delta(&query.baseline, allocation.total),
-            )?,
+            Mode::Delta => serde_json::to_writer(&mut out, &self.ledger.delta(allocation.total))?,
         }
         self.offset = next;
         Ok(())

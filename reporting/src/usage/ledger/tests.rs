@@ -140,10 +140,11 @@ fn subscription_retains_usage_but_zeroes_charges() -> Result<()> {
 
 #[test]
 fn telemetry_subtracts_baselines_and_omits_idle_providers() -> Result<()> {
-    let ledger = Ledger::load(
+    let mut ledger = Ledger::load(
         json!({"requests":12,"input_tokens":15,"providers":{"p":{"requests":4,"cached_tokens":12},"idle":{"requests":1}}}),
     );
-    let delta=ledger.delta(&json!({"requests":10,"cost":3,"providers":{"p":{"requests":2,"cached_tokens":20},"idle":{"requests":1}}}),2.5);
+    ledger.baseline = json!({"requests":10,"cost":3,"providers":{"p":{"requests":2,"cached_tokens":20},"idle":{"requests":1}}});
+    let delta = ledger.delta(2.5);
     assert_eq!(delta["usage"]["requests"], 2.0);
     assert_eq!(delta["usage"]["cost"], 0.0);
     assert_eq!(delta["providers"]["p"]["requests"], 2.0);
@@ -163,6 +164,29 @@ fn failed_update_invalidates_cached_state() -> Result<()> {
     assert_eq!(
         query(&mut worker, "a", 0, &[add("a")], "record")?["requests"],
         1
+    );
+    Ok(())
+}
+
+#[test]
+fn resumed_process_checkpoint_survives_worker_replay() -> Result<()> {
+    let mut worker = Worker::default();
+    let events = [
+        json!({"kind":"restore","record":{"requests":10,"input_tokens":1000,"cost":1.25,"observed_cost":1.25,"providers":{"idle":{"requests":2}}}}),
+        json!({"kind":"checkpoint","cost":1.25}),
+        add("reviewer"),
+        json!({"kind":"observed","cost":0.75}),
+    ];
+    let initial = query(&mut worker, "run", 0, &events[..2], "delta")?;
+    assert_eq!(initial["usage"]["requests"], 0.0);
+    assert_eq!(initial["providers"], json!({}));
+    let delta = query(&mut worker, "run", 2, &events[2..], "delta")?;
+    assert_eq!(delta["usage"]["requests"], 1.0);
+    assert_eq!(delta["usage"]["input_tokens"], 1000.0);
+    assert_eq!(delta["usage"]["cost"], 0.75);
+    assert_eq!(
+        query(&mut Worker::default(), "run", 0, &events, "delta")?,
+        delta
     );
     Ok(())
 }

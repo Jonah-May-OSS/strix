@@ -53,7 +53,7 @@ class LLMUsageLedger:
             if len(self._journal) - self._offset >= 128:
                 self._request("cost")
 
-    def _request(self, mode: str, baseline: dict[str, Any] | None = None) -> Any:
+    def _request(self, mode: str) -> Any:
         with self._lock:
             model, rates = _configured_prices()
             key = (len(self._journal), self.zero_cost, model, rates)
@@ -70,7 +70,6 @@ class LLMUsageLedger:
                         "subscription": self.zero_cost,
                         "id": self._id,
                         "offset": offset,
-                        "baseline": baseline,
                     }
                 )
                 request = b"ledger\t" + header + b"\t" + b"\t".join(self._journal[offset:])
@@ -140,8 +139,8 @@ class LLMUsageLedger:
     def to_record(self) -> dict[str, Any]:
         return dict(self._request("record"))
 
-    def since(self, baseline: dict[str, Any]) -> dict[str, Any]:
-        return dict(self._request("delta", baseline))
+    def process_totals(self) -> dict[str, Any]:
+        return dict(self._request("delta"))
 
     def hydrate(self, raw_usage: Any) -> None:
         # Restore into a distinct journal. Only swap once the worker acknowledges it.
@@ -166,7 +165,9 @@ class LLMUsageLedger:
                 else:
                     rows.append(row)
             replacement._append("restore", record={**raw_usage, "agents": rows})
-            replacement._request("cost")
+            # Journal the original allocation so replay preserves the process
+            # boundary even if configured prices subsequently change.
+            replacement._append("checkpoint", cost=replacement.total_cost)
         with self._lock:
             self._id = replacement._id
             self._journal = replacement._journal

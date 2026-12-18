@@ -70,10 +70,6 @@ def reporter_path() -> str:
     return str(binary)
 
 
-def format_record(operation: str, data: dict[str, Any]) -> str:
-    return str(_exchange(operation, data))
-
-
 def format_document(operation: str, data: dict[str, Any]) -> dict[str, Any]:
     return dict(_exchange(operation, data))
 

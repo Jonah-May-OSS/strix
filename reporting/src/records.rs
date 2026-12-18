@@ -1,9 +1,10 @@
 //! Private application storage for run.json and spreadsheet-safe report rows.
 mod comparison;
 mod findings;
+mod lifecycle;
 mod provenance;
 mod publication;
-use crate::{bundle, coverage, export, publish, render, sarif, Result};
+use crate::{bundle, coverage, export, publish, sarif, Result};
 use serde::de::IgnoredAny;
 use std::{
     fs,
@@ -137,11 +138,6 @@ fn read(path: &Path) -> io::Result<String> {
 // publication and reconstruct the two-line batch without copying the findings.
 fn artifact(op: &str, input: &str) -> Result<String> {
     match op {
-        "format-sections" => {
-            return Ok(serde_json::to_string(&render::sections(
-                &serde_json::from_str(input)?,
-            ))?)
-        }
         "format-coverage" => {
             return Ok(serde_json::to_string(&coverage::document(
                 &serde_json::from_str(input)?,
@@ -179,6 +175,10 @@ fn handle(request: &str) -> io::Result<String> {
     let (op, input) = request.split_once('\t').ok_or(invalid)?;
     match op {
         "read" => read(&path(input)?),
+        "report-state" => {
+            let change: lifecycle::Change = serde_json::from_str(input)?;
+            Ok(serde_json::to_string(&change.patch())?)
+        }
         "report-compare" | "report-decision" => {
             comparison::request(op, input).map_err(|e| io::Error::other(e.to_string()))
         }
@@ -205,8 +205,9 @@ fn handle(request: &str) -> io::Result<String> {
             let line = fields.map(|s| export::minimal_csv(&s)).join(",") + "\r\n";
             Ok(serde_json::to_string(&line)?)
         }
-        "format-coverage" | "format-sections" | "format-sarif" | "executive" | "findings"
-        | "sarif" | "coverage" => artifact(op, input).map_err(|e| io::Error::other(e.to_string())),
+        "format-coverage" | "format-sarif" | "executive" | "findings" | "sarif" | "coverage" => {
+            artifact(op, input).map_err(|e| io::Error::other(e.to_string()))
+        }
         _ => Err(invalid.into()),
     }
 }
