@@ -1,5 +1,5 @@
-from . import posthog, scarf
 from ._common import set_scan_phase
+from .events import posthog, scarf
 
 
 def report_error(error_type: str, exc: BaseException | None = None) -> None:

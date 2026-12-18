@@ -62,9 +62,12 @@ def _host_identity_env() -> dict[str, str]:
     platform_name: str = sys.platform
     if platform_name != "linux":
         return {}
-    # Bind-mount ownership only needs mapping on Linux, where the container uid
-    # must match the host's.
-    return {"STRIX_HOST_UID": str(os.getuid()), "STRIX_HOST_GID": str(os.getgid())}
+    # POSIX identity functions are absent from the Windows os module.
+    uid = getattr(os, "getuid", None)
+    gid = getattr(os, "getgid", None)
+    if uid is None or gid is None:
+        return {}
+    return {"STRIX_HOST_UID": str(uid()), "STRIX_HOST_GID": str(gid())}
 
 
 def _proxy_env(caido_url: str, *, enabled: bool) -> dict[str, str]:

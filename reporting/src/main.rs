@@ -7,6 +7,7 @@ use std::{
 
 use serde::Deserializer;
 
+mod analytics;
 mod approval_history;
 mod bundle;
 mod completions;
@@ -220,6 +221,11 @@ fn run(mut args: Vec<String>) -> Result<()> {
             if args.len() == 1 && !io::stdin().is_terminal() && !io::stdout().is_terminal() =>
         {
             return identity::run(io::stdin().lock(), io::stdout().lock());
+        }
+        Some("analytics-submit")
+            if args.len() == 1 && !io::stdin().is_terminal() && !io::stdout().is_terminal() =>
+        {
+            return analytics::run(io::stdin().lock(), BufWriter::new(io::stdout().lock()));
         }
         Some("private-history")
             if args.len() == 1 && !io::stdin().is_terminal() && !io::stdout().is_terminal() =>

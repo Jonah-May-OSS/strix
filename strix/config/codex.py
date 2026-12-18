@@ -109,6 +109,9 @@ def _refresh_guard() -> Iterator[None]:
         try:
             import fcntl
 
+            lock = getattr(fcntl, "flock", None)
+            exclusive = getattr(fcntl, "LOCK_EX", None)
+            unlock = getattr(fcntl, "LOCK_UN", None)
             lock_path = AUTH_PATH.with_suffix(".lock")
             lock_path.parent.mkdir(parents=True, exist_ok=True)
             handle = lock_path.open("w")
@@ -116,12 +119,17 @@ def _refresh_guard() -> Iterator[None]:
             yield
             return
         try:
+            if lock is None or exclusive is None or unlock is None:
+                yield
+                return
             with contextlib.suppress(OSError):
-                fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-            yield
+                lock(handle.fileno(), exclusive)
+            try:
+                yield
+            finally:
+                with contextlib.suppress(OSError):
+                    lock(handle.fileno(), unlock)
         finally:
-            with contextlib.suppress(OSError):
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
             handle.close()
 
 

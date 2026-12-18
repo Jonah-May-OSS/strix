@@ -55,13 +55,14 @@ def test_scan_ended_reports_resumed_usage_delta(
 
     sent: list[dict[str, Any]] = []
     monkeypatch.setattr(telemetry, "_send", lambda _event, props: _capture(sent, props))
+    monkeypatch.setattr("strix.telemetry.events._enabled", lambda: True)
     telemetry.end(resumed)
 
-    assert sent[0]["llm_requests"] == 3
-    assert sent[0]["llm_input_tokens"] == 300
-    assert sent[0]["llm_output_tokens"] == 50
-    assert sent[0]["llm_tokens"] == 350
-    assert sent[0]["llm_cost"] == pytest.approx(0.75)
+    assert sent[0]["usage"]["requests"] == 3
+    assert sent[0]["usage"]["input_tokens"] == 300
+    assert sent[0]["usage"]["output_tokens"] == 50
+    assert sent[0]["usage"]["total_tokens"] == 350
+    assert sent[0]["usage"]["cost"] == pytest.approx(0.75)
     assert 0 <= sent[0]["duration_seconds"] <= 2
 
 
@@ -80,10 +81,11 @@ def test_scan_ended_reports_all_fresh_run_usage(
 
     sent: list[dict[str, Any]] = []
     monkeypatch.setattr(telemetry, "_send", lambda _event, props: _capture(sent, props))
+    monkeypatch.setattr("strix.telemetry.events._enabled", lambda: True)
     telemetry.end(state)
 
-    assert sent[0]["llm_requests"] == 3
-    assert sent[0]["llm_input_tokens"] == 300
-    assert sent[0]["llm_output_tokens"] == 50
-    assert sent[0]["llm_tokens"] == 350
-    assert sent[0]["llm_cost"] == pytest.approx(0.75)
+    assert sent[0]["usage"]["requests"] == 3
+    assert sent[0]["usage"]["input_tokens"] == 300
+    assert sent[0]["usage"]["output_tokens"] == 50
+    assert sent[0]["usage"]["total_tokens"] == 350
+    assert sent[0]["usage"]["cost"] == pytest.approx(0.75)

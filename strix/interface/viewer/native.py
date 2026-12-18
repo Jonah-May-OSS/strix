@@ -32,7 +32,9 @@ def _environment() -> dict[str, str]:
     }
 
 
-def run_native(command: list[str], data: bytes | None = None) -> bytes:
+def run_native(
+    command: list[str], data: bytes | None = None, *, timeout: float | None = None
+) -> bytes:
     # Pass an explicit request on stdin. Never inherit other service credentials.
     return subprocess.run(  # noqa: S603 - trusted absolute path, no shell
         command,
@@ -41,7 +43,7 @@ def run_native(command: list[str], data: bytes | None = None) -> bytes:
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
         env=_environment(),
-        timeout=30 if data is None else 120,
+        timeout=timeout if timeout is not None else (30 if data is None else 120),
         check=True,
     ).stdout
 

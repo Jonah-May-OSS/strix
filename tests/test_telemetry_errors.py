@@ -119,6 +119,7 @@ def test_scan_ended_prefers_recorded_exit_reason(
     sent: list[dict[str, Any]] = []
     monkeypatch.setattr(telemetry, "_send", lambda event, props: _capture(sent, event, props))
 
+    monkeypatch.setattr("strix.telemetry.events._enabled", lambda: True)
     telemetry.end(state, exit_reason="user_exit")
 
     assert sent[0]["event"] == "scan_ended"

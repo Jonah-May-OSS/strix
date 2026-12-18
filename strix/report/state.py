@@ -512,9 +512,13 @@ class ReportState:
             cache_block_tokens=load_settings().llm.cache_block_tokens,
         )
 
+    def get_process_accounting(self) -> dict[str, Any]:
+        """Read usage and provider deltas from one ledger snapshot."""
+        return self._llm_usage.since(self._telemetry_llm_usage_baseline)
+
     def get_process_llm_providers(self) -> dict[str, dict[str, float]]:
         """Per-provider usage since this process started, like get_process_llm_usage."""
-        return dict(self._llm_usage.since(self._telemetry_llm_usage_baseline)["providers"])
+        return dict(self.get_process_accounting()["providers"])
 
     def get_total_llm_usage(self) -> dict[str, Any]:
         if self._llm_usage_record_stale:
@@ -523,7 +527,7 @@ class ReportState:
 
     def get_process_llm_usage(self) -> dict[str, int | float]:
         """Return LLM usage accumulated since this process started."""
-        return dict(self._llm_usage.since(self._telemetry_llm_usage_baseline)["usage"])
+        return dict(self.get_process_accounting()["usage"])
 
     def get_process_duration_seconds(self) -> float:
         """Return this process's elapsed wall time for telemetry."""
