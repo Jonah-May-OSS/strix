@@ -132,20 +132,7 @@ impl Session {
         let Some(name) = name.filter(|s| !s.is_empty()) else {
             return Some(self.run.clone());
         };
-        if Path::new(name).file_name() != Some(name.as_ref()) {
-            return None;
-        }
-        let candidate = self.base.join(name);
-        if !candidate.symlink_metadata().ok()?.is_dir()
-            || !candidate
-                .join("run.json")
-                .symlink_metadata()
-                .ok()?
-                .is_file()
-        {
-            return None;
-        }
-        Some(candidate)
+        strix_viewer::run_directory(&self.base, name)
     }
     fn read(&self, q: Query) -> Result<Reply> {
         let mut frame = Vec::new();

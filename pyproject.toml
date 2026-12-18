@@ -85,10 +85,9 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["strix"]
-# The prebuilt viewer bundle under strix/interface/viewer/static/ ships automatically
-# (hatchling includes non-.py files under the package). The Vite SOURCE lives
-# under the package dir too (strix/interface/viewer/frontend/) but must never ship in the wheel.
+# Both viewers serve the SPA embedded in strix-report.
 exclude = [
+  "strix/interface/viewer/static/**",
   "strix/interface/viewer/frontend",
   "strix/interface/viewer/frontend/**",
   # Go TUI SOURCE lives under the package dir but must never ship in the wheel;

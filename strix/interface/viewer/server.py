@@ -1,65 +1,35 @@
-"""Local HTTP server that serves the viewer SPA and a run's data from disk.
+"""HTTP adapter for the interactive viewer.
 
-Design notes:
-- Uses only the standard library (no new runtime dependency). The workload is
-  serving static files plus a handful of JSON reads off disk, so an async stack
-  buys nothing here.
-- The browser polls the JSON endpoints (~1s) rather than using SSE: a finished
-  run stops polling, and short-lived polls survive sleep/network blips without
-  server-side connection state, which suits a stdlib ThreadingHTTPServer.
-- The viewer indexes finding offsets and revalidates local files on each poll.
-  The full-array endpoint remains available to older clients.
+Rust owns the bundled assets and saved-run lookups. The Python server supplies
+browser session checks and callbacks that require the running application.
 """
 
 from __future__ import annotations
 
 import json
 import logging
-import mimetypes
 import secrets
 import threading
 import webbrowser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 
-from strix.core.paths import run_record_path
 from strix.interface.viewer import native
 from strix.interface.viewer.native import ReportReader, deliver_report
 
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from pathlib import Path
 
 
 logger = logging.getLogger(__name__)
 
 
-def bundle_dir() -> Path:
-    """Directory holding the committed, prebuilt SPA (index.html + assets)."""
-    return Path(__file__).resolve().parent / "static"
-
-
 def bundle_is_built() -> bool:
-    return (bundle_dir() / "index.html").is_file()
-
-
-def resolve_run_dir(base_dir: Path, run_param: str | None, default_run_dir: Path) -> Path | None:
-    """Resolve a ``?run=`` value to a real run directory under ``base_dir``.
-
-    Returns ``default_run_dir`` when no run is requested. Rejects traversal and
-    unknown runs (returns None) so the caller can answer 404.
-    """
-    if not run_param:
-        return default_run_dir
-    base = base_dir.resolve()
-    candidate = (base / run_param).resolve()
-    # Only direct children of the runs base that actually hold a run record.
-    if candidate.parent != base or not run_record_path(candidate).is_file():
-        return None
-    return candidate
+    return native.executable("strix-report", "STRIX_REPORT_BIN") is not None
 
 
 # Prefix of the cookie carrying the per-process session capability. The bound
@@ -73,13 +43,11 @@ class _ViewerState:
     def __init__(
         self,
         run_dir: Path,
-        assets_dir: Path,
         steer_handler: Callable[[str, str], bool] | None = None,
         approval_state: Callable[[], dict[str, Any]] | None = None,
         approval_decide: Callable[[str, bool], bool] | None = None,
     ) -> None:
         self.run_dir = run_dir
-        self.assets_dir = assets_dir
         self.reader = ReportReader()
         # The strix_runs directory that holds the launched run; used to
         # enumerate and resolve other runs for the history list.
@@ -229,7 +197,7 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
 
             run_values = query.get("run")
             run_param = run_values[0] if run_values else None
-            run_dir = resolve_run_dir(state.base_dir, run_param, state.run_dir)
+            run_dir = state.reader.directory(state.run_dir, run_param)
             if run_dir is None:
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "unknown run"})
                 return
@@ -377,7 +345,7 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
                 self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "unverified"})
                 return
             run_param = str(self._read_body().get("run") or "") or None
-            run_dir = resolve_run_dir(state.base_dir, run_param, state.run_dir)
+            run_dir = state.reader.directory(state.run_dir, run_param)
             if run_dir is None:
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "unknown run"})
                 return
@@ -536,17 +504,12 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
             return bool(supplied) and secrets.compare_digest(supplied, state.session_token)
 
         def _handle_static(self, path: str, query: dict[str, list[str]]) -> None:
-            target = self._resolve_asset(path)
-            if target is None:
-                # SPA fallback: unknown non-asset routes render index.html so
-                # client-side deep links work.
-                target = state.assets_dir / "index.html"
-            is_index = target.name == "index.html"
-            if not target.is_file():
-                self._send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
+            try:
+                content_type, content = state.reader.asset(unquote(path))
+            except (OSError, ValueError):
+                self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "viewer_unavailable"})
                 return
-            content = target.read_bytes()
-            content_type, _ = mimetypes.guess_type(str(target))
+            is_index = content_type.startswith("text/html")
             self.send_response(HTTPStatus.OK)
             self.send_header("Content-Type", content_type or "application/octet-stream")
             self.send_header("Content-Length", str(len(content)))
@@ -562,18 +525,6 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
                 )
             self.end_headers()
             self.wfile.write(content)
-
-        def _resolve_asset(self, path: str) -> Path | None:
-            rel = unquote(path).lstrip("/")
-            if not rel or rel.endswith("/"):
-                return None
-            root = state.assets_dir.resolve()
-            candidate = (root / rel).resolve()
-            # Path-traversal guard: never serve outside the bundle root.
-            if root != candidate and root not in candidate.parents:
-                logger.warning("viewer rejected traversal attempt: %s", path)
-                return None
-            return candidate if candidate.is_file() else None
 
         def _send_json(self, status: HTTPStatus, payload: Any, tag: str | None = None) -> None:
             body = json.dumps(payload).encode("utf-8")
@@ -625,10 +576,8 @@ def serve(
     the live scan process and can forward a message to a running agent. Without
     a handler, steering is reported unavailable.
     """
-    assets_dir = bundle_dir()
     state = _ViewerState(
         run_dir=run_dir,
-        assets_dir=assets_dir,
         steer_handler=steer_handler,
         approval_state=approval_state,
         approval_decide=approval_decide,
@@ -667,7 +616,7 @@ def _open_browser(url: str) -> None:
     try:
         webbrowser.open(url)
     except Exception:  # noqa: BLE001 - launching the browser is best-effort
-        logger.debug("could not open browser for %s", url, exc_info=True)
+        logger.debug("could not open the viewer browser")
 
 
-__all__ = ["authorized_url", "bundle_dir", "bundle_is_built", "serve"]
+__all__ = ["authorized_url", "bundle_is_built", "serve"]

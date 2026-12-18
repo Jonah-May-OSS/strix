@@ -1,5 +1,7 @@
 //! Loopback-only viewer for a single saved run. No runtime or network clients.
+mod embedded;
 mod findings;
+pub use embedded::run_directory;
 use findings::Index;
 use include_dir::{include_dir, Dir};
 use serde_json::{json, Value};
@@ -246,7 +248,17 @@ pub fn pages(
 ) -> Result<()> {
     let mut reader = PageReader::default();
     for request in input.lines() {
-        reader.request(serde_json::from_str(&request?)?, &mut out, &history)?;
+        let line = request?;
+        if let Some(path) = line.strip_prefix("asset\t") {
+            embedded::asset_frame(&serde_json::from_str::<String>(path)?, &mut out)?;
+        } else if let Some(args) = line.strip_prefix("directory\t") {
+            let (base, name): (PathBuf, String) = serde_json::from_str(args)?;
+            serde_json::to_writer(&mut out, &run_directory(&base, &name))?;
+            writeln!(out)?;
+            out.flush()?;
+        } else {
+            reader.request(serde_json::from_str(&line)?, &mut out, &history)?;
+        }
     }
     Ok(())
 }

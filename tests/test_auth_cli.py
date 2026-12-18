@@ -104,3 +104,13 @@ def test_login_accepts_provider_aliases(provider: str, monkeypatch: pytest.Monke
 
     assert auth_cli.run_auth(["login", provider]) == 0
     assert reached["flow"] is True
+
+
+def test_callback_page_uses_no_login_data(monkeypatch: pytest.MonkeyPatch) -> None:
+    def unavailable(operation: str) -> None:
+        assert operation == "callback_page"
+        raise OSError
+
+    assert "data:image/png;base64," in auth_cli._render_callback_html()
+    monkeypatch.setattr(auth_cli, "local_policy", unavailable)
+    assert "Return to your terminal" in auth_cli._render_callback_html()

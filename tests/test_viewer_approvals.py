@@ -18,7 +18,7 @@ from strix.interface.tui.backend.controller import TuiController
 from strix.interface.tui.runtime import GoTuiRuntime
 from strix.interface.viewer.server import serve
 from tests.test_tui_backend_controller import args
-from tests.test_viewer import _bundle, _get, _get_status, _make_run, _post, _session_cookie
+from tests.test_viewer import _get, _get_status, _make_run, _post, _session_cookie
 
 
 if TYPE_CHECKING:
@@ -26,11 +26,8 @@ if TYPE_CHECKING:
 
 
 @pytest.mark.parametrize("approved", [True, False])
-def test_approval_endpoint_authorization_and_exact_once(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, approved: bool
-) -> None:
+def test_approval_endpoint_authorization_and_exact_once(tmp_path: Path, approved: bool) -> None:
     run_dir = _make_run(tmp_path, "approval", status="running", end_time=None)
-    _bundle(tmp_path, monkeypatch)
     choices: list[tuple[str, bool]] = []
     pending = {"request"}
 
@@ -78,13 +75,10 @@ def test_approval_endpoint_authorization_and_exact_once(
 
 
 @pytest.mark.parametrize("finished", [True, False])
-def test_standalone_and_finished_approvals_are_read_only(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, finished: bool
-) -> None:
+def test_standalone_and_finished_approvals_are_read_only(tmp_path: Path, finished: bool) -> None:
     run_dir = _make_run(
         tmp_path, "history", status="completed" if finished else "running", end_time=None
     )
-    _bundle(tmp_path, monkeypatch)
     decide = Mock(return_value=True)
     snapshot = Mock(return_value={"pending": [{"approval_id": "request"}], "can_decide": True})
     httpd, url, token = serve(
@@ -126,7 +120,6 @@ async def test_viewer_uses_terminal_controller_decision_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, approved: bool, tool: str, summary: str
 ) -> None:
     run_dir = _make_run(tmp_path, "live", status="running", end_time=None)
-    _bundle(tmp_path, monkeypatch)
     monkeypatch.setattr("webbrowser.open", lambda *_args: True)
     coordinator = AgentCoordinator()
     guard = ActionApprovalGuard(

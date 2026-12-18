@@ -352,3 +352,13 @@ fn display_pipe_reuses_worker_and_denies_file_operations() -> Result<()> {
     .is_err());
     Ok(())
 }
+
+#[test]
+fn callback_is_offline_and_waits_for_terminal_confirmation() {
+    let page = super::format::callback_page();
+    assert!(page.contains("data:image/png;base64,iVBOR"));
+    assert!(!page.contains("<!--LOGO-->"));
+    assert!(!page.contains("<script"));
+    assert!(!page.contains("signed in"));
+    assert!(page.contains("check whether sign-in succeeded"));
+}

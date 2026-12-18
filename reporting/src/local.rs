@@ -43,6 +43,7 @@ enum Request {
 #[derive(Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 enum DisplayRequest {
+    CallbackPage,
     DiagnosticHeaders {
         keys: Vec<(String, bool)>,
     },
@@ -140,6 +141,7 @@ pub fn display(input: impl BufRead, mut output: impl Write) -> Result<()> {
             DisplayRequest::Preview { data } => data.plan(),
             DisplayRequest::DiagnosticHeaders { keys } => diagnostics::headers(keys),
             DisplayRequest::DiagnosticBudget { sizes, limit } => diagnostics::budget(sizes, limit),
+            DisplayRequest::CallbackPage => json!(format::callback_page()),
             DisplayRequest::Escapes => escapes(),
         };
         serde_json::to_writer(&mut output, &reply)?;

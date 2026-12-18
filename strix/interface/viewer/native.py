@@ -12,7 +12,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import IO, Any, Literal, overload
 
 
 def executable(name: str, setting: str) -> Path | None:
@@ -181,6 +181,16 @@ class _Deadline:
             self.condition.notify()
 
 
+def _asset_frame(line: bytes, stream: IO[bytes]) -> tuple[str, bytes]:
+    mime, _, size = line.rstrip(b"\n").partition(b"\t")
+    if not size.isdigit() or not 0 < int(size) <= 16 * 1024 * 1024:
+        raise ValueError("Invalid asset frame")
+    data = stream.read(int(size))
+    if len(data) != int(size):
+        raise OSError("Truncated asset frame")
+    return mime.decode("ascii"), data
+
+
 class _ReportPipe:
     """Serialize requests to a single private reporter command."""
 
@@ -204,7 +214,19 @@ class _ReportPipe:
         with self.lock:
             self._stop()
 
-    def exchange(self, binary: Path, request: bytes, *, timeout: float = 30) -> bytes:
+    @overload
+    def exchange(
+        self, binary: Path, request: bytes, *, timeout: float = 30, asset: Literal[False] = False
+    ) -> bytes: ...
+
+    @overload
+    def exchange(
+        self, binary: Path, request: bytes, *, timeout: float = 30, asset: Literal[True]
+    ) -> tuple[str, bytes]: ...
+
+    def exchange(
+        self, binary: Path, request: bytes, *, timeout: float = 30, asset: bool = False
+    ) -> bytes | tuple[str, bytes]:
         with self.lock:
             if self.process is not None and (
                 self.binary != binary or self.process.poll() is not None
@@ -237,7 +259,9 @@ class _ReportPipe:
                 child.stdin.write(b"\n")
                 child.stdin.flush()
                 line = child.stdout.readline()
-            except OSError:
+                if asset:
+                    return _asset_frame(line, child.stdout)
+            except (ValueError, OSError):
                 self._stop()
                 raise
             finally:
@@ -257,6 +281,24 @@ class ReportReader:
 
     def close(self) -> None:
         self.pipe.close()
+
+    def asset(self, path: str) -> tuple[str, bytes]:
+        if self.binary is None:
+            raise FileNotFoundError("Install the matching strix-report")
+        request = b"asset\t" + json.dumps(path).encode()
+        return self.pipe.exchange(self.binary, request, asset=True)
+
+    def directory(self, default: Path, name: str | None) -> Path | None:
+        if not name:
+            return default
+        if self.binary is None:
+            return None
+        request = b"directory\t" + json.dumps([str(default.absolute().parent), name]).encode()
+        try:
+            path = json.loads(self.pipe.exchange(self.binary, request))
+        except (OSError, ValueError):
+            return None
+        return Path(path) if isinstance(path, str) else None
 
     def page(
         self, root: Path, page: int, selected: str | None, previous: str | None

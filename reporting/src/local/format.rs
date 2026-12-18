@@ -4,6 +4,20 @@
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+pub(super) fn callback_page() -> String {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let logo = strix_viewer::session_asset("/logo.png")
+        .filter(|(mime, _)| *mime == "image/png")
+        .map(|(_, bytes)| {
+            format!(
+                r#"<img class="logo" src="data:image/png;base64,{}" alt="" />"#,
+                STANDARD.encode(bytes)
+            )
+        })
+        .unwrap_or_default();
+    include_str!("callback.html").replace("<!--LOGO-->", &logo)
+}
+
 const PREVIEW: usize = 5;
 const LIST_PREVIEW: usize = 12;
 const DETAIL_WIDTH: usize = 2000;

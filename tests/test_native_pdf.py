@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import sys
 from http.client import HTTPConnection
 from io import BytesIO
 from typing import TYPE_CHECKING
@@ -36,7 +35,9 @@ def deliver(directory: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[int, dict
     try:
         conn.request("GET", f"/?token={token}")
         response = conn.getresponse()
+        assert response.status == 200
         cookie = (response.getheader("Set-Cookie") or "").split(";")[0]
+        assert cookie
         response.read()
         conn.request(
             "POST",
@@ -53,7 +54,6 @@ def deliver(directory: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[int, dict
 
 
 def test_native_pdf_delivery(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("STRIX_REPORT_BIN", sys.executable)
     monkeypatch.setenv("STRIX_REQUIRE_PQC", "1")
     receipt = {"password": "x" * 32, "filename": "strix-report-sample.pdf"}
     bridge = Mock(return_value=json.dumps(receipt).encode())
@@ -90,7 +90,6 @@ def test_delivery_never_retries(
     expected: int,
     code: str,
 ) -> None:
-    monkeypatch.setenv("STRIX_REPORT_BIN", sys.executable)
     bridge = Mock(return_value=response)
     if response is None:
         bridge.side_effect = subprocess.TimeoutExpired("deliver", 120)

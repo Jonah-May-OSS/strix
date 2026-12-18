@@ -33,13 +33,6 @@ for xml_file in strix_root.rglob('*.xml'):
     rel_path = xml_file.relative_to(project_root)
     datas.append((str(xml_file), str(rel_path.parent)))
 
-# Prebuilt local-viewer SPA (served by `strix view`).
-viewer_static = strix_root / 'interface' / 'viewer' / 'static'
-for asset in viewer_static.rglob('*'):
-    if asset.is_file():
-        rel_path = asset.relative_to(project_root)
-        datas.append((str(asset), str(rel_path.parent)))
-
 datas += collect_data_files('tiktoken')
 datas += collect_data_files('tiktoken_ext')
 
