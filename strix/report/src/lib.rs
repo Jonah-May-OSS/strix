@@ -20,6 +20,7 @@ macro_rules! dict {
 
 mod coverage;
 mod dedupe;
+mod metadata;
 mod pricing;
 mod state;
 mod usage;
@@ -98,17 +99,20 @@ impl ReportModules {
     ) -> PyResult<Option<Obj<'p>>> {
         let _ = target;
         match fullname.strip_prefix("strix.report.") {
-            Some("writer" | "coverage" | "pricing" | "usage" | "state" | "dedupe") => Ok(Some(
-                slf.py()
-                    .import("importlib.util")?
-                    .call_method1("spec_from_loader", (fullname, slf))?,
-            )),
+            Some("metadata" | "writer" | "coverage" | "pricing" | "usage" | "state" | "dedupe") => {
+                Ok(Some(
+                    slf.py()
+                        .import("importlib.util")?
+                        .call_method1("spec_from_loader", (fullname, slf))?,
+                ))
+            }
             _ => Ok(None),
         }
     }
     fn create_module(&self, _spec: &Obj<'_>) {}
     fn exec_module(&self, m: &Bound<'_, PyModule>) -> PyResult<()> {
         match m.name()?.to_str()? {
+            "strix.report.metadata" => metadata::register(m),
             "strix.report.writer" => writer::register(m),
             "strix.report.coverage" => coverage::register(m),
             "strix.report.pricing" => pricing::register(m),

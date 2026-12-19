@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from agents import RunContextWrapper, function_tool
 
+from strix import storage
 from strix.storage import load_records, save_records, sorted_todos
 
 
@@ -20,8 +21,14 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-VALID_PRIORITIES = ["low", "normal", "high", "critical"]
-VALID_STATUSES = ["pending", "in_progress", "done"]
+VALID_PRIORITIES = storage.VALID_PRIORITIES
+VALID_STATUSES = storage.VALID_STATUSES
+_normalize_priority = storage._normalize_priority
+_coerce_priority = storage._coerce_priority
+_normalize_todo_ids = storage._normalize_todo_ids
+_normalize_bulk_updates = storage._normalize_bulk_updates
+_normalize_bulk_todos = storage._normalize_bulk_todos
+_apply_single_update = storage._apply_single_update
 
 _todos_storage: dict[str, dict[str, dict[str, Any]]] = {}
 
@@ -72,154 +79,8 @@ def _get_agent_todos(agent_id: str) -> dict[str, dict[str, Any]]:
     return _todos_storage.setdefault(agent_id, {})
 
 
-def _normalize_priority(priority: str | None, default: str = "normal") -> str:
-    candidate = str(priority or default or "normal").strip().lower()
-    if candidate not in VALID_PRIORITIES:
-        raise ValueError(f"Invalid priority. Must be one of: {', '.join(VALID_PRIORITIES)}")
-    return candidate
-
-
-def _coerce_priority(priority: str | None, default: str = "normal") -> str:
-    try:
-        return _normalize_priority(priority, default)
-    except ValueError:
-        return default
-
-
 def _sorted_todos(agent_id: str) -> list[dict[str, Any]]:
     return sorted_todos(_get_agent_todos(agent_id))
-
-
-def _normalize_todo_ids(raw_ids: Any) -> list[str]:
-    if raw_ids is None:
-        return []
-    if isinstance(raw_ids, str):
-        stripped = raw_ids.strip()
-        if not stripped:
-            return []
-        try:
-            data = json.loads(stripped)
-        except json.JSONDecodeError:
-            data = stripped.split(",") if "," in stripped else [stripped]
-        if isinstance(data, list):
-            return [str(item).strip() for item in data if str(item).strip()]
-        return [str(data).strip()]
-    if isinstance(raw_ids, list):
-        return [str(item).strip() for item in raw_ids if str(item).strip()]
-    return [str(raw_ids).strip()]
-
-
-def _normalize_bulk_updates(raw_updates: Any) -> list[dict[str, Any]]:
-    if raw_updates is None:
-        return []
-    data: Any = raw_updates
-    if isinstance(raw_updates, str):
-        stripped = raw_updates.strip()
-        if not stripped:
-            return []
-        try:
-            data = json.loads(stripped)
-        except json.JSONDecodeError as e:
-            raise ValueError("Updates must be valid JSON") from e
-
-    if isinstance(data, dict):
-        data = [data]
-    if not isinstance(data, list):
-        raise TypeError("Updates must be a list of update objects")
-
-    normalized: list[dict[str, Any]] = []
-    for item in data:
-        if not isinstance(item, dict):
-            raise TypeError("Each update must be an object with todo_id")
-        todo_id = item.get("todo_id") or item.get("id")
-        if not todo_id:
-            raise ValueError("Each update must include 'todo_id'")
-        normalized.append(
-            {
-                "todo_id": str(todo_id).strip(),
-                "title": item.get("title"),
-                "description": item.get("description"),
-                "priority": item.get("priority"),
-                "status": item.get("status"),
-            },
-        )
-    return normalized
-
-
-def _normalize_bulk_todos(raw_todos: Any) -> list[dict[str, Any]]:
-    if raw_todos is None:
-        return []
-    data: Any = raw_todos
-    if isinstance(raw_todos, str):
-        stripped = raw_todos.strip()
-        if not stripped:
-            return []
-        try:
-            data = json.loads(stripped)
-        except json.JSONDecodeError:
-            entries = [line.strip(" -*\t") for line in stripped.splitlines() if line.strip(" -*\t")]
-            return [{"title": entry} for entry in entries]
-
-    if isinstance(data, dict):
-        data = [data]
-    if not isinstance(data, list):
-        raise TypeError("Todos must be provided as a list, dict, or JSON string")
-
-    normalized: list[dict[str, Any]] = []
-    for item in data:
-        if isinstance(item, str):
-            title = item.strip()
-            if title:
-                normalized.append({"title": title})
-            continue
-        if not isinstance(item, dict):
-            raise TypeError("Each todo entry must be a string or object with a title")
-        title = item.get("title", "")
-        if not isinstance(title, str) or not title.strip():
-            raise ValueError("Each todo entry must include a non-empty 'title'")
-        normalized.append(
-            {
-                "title": title.strip(),
-                "description": (item.get("description") or "").strip() or None,
-                "priority": item.get("priority"),
-            },
-        )
-    return normalized
-
-
-def _apply_single_update(
-    agent_todos: dict[str, dict[str, Any]],
-    todo_id: str,
-    title: str | None = None,
-    description: str | None = None,
-    priority: str | None = None,
-    status: str | None = None,
-) -> dict[str, Any] | None:
-    if todo_id not in agent_todos:
-        return {"todo_id": todo_id, "error": f"Todo with ID '{todo_id}' not found"}
-    todo = agent_todos[todo_id]
-    if title is not None:
-        if not title.strip():
-            return {"todo_id": todo_id, "error": "Title cannot be empty"}
-        todo["title"] = title.strip()
-    if description is not None:
-        todo["description"] = description.strip() if description else None
-    if priority is not None:
-        try:
-            todo["priority"] = _normalize_priority(priority, str(todo.get("priority", "normal")))
-        except ValueError as exc:
-            return {"todo_id": todo_id, "error": str(exc)}
-    if status is not None:
-        status_candidate = status.lower()
-        if status_candidate not in VALID_STATUSES:
-            return {
-                "todo_id": todo_id,
-                "error": f"Invalid status. Must be one of: {', '.join(VALID_STATUSES)}",
-            }
-        todo["status"] = status_candidate
-        todo["completed_at"] = datetime.now(UTC).isoformat() if status_candidate == "done" else None
-    todo["updated_at"] = datetime.now(UTC).isoformat()
-    return None
 
 
 @function_tool(timeout=30)

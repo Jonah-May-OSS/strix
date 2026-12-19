@@ -21,7 +21,6 @@ import json
 import logging
 import re
 import subprocess
-import tempfile
 import threading
 from datetime import UTC, datetime
 from pathlib import Path
@@ -30,6 +29,7 @@ from urllib.parse import urlsplit
 
 from agents import RunContextWrapper, function_tool
 
+from strix import storage
 from strix.core.agents import AgentCoordinator
 
 
@@ -213,28 +213,22 @@ def hydrate_threat_models_from_disk(state_dir: Path) -> None:
     different scan never reads it.
     """
     global _store_path  # noqa: PLW0603
-    _store_path = state_dir / "threat_models.json"
     with _store_lock:
+        _store_path = state_dir / "threat_models.json"
         _MODELS.clear()
         if not _store_path.is_file():
             return
         try:
-            data = json.loads(_store_path.read_text(encoding="utf-8"))
+            data = storage.load_records(_store_path)
         except (OSError, json.JSONDecodeError):
             logger.exception(
                 "threat_models.json at %s is unreadable; starting with no models",
                 _store_path,
             )
             return
-        if not isinstance(data, dict):
+        if data is None:
             return
-        _MODELS.update(
-            {
-                identity: model
-                for identity, model in data.items()
-                if isinstance(identity, str) and isinstance(model, dict)
-            }
-        )
+        _MODELS.update(data)
         logger.info("threat models hydrated from %s (%d)", _store_path, len(_MODELS))
 
 
@@ -249,19 +243,7 @@ def _persist_locked() -> None:
     if path is None:
         return
     try:
-        payload = json.dumps(_MODELS, ensure_ascii=False, default=str)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            dir=str(path.parent),
-            prefix=f".{path.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as tmp:
-            tmp.write(payload)
-            tmp_path = Path(tmp.name)
-        tmp_path.replace(path)
+        storage.save_records(path, _MODELS)
     except OSError:
         logger.exception("threat model mirror to %s failed", path)
 

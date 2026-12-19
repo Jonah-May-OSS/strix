@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import logging
-import math
 import time
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from agents.lifecycle import RunHooks
 
+from strix import config
 from strix.core.agents import BudgetPolicy, coordinator_from_context
 from strix.report.state import get_global_report_state, record_tool_call
 
@@ -63,7 +63,7 @@ _STAGE_LABELS: tuple[str, ...] = ("NOTICE", "URGENT", "CRITICAL")
 _TURN_WARN_BANDS: tuple[float, ...] = (0.70, 0.85, 0.95)
 _ROOT_BUDGET_WARN_BANDS: tuple[float, ...] = (0.70, 0.85, 0.95)
 _SUBAGENT_BUDGET_WARN_BANDS: tuple[float, ...] = (0.75, 0.80, 0.85)
-_SUBAGENT_BUDGET_RESERVE = 0.90
+_SUBAGENT_BUDGET_RESERVE = config._SUBAGENT_BUDGET_RESERVE
 
 
 class BudgetExceededError(RuntimeError):
@@ -89,34 +89,9 @@ class BudgetPausedError(RuntimeError):
         self.operator_pause = operator_pause
 
 
-def _validate_budget(max_budget_usd: float | None) -> None:
-    if max_budget_usd is not None and (not math.isfinite(max_budget_usd) or max_budget_usd <= 0):
-        raise ValueError("max_budget_usd must be a finite number greater than 0")
-
-
-def recomputed_budget_flags(
-    cost: float,
-    max_budget_usd: float | None,
-    *,
-    interactive: bool,
-    budget_policy: BudgetPolicy = "stop",
-) -> tuple[bool, bool]:
-    """Return the (budget_stopped, reserve_stopped) flags a resumed scan should carry."""
-    if max_budget_usd is None:
-        return False, False
-    if interactive or budget_policy == "pause":
-        return False, False
-    budget_stopped = cost >= max_budget_usd
-    reserve_stopped = cost >= max_budget_usd * _SUBAGENT_BUDGET_RESERVE
-    return budget_stopped, reserve_stopped
-
-
-def _crossed_stage(fraction: float, bands: tuple[float, ...]) -> int | None:
-    crossed: int | None = None
-    for index, band in enumerate(bands):
-        if fraction >= band:
-            crossed = index
-    return crossed
+_validate_budget = config._validate_budget
+recomputed_budget_flags = config.recomputed_budget_flags
+_crossed_stage = config._crossed_stage
 
 
 _ROOT_DIRECTIVES: tuple[str, ...] = (

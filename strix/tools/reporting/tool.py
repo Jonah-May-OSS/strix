@@ -10,13 +10,12 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import re
-from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from agents import RunContextWrapper, function_tool
 
-from strix.tools.nullish import clean_optional
+from strix import storage
+from strix.report import metadata
 from strix.tools.proxy.tools import existing_request_ids
 
 
@@ -27,132 +26,33 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-_CVSS_VALID = {
-    "attack_vector": ["N", "A", "L", "P"],
-    "attack_complexity": ["L", "H"],
-    "privileges_required": ["N", "L", "H"],
-    "user_interaction": ["N", "R"],
-    "scope": ["U", "C"],
-    "confidentiality": ["N", "L", "H"],
-    "integrity": ["N", "L", "H"],
-    "availability": ["N", "L", "H"],
-}
-
-
-_CODE_LOCATION_FIELDS = (
-    "file",
-    "start_line",
-    "end_line",
-    "snippet",
-    "label",
-    "fix_before",
-    "fix_after",
-)
-
-
-def _validate_file_path(path: str) -> str | None:
-    if not path or not path.strip():
-        return "file path cannot be empty"
-    p = PurePosixPath(path)
-    if p.is_absolute():
-        return f"file path must be relative, got absolute: '{path}'"
-    if ".." in p.parts:
-        return f"file path must not contain '..': '{path}'"
-    return None
-
-
-def _normalize_code_locations(
-    raw: list[dict[str, Any]] | None,
-) -> list[dict[str, Any]] | None:
-    if not raw:
-        return None
-    cleaned: list[dict[str, Any]] = []
-    for loc in raw:
-        normalized: dict[str, Any] = {}
-        for field in _CODE_LOCATION_FIELDS:
-            if field not in loc or loc[field] is None:
-                continue
-            value = loc[field]
-            if field in ("start_line", "end_line"):
-                try:
-                    normalized[field] = int(value)
-                except (TypeError, ValueError):
-                    continue
-            else:
-                text = (
-                    str(value).strip("\n")
-                    if field in ("snippet", "fix_before", "fix_after")
-                    else str(value).strip()
-                )
-                if text:
-                    normalized[field] = text
-        if normalized.get("file") and normalized.get("start_line") is not None:
-            cleaned.append(normalized)
-    return cleaned or None
-
-
-def _validate_code_locations(locations: list[dict[str, Any]]) -> list[str]:
-    errors: list[str] = []
-    for i, loc in enumerate(locations):
-        path_err = _validate_file_path(loc.get("file", ""))
-        if path_err:
-            errors.append(f"code_locations[{i}]: {path_err}")
-        start = loc.get("start_line")
-        if not isinstance(start, int) or start < 1:
-            errors.append(f"code_locations[{i}]: start_line must be a positive integer")
-        end = loc.get("end_line")
-        if end is None:
-            errors.append(f"code_locations[{i}]: end_line is required")
-        elif not isinstance(end, int) or end < 1:
-            errors.append(f"code_locations[{i}]: end_line must be a positive integer")
-        elif isinstance(start, int) and end < start:
-            errors.append(f"code_locations[{i}]: end_line ({end}) must be >= start_line ({start})")
-    return errors
-
-
-def _extract_cve(cve: str) -> str:
-    match = re.search(r"CVE-\d{4}-\d{4,}", cve)
-    return match.group(0) if match else cve.strip()
-
-
-def _validate_cve(cve: str) -> str | None:
-    if not re.match(r"^CVE-\d{4}-\d{4,}$", cve):
-        return f"invalid CVE format: '{cve}' (expected 'CVE-YYYY-NNNNN')"
-    return None
-
-
-def _extract_cwe(cwe: str) -> str:
-    match = re.search(r"CWE-\d+", cwe)
-    return match.group(0) if match else cwe.strip()
-
-
-def _validate_cwe(cwe: str) -> str | None:
-    if not re.match(r"^CWE-\d+$", cwe):
-        return f"invalid CWE format: '{cwe}' (expected 'CWE-NNN')"
-    return None
-
-
-def _calculate_cvss(breakdown: dict[str, str]) -> tuple[float, str, str]:
-    from cvss import CVSS3
-
-    vector = (
-        f"CVSS:3.1/AV:{breakdown['attack_vector']}/AC:{breakdown['attack_complexity']}/"
-        f"PR:{breakdown['privileges_required']}/UI:{breakdown['user_interaction']}/"
-        f"S:{breakdown['scope']}/C:{breakdown['confidentiality']}/"
-        f"I:{breakdown['integrity']}/A:{breakdown['availability']}"
-    )
-
-    try:
-        cvss = CVSS3(vector)
-        score = cvss.scores()[0]
-        base_severity = cvss.severities()[0].lower()
-    except Exception as exc:
-        msg = f"Failed to calculate CVSS for validated vector: {vector}"
-        raise ValueError(msg) from exc
-
-    severity = "info" if base_severity == "none" else base_severity
-    return score, severity, vector
-
+_VALID_CONFIDENCE = metadata._VALID_CONFIDENCE
+_VALID_FIX_EFFORT = metadata._VALID_FIX_EFFORT
+_build_dependency_evidence = metadata._build_dependency_evidence
+_build_dependency_metadata = metadata._build_dependency_metadata
+_calculate_cvss = metadata._calculate_cvss
+_collect_update_changes = metadata._collect_update_changes
+_dependency_severity = metadata._dependency_severity
+_do_get_report = metadata._do_get_report
+_do_list_reports = metadata._do_list_reports
+_extract_cve = metadata._extract_cve
+_extract_cwe = metadata._extract_cwe
+_finding_class_of = metadata._finding_class_of
+_normalize_code_locations = metadata._normalize_code_locations
+_normalize_http_exchange_ids = metadata._normalize_http_exchange_ids
+_rate_dependency_revision = metadata._rate_dependency_revision
+_resolve_dependency_rating = metadata._resolve_dependency_rating
+_validate_advisory_cvss = metadata._validate_advisory_cvss
+_validate_analysis_fields = metadata._validate_analysis_fields
+_validate_code_locations = metadata._validate_code_locations
+_validate_contextual_cvss = metadata._validate_contextual_cvss
+_validate_cve = metadata._validate_cve
+_validate_cvss_breakdown = metadata._validate_cvss_breakdown
+_validate_cwe = metadata._validate_cwe
+_validate_fix_verification = metadata._validate_fix_verification
+_validate_identifiers = metadata._validate_identifiers
+_validate_manifest_path = metadata._validate_manifest_path
+_with_warning = metadata._with_warning
 
 _REQUIRED_FIELDS = {
     "title": "Title cannot be empty",
@@ -167,59 +67,12 @@ _REQUIRED_FIELDS = {
     "assumptions": "Assumptions cannot be empty - state exploitability prerequisites",
 }
 
-_VALID_FIX_EFFORT = frozenset({"trivial", "low", "medium", "high"})
-_VALID_CONFIDENCE = frozenset({"high", "medium", "low"})
-_MAX_HTTP_EXCHANGE_IDS = 10
-_MAX_HTTP_EXCHANGE_ID_CHARS = 128
-
 
 def _validate_required_text(fields: dict[str, str]) -> list[str]:
     """Report every ``_REQUIRED_FIELDS`` entry that arrived blank."""
     return [
         msg for name, msg in _REQUIRED_FIELDS.items() if not str(fields.get(name) or "").strip()
     ]
-
-
-def _normalize_http_exchange_ids(raw: Any) -> tuple[list[str] | None, list[str]]:
-    """Return distinct proxy exchange ids in their original order."""
-    if raw is None:
-        return None, []
-    if not isinstance(raw, list):
-        return None, ["http_exchange_ids must be a list of proxy request ids"]
-
-    normalized: list[str] = []
-    errors: list[str] = []
-    seen: set[str] = set()
-    for index, value in enumerate(raw):
-        if not isinstance(value, str):
-            errors.append(f"http_exchange_ids[{index}] must be a string")
-            continue
-        request_id = value.strip()
-        if not request_id:
-            errors.append(f"http_exchange_ids[{index}] cannot be empty")
-            continue
-        if len(request_id) > _MAX_HTTP_EXCHANGE_ID_CHARS:
-            errors.append(
-                f"http_exchange_ids[{index}] must be {_MAX_HTTP_EXCHANGE_ID_CHARS} "
-                "characters or fewer"
-            )
-            continue
-        if any(ord(char) < 0x21 or ord(char) > 0x7E for char in request_id):
-            errors.append(f"http_exchange_ids[{index}] must contain only visible ASCII characters")
-            continue
-        if not request_id.isdigit():
-            errors.append(f"http_exchange_ids[{index}] must be a numeric proxy request id")
-            continue
-        if request_id not in seen:
-            seen.add(request_id)
-            normalized.append(request_id)
-            if len(normalized) > _MAX_HTTP_EXCHANGE_IDS:
-                errors.append(
-                    f"http_exchange_ids can contain at most "
-                    f"{_MAX_HTTP_EXCHANGE_IDS} distinct request ids"
-                )
-                break
-    return normalized, errors
 
 
 _HTTP_EXCHANGE_UNVERIFIED_WARNING = (
@@ -265,212 +118,6 @@ async def _verify_http_exchange_ids(
     return request_ids, [], None
 
 
-def _with_warning(result: dict[str, Any], warning: str | None) -> dict[str, Any]:
-    if warning and result.get("success"):
-        result["warning"] = warning
-    return result
-
-
-def _validate_cvss_breakdown(breakdown: Any) -> list[str]:
-    """Check the 8 CVSS metrics are all present with legal values."""
-    if not isinstance(breakdown, dict) or not breakdown:
-        return ["cvss_breakdown: must be an object with the 8 CVSS metrics"]
-    return [
-        f"Invalid {name}: {breakdown.get(name)}. Must be one of: {valid}"
-        for name, valid in _CVSS_VALID.items()
-        if breakdown.get(name) not in valid
-    ]
-
-
-def _validate_identifiers(
-    cve: str | None, cwe: str | None
-) -> tuple[str | None, str | None, list[str]]:
-    """Normalize and validate the optional CVE / CWE identifiers."""
-    errors: list[str] = []
-    if cve:
-        cve = _extract_cve(cve)
-        cve_err = _validate_cve(cve)
-        if cve_err:
-            errors.append(cve_err)
-    if cwe:
-        cwe = _extract_cwe(cwe)
-        cwe_err = _validate_cwe(cwe)
-        if cwe_err:
-            errors.append(cwe_err)
-    return cve, cwe, errors
-
-
-def _validate_analysis_fields(
-    *,
-    counterevidence: str,
-    confidence: str,
-    confidence_rationale: str | None,
-    severity_change_conditions: str,
-) -> list[str]:
-    """Validate the counterevidence / confidence closure metadata."""
-    errors: list[str] = []
-    if not str(counterevidence or "").strip():
-        errors.append(
-            "Counterevidence cannot be empty - state the strongest evidence against "
-            "this finding, or what you checked and found none (e.g. 'no input "
-            "validation, WAF, or authorization check found on this path')"
-        )
-    if not str(severity_change_conditions or "").strip():
-        errors.append(
-            "severity_change_conditions cannot be empty - state the one concrete piece "
-            "of evidence that would raise or lower the severity"
-        )
-    if confidence not in _VALID_CONFIDENCE:
-        errors.append(
-            f"Invalid confidence: {confidence!r}. Must be one of: {sorted(_VALID_CONFIDENCE)}"
-        )
-    elif confidence != "high" and not str(confidence_rationale or "").strip():
-        errors.append(
-            "confidence_rationale is required when confidence is not 'high' - name the "
-            "gap (e.g. static-only trace, unconfirmed reachability, no runtime access)"
-        )
-    return errors
-
-
-def _validate_fix_verification(
-    locations: list[dict[str, Any]] | None,
-    fix_verification: str | None,
-) -> list[str]:
-    """Require a verification statement whenever an applyable fix is proposed."""
-    if not locations or not any(loc.get("fix_after") for loc in locations):
-        return []
-    if str(fix_verification or "").strip():
-        return []
-    return [
-        "fix_verification is REQUIRED when any code_location carries a 'fix_after' - "
-        "a suggestion a reviewer can click to apply must be verified first. State, in "
-        "order: (1) security closure - re-trace the source->sink path through the "
-        "PATCHED code and say why it is now blocked; (2) bypass review - re-read the "
-        "diff without your original rationale and name the equivalent sinks, sibling "
-        "call sites, and alternate malicious input classes you checked; (3) preserved "
-        "behavior - the legitimate inputs, APIs, and error semantics that still work; "
-        "(4) how each was checked (executed vs. reasoned), naming any unrun check as "
-        "an explicit gap. If you cannot make these statements, drop 'fix_after' and "
-        "leave the location informational."
-    ]
-
-
-def _finding_class_of(report: dict[str, Any]) -> str:
-    """Resolve the class of a stored finding.
-
-    A finding filed before ``finding_class`` was persisted still carries the
-    metadata of its class. A record with dependency metadata is a dependency
-    finding even when the field is absent, so read the metadata before falling
-    back to dynamic.
-    """
-    declared = str(report.get("finding_class") or "").lower()
-    if declared:
-        return declared
-    if report.get("dependency_metadata"):
-        return "dependency_cve"
-    return "dynamic"
-
-
-_UPDATE_TEXT_FIELDS = (
-    "title",
-    "description",
-    "impact",
-    "target",
-    "technical_analysis",
-    "poc_description",
-    "poc_script_code",
-    "remediation_steps",
-    "evidence",
-    "assumptions",
-    "counterevidence",
-    "confidence_rationale",
-    "severity_change_conditions",
-    "endpoint",
-    "method",
-    "fix_verification",
-    "fix_pr_body",
-    "contextual_cvss_reasoning",
-)
-
-
-def _collect_update_changes(  # noqa: PLR0912, PLR0915
-    fields: dict[str, Any],
-) -> tuple[dict[str, Any], list[str]]:
-    """Validate the fields a revision replaces and return them with any errors."""
-    errors: list[str] = []
-    changes: dict[str, Any] = {}
-
-    for name in _UPDATE_TEXT_FIELDS:
-        value = clean_optional(fields.get(name))
-        if value is not None:
-            changes[name] = value
-
-    confidence = clean_optional(fields.get("confidence"))
-    if confidence is not None:
-        confidence = confidence.lower()
-        if confidence not in _VALID_CONFIDENCE:
-            errors.append(
-                f"Invalid confidence: {confidence!r}. Must be one of: {sorted(_VALID_CONFIDENCE)}"
-            )
-        else:
-            changes["confidence"] = confidence
-
-    fix_effort = clean_optional(fields.get("fix_effort"))
-    if fix_effort is not None:
-        fix_effort = fix_effort.lower()
-        if fix_effort not in _VALID_FIX_EFFORT:
-            errors.append(
-                f"Invalid fix_effort: {fix_effort!r}. Must be one of: {sorted(_VALID_FIX_EFFORT)}"
-            )
-        else:
-            changes["fix_effort"] = fix_effort
-
-    breakdown = fields.get("cvss_breakdown")
-    if breakdown is not None:
-        breakdown_errors = _validate_cvss_breakdown(breakdown)
-        errors.extend(breakdown_errors)
-        if not breakdown_errors:
-            try:
-                cvss_score, severity, _vector = _calculate_cvss(breakdown)
-            except ValueError as exc:
-                errors.append(str(exc))
-            else:
-                # The rating belongs to the vector, so a revised vector carries
-                # its own score and severity rather than leaving the old ones.
-                changes["cvss_breakdown"] = breakdown
-                changes["cvss"] = cvss_score
-                changes["severity"] = severity
-
-    raw_locations = fields.get("code_locations")
-    locations = _normalize_code_locations(raw_locations)
-    if locations:
-        errors.extend(_validate_code_locations(locations))
-        errors.extend(_validate_fix_verification(locations, changes.get("fix_verification")))
-        changes["code_locations"] = locations
-    elif raw_locations:
-        errors.append(
-            "code_locations were dropped as unusable - every location needs a relative "
-            "'file' and an integer 'start_line'"
-        )
-
-    cve, cwe, identifier_errors = _validate_identifiers(
-        clean_optional(fields.get("cve")), clean_optional(fields.get("cwe"))
-    )
-    errors.extend(identifier_errors)
-    if cve:
-        changes["cve"] = cve
-    if cwe:
-        changes["cwe"] = cwe
-
-    raw_http_exchange_ids = fields.get("http_exchange_ids")
-    http_exchange_ids, http_exchange_errors = _normalize_http_exchange_ids(raw_http_exchange_ids)
-    errors.extend(http_exchange_errors)
-    if raw_http_exchange_ids is not None and not http_exchange_errors:
-        changes["http_exchange_ids"] = http_exchange_ids or []
-
-    return changes, errors
-
-
 # Evidence that only a dynamic finding carries. A dependency finding describes a
 # package, not a request against an endpoint.
 _DYNAMIC_ONLY_UPDATE_FIELDS = (
@@ -508,57 +155,6 @@ def _reject_cross_class_revision(
         "finding_class": matched_class,
         "rejected_fields": offending,
     }
-
-
-def _rate_dependency_revision(
-    report_id: str,
-    matched: dict[str, Any],
-    changes: dict[str, Any],
-) -> dict[str, Any] | None:
-    """Turn a replacement ``cvss_breakdown`` into the contextual rating of a dependency.
-
-    A dependency record keeps its rating as ``cvss``/``severity`` plus the
-    contextual breakdown, vector and reasoning inside ``dependency_metadata``.
-    The package identity in that metadata is copied over untouched. A new
-    breakdown needs its own reasoning. The reasoning alone can be corrected
-    when the record already carries the breakdown it explains.
-    """
-    breakdown = changes.pop("cvss_breakdown", None)
-    reasoning = changes.pop("contextual_cvss_reasoning", None)
-    if breakdown is None and reasoning is None:
-        return None
-
-    metadata = dict(matched.get("dependency_metadata") or {})
-    if breakdown is None and not metadata.get("contextual_cvss_breakdown"):
-        return {
-            "success": False,
-            "error": "Validation failed",
-            "errors": [
-                "cvss_breakdown is required: this dependency finding carries no "
-                "contextual rating yet, so contextual_cvss_reasoning has nothing to explain"
-            ],
-            "report_id": report_id,
-        }
-    if reasoning is None:
-        return {
-            "success": False,
-            "error": "Validation failed",
-            "errors": [
-                "contextual_cvss_reasoning is required: a dependency finding is re-rated "
-                "with the cvss_breakdown observed in this codebase together with the "
-                "reasoning a reader can check"
-            ],
-            "report_id": report_id,
-        }
-
-    if breakdown is not None:
-        score, _severity, vector = _calculate_cvss(breakdown)
-        metadata["contextual_cvss_breakdown"] = breakdown
-        metadata["contextual_cvss_score"] = score
-        metadata["contextual_cvss_vector"] = vector
-    metadata["contextual_cvss_reasoning"] = reasoning[:_MAX_CONTEXTUAL_REASONING_CHARS]
-    changes["dependency_metadata"] = metadata
-    return None
 
 
 def _fit_revision_to_class(
@@ -984,19 +580,7 @@ async def _do_create(
         }
 
 
-def _caller_identity(ctx: RunContextWrapper) -> tuple[str | None, str | None]:
-    """Return the (agent_id, agent_name) of the agent invoking this tool."""
-    inner = ctx.context if isinstance(ctx.context, dict) else {}
-    raw_agent_id = inner.get("agent_id")
-    agent_id = raw_agent_id if isinstance(raw_agent_id, str) else None
-    agent_name: str | None = None
-    coordinator = inner.get("coordinator")
-    if agent_id is not None and coordinator is not None:
-        names = getattr(coordinator, "names", {})
-        if isinstance(names, dict):
-            raw_agent_name = names.get(agent_id)
-            agent_name = raw_agent_name if isinstance(raw_agent_name, str) else None
-    return agent_id, agent_name
+_caller_identity = storage.record_author
 
 
 @function_tool(timeout=180, strict_mode=False)
@@ -1692,206 +1276,7 @@ async def delete_vulnerability_report(
     return json.dumps(result, ensure_ascii=False, default=str)
 
 
-_DEP_SEVERITY_FROM_CVSS = {
-    (9.0, 10.0): "critical",
-    (7.0, 9.0): "high",
-    (4.0, 7.0): "medium",
-    (0.0, 4.0): "low",
-}
-
-
-def _dependency_severity(advisory_cvss: float | None) -> tuple[float, str]:
-    if advisory_cvss is None:
-        return 0.0, "info"
-    score = max(0.0, min(10.0, advisory_cvss))
-    for (lo, hi), label in _DEP_SEVERITY_FROM_CVSS.items():
-        if lo <= score < hi or (hi == 10.0 and score == 10.0):
-            return score, label
-    return score, "none"
-
-
 _VALID_REACHABILITY = frozenset({"reachable", "not_reachable", "not_applicable"})
-
-
-def _validate_manifest_path(manifest_path: str | None) -> str | None:
-    """Return an error message when manifest_path is missing or unsafe."""
-    path = (manifest_path or "").strip()
-    if not path:
-        return (
-            "manifest_path is required: pass the repo-relative path of the "
-            "lockfile/manifest where the vulnerable version was observed "
-            "(trivy's Target, e.g. 'package-lock.json' or "
-            "'services/api/pom.xml'). It binds the finding to its exact file "
-            "so remediation can target the right repository."
-        )
-    if path.startswith("/") or "\\" in path or path.split("/")[0].endswith(":"):
-        return f"manifest_path must be a relative path within the repository, got {path!r}"
-    segments = path.split("/")
-    if any(segment in ("", ".", "..") for segment in segments):
-        return f"manifest_path must not contain empty, '.', or '..' segments, got {path!r}"
-    return None
-
-
-_MAX_CONTEXTUAL_REASONING_CHARS = 2000
-
-
-def _validate_contextual_cvss(
-    breakdown: dict[str, str] | None,
-    reasoning: str | None,
-) -> list[str]:
-    errors: list[str] = []
-    if not breakdown:
-        errors.append(
-            "contextual_cvss_breakdown is required: rate the CVE in this codebase with "
-            "all 8 CVSS v3.1 metrics (attack_vector, attack_complexity, "
-            "privileges_required, user_interaction, scope, confidentiality, integrity, "
-            "availability). When your trace does not change the published rating, repeat "
-            "the advisory's own metrics and adjust only what the usage level proves - a "
-            "package the code never imports is normally N on all three impact metrics."
-        )
-    else:
-        for name, valid in _CVSS_VALID.items():
-            value = breakdown.get(name)
-            if value not in valid:
-                errors.append(
-                    f"Invalid contextual_cvss_breakdown {name}: {value}. Must be one of: {valid}"
-                )
-    if not (reasoning or "").strip():
-        errors.append(
-            "contextual_cvss_reasoning is required: state what you observed in this "
-            "codebase that justifies the contextual rating. A contextual score with "
-            "no reasoning is not shown."
-        )
-    return errors
-
-
-def _validate_advisory_cvss(advisory_cvss: float | None) -> str | None:
-    if advisory_cvss is None:
-        return (
-            "advisory_cvss is required: read the published advisory base score "
-            "(0.0-10.0) off the advisory (trivy CVSS / NVD / GHSA). It is the "
-            "published reference the finding is rated against — do not omit it "
-            "or the finding cannot be rated."
-        )
-    if not 0.0 <= advisory_cvss <= 10.0:
-        return f"advisory_cvss must be between 0.0 and 10.0, got {advisory_cvss}"
-    return None
-
-
-def _resolve_dependency_rating(
-    advisory_cvss: float | None,
-    contextual_cvss_breakdown: dict[str, str] | None,
-) -> tuple[float | None, str, float | None, str | None]:
-    """Rate the finding.
-
-    A contextual breakdown works exactly like a normal finding's
-    ``cvss_breakdown``: the agent supplies the 8 metrics as observed in this
-    codebase and the score/vector are computed from them. When provided it
-    rates the finding; the advisory score stays as the published reference.
-    """
-    if contextual_cvss_breakdown:
-        score, severity, vector = _calculate_cvss(contextual_cvss_breakdown)
-        return score, severity, score, vector
-    score, severity = _dependency_severity(advisory_cvss)
-    return score, severity, None, None
-
-
-def _build_dependency_metadata(
-    *,
-    package_name: str,
-    installed_version: str,
-    package_ecosystem: str | None,
-    fixed_version: str | None,
-    introduced_by: str | None,
-    dependency_path: str | None,
-    manifest_path: str | None = None,
-    reachability: str | None = None,
-    reachability_evidence: str | None = None,
-    advisory_cvss: float | None = None,
-    contextual_cvss_breakdown: dict[str, str] | None = None,
-    contextual_cvss_score: float | None = None,
-    contextual_cvss_vector: str | None = None,
-    contextual_cvss_reasoning: str | None = None,
-) -> dict[str, Any]:
-    metadata: dict[str, Any] = {
-        "package_name": package_name.strip(),
-        "installed_version": installed_version.strip(),
-    }
-    if advisory_cvss is not None:
-        metadata["advisory_cvss"] = advisory_cvss
-    if package_ecosystem and package_ecosystem.strip():
-        metadata["package_ecosystem"] = package_ecosystem.strip()
-    if manifest_path and manifest_path.strip():
-        metadata["manifest_path"] = manifest_path.strip()
-    if fixed_version and fixed_version.strip():
-        metadata["fixed_version"] = fixed_version.strip()
-    if introduced_by and introduced_by.strip():
-        metadata["introduced_by"] = introduced_by.strip()
-    if dependency_path and dependency_path.strip():
-        metadata["dependency_path"] = dependency_path.strip()
-    if reachability and reachability.strip():
-        metadata["reachability"] = reachability.strip()
-        if reachability_evidence and reachability_evidence.strip():
-            metadata["reachability_evidence"] = reachability_evidence.strip()
-    # Contextual CVSS is only meaningful as the full breakdown, its computed
-    # score/vector, and the reasoning a reader can check — an incomplete set
-    # is dropped.
-    reasoning = str(contextual_cvss_reasoning or "").strip()
-    if (
-        contextual_cvss_breakdown
-        and contextual_cvss_score is not None
-        and contextual_cvss_vector
-        and reasoning
-    ):
-        metadata["contextual_cvss_breakdown"] = contextual_cvss_breakdown
-        metadata["contextual_cvss_score"] = contextual_cvss_score
-        metadata["contextual_cvss_vector"] = contextual_cvss_vector
-        metadata["contextual_cvss_reasoning"] = reasoning[:_MAX_CONTEXTUAL_REASONING_CHARS]
-    return metadata
-
-
-_REACHABILITY_EVIDENCE_LABELS = {
-    "reachable": "the advisory's vulnerable code runs in this codebase",
-    "not_reachable": (
-        "the package is loaded, but this advisory's vulnerable code does not run here"
-    ),
-    "not_applicable": (
-        "the advisory does not apply here: the vulnerable package is not loaded, "
-        "or the installed copy is not affected"
-    ),
-}
-
-
-def _build_dependency_evidence(
-    *,
-    cve: str,
-    package_name: str,
-    installed_version: str,
-    fixed_version: str | None,
-    introduced_by: str | None,
-    dependency_path: str | None,
-    reachability: str | None = None,
-    reachability_evidence: str | None = None,
-) -> str:
-    evidence = (
-        f"**Advisory evidence:** `{cve}` applies to `{package_name}` "
-        f"at installed version `{installed_version}`."
-    )
-    if fixed_version and fixed_version.strip():
-        evidence += f" The advisory is fixed in `{fixed_version.strip()}`."
-    if introduced_by and introduced_by.strip():
-        evidence += (
-            f"\n\n**Transitive dependency:** introduced by the direct "
-            f"dependency `{introduced_by.strip()}`."
-        )
-    if dependency_path and dependency_path.strip():
-        evidence += f"\n\n**Dependency chain:** `{dependency_path.strip()}`"
-    label = _REACHABILITY_EVIDENCE_LABELS.get((reachability or "").strip().lower())
-    if label:
-        evidence += f"\n\n**Usage analysis:** {label}."
-        if reachability_evidence and reachability_evidence.strip():
-            evidence += f" {reachability_evidence.strip()}"
-    return evidence
 
 
 async def _do_create_dependency(  # noqa: PLR0912, PLR0915
@@ -2334,201 +1719,12 @@ async def create_dependency_report(
     return json.dumps(result, ensure_ascii=False, default=str)
 
 
-_SEVERITY_ORDER = {
-    "critical": 0,
-    "high": 1,
-    "medium": 2,
-    "low": 3,
-    "info": 4,
-    "none": 5,
-}
-_VALID_SEVERITIES = frozenset(_SEVERITY_ORDER)
-_VALID_FINDING_CLASSES = frozenset({"dynamic", "dependency_cve"})
-_REPORT_DESCRIPTION_PREVIEW_CHARS = 280
-
-# Compact, listing-safe fields — no full bodies / PoC code / evidence.
-_REPORT_SUMMARY_FIELDS = (
-    "id",
-    "title",
-    "severity",
-    "cvss",
-    "confidence",
-    "finding_class",
-    "cve",
-    "cwe",
-    "target",
-    "endpoint",
-    "method",
-    "fix_effort",
-    "agent_name",
-    "timestamp",
-)
-
-
-def _report_severity_rank(report: dict[str, Any]) -> int:
-    return _SEVERITY_ORDER.get(str(report.get("severity", "")).lower(), 99)
-
-
-def _report_matches_filters(
-    report: dict[str, Any],
-    *,
-    severity: str | None,
-    finding_class: str | None,
-    target: str | None,
-    search: str | None,
-) -> bool:
-    if severity and str(report.get("severity", "")).lower() != severity:
-        return False
-    if finding_class and str(report.get("finding_class", "dynamic")).lower() != finding_class:
-        return False
-    if target:
-        target_lower = target.lower()
-        haystack = f"{report.get('target', '')} {report.get('endpoint', '')}".lower()
-        if target_lower not in haystack:
-            return False
-    if search:
-        search_lower = search.lower()
-        title_match = search_lower in str(report.get("title", "")).lower()
-        desc_match = search_lower in str(report.get("description", "")).lower()
-        if not (title_match or desc_match):
-            return False
-    return True
-
-
-def _mark_authorship(
-    entry: dict[str, Any], report: dict[str, Any], caller_agent_id: str | None
-) -> dict[str, Any]:
-    """Flag whether ``report`` was filed by the agent making this call."""
-    if caller_agent_id is not None and report.get("agent_id") == caller_agent_id:
-        entry["by_you"] = True
-    return entry
-
-
-def _to_report_summary_entry(
-    report: dict[str, Any], caller_agent_id: str | None = None
-) -> dict[str, Any]:
-    entry = {
-        field: report[field] for field in _REPORT_SUMMARY_FIELDS if report.get(field) is not None
-    }
-    description = str(report.get("description", "")).strip()
-    if description:
-        if len(description) > _REPORT_DESCRIPTION_PREVIEW_CHARS:
-            entry["description_preview"] = (
-                f"{description[:_REPORT_DESCRIPTION_PREVIEW_CHARS].rstrip()}..."
-            )
-        else:
-            entry["description_preview"] = description
-    return _mark_authorship(entry, report, caller_agent_id)
-
-
-def _severity_counts(reports: list[dict[str, Any]]) -> dict[str, int]:
-    counts: dict[str, int] = {}
-    for report in reports:
-        sev = str(report.get("severity", "")).lower() or "none"
-        counts[sev] = counts.get(sev, 0) + 1
-    return {sev: counts[sev] for sev in _SEVERITY_ORDER if sev in counts}
-
-
 async def _run_report_reader(fn: Any, *args: Any, **kwargs: Any) -> dict[str, Any]:
     try:
         return await asyncio.to_thread(fn, *args, **kwargs)
     except (ImportError, AttributeError) as e:
         logger.exception("report reader failed")
         return {"success": False, "error": f"Failed to read reports: {e!s}"}
-
-
-def _do_list_reports(
-    *,
-    severity: str | None,
-    finding_class: str | None,
-    target: str | None,
-    search: str | None,
-    include_details: bool,
-    caller_agent_id: str | None = None,
-) -> dict[str, Any]:
-    errors: list[str] = []
-    severity = (clean_optional(severity) or "").lower() or None
-    if severity and severity not in _VALID_SEVERITIES:
-        errors.append(
-            f"Invalid severity: {severity!r}. Must be one of: {sorted(_VALID_SEVERITIES)}"
-        )
-    finding_class = (clean_optional(finding_class) or "").lower() or None
-    if finding_class and finding_class not in _VALID_FINDING_CLASSES:
-        errors.append(
-            f"Invalid finding_class: {finding_class!r}. "
-            f"Must be one of: {sorted(_VALID_FINDING_CLASSES)}"
-        )
-    if errors:
-        return {"success": False, "error": "Validation failed", "errors": errors}
-
-    from strix.report.state import get_global_report_state
-
-    report_state = get_global_report_state()
-    if report_state is None:
-        return {
-            "success": True,
-            "reports": [],
-            "filtered_count": 0,
-            "total_count": 0,
-            "severity_counts": {},
-            "warning": "Report state unavailable - no reports have been filed yet",
-        }
-
-    all_reports = report_state.get_existing_vulnerabilities()
-    matched = [
-        r
-        for r in all_reports
-        if _report_matches_filters(
-            r,
-            severity=severity,
-            finding_class=finding_class,
-            target=clean_optional(target),
-            search=clean_optional(search),
-        )
-    ]
-    matched.sort(key=lambda r: (_report_severity_rank(r), str(r.get("id", ""))))
-
-    reports = [
-        _mark_authorship(dict(r), r, caller_agent_id)
-        if include_details
-        else _to_report_summary_entry(r, caller_agent_id)
-        for r in matched
-    ]
-    return {
-        "success": True,
-        "reports": reports,
-        "filtered_count": len(reports),
-        "total_count": len(all_reports),
-        "severity_counts": _severity_counts(all_reports),
-    }
-
-
-def _do_get_report(report_id: str, caller_agent_id: str | None = None) -> dict[str, Any]:
-    report_id = (report_id or "").strip()
-    if not report_id:
-        return {"success": False, "error": "report_id cannot be empty", "report": None}
-
-    from strix.report.state import get_global_report_state
-
-    report_state = get_global_report_state()
-    if report_state is None:
-        return {
-            "success": False,
-            "error": "Report state unavailable - no reports have been filed yet",
-            "report": None,
-        }
-
-    for report in report_state.get_existing_vulnerabilities():
-        if report.get("id") == report_id:
-            return {
-                "success": True,
-                "report": _mark_authorship(dict(report), report, caller_agent_id),
-            }
-    return {
-        "success": False,
-        "error": f"Report with id '{report_id}' not found",
-        "report": None,
-    }
 
 
 @function_tool(timeout=30)

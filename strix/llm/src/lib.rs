@@ -1,6 +1,7 @@
 //! Model metadata and provider billing diagnostics. Keep SDK imports lazy.
 use pyo3::{exceptions::PyAttributeError, prelude::*};
 mod context_budget;
+mod transcript;
 mod warmup;
 
 #[pyfunction(pass_module)]
@@ -22,6 +23,7 @@ fn llm(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let modules = py.import("sys")?.getattr("modules")?;
     let budget = PyModule::new(py, "strix.llm.context_budget")?;
     context_budget::register(&budget)?;
+    transcript::register(&budget)?;
     let errors = PyModule::new(py, "strix.llm.provider_errors")?;
     errors.add(
         "ProviderFailure",
