@@ -10,7 +10,7 @@ name = "telemetry"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-pyo3.workspace = true
+pyo3 = { workspace = true, features = ["experimental-async"] }
 
 [dev-dependencies]
 pyo3 = { workspace = true, features = ["auto-initialize"] }

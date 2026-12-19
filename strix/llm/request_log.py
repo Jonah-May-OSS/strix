@@ -23,10 +23,10 @@ deployments register their own (a database, a queue) with
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from agents.models.interface import Model
-from openai.types.responses import ResponseCompletedEvent
+from openai.types.responses import ResponseCompletedEvent  # noqa: F401 - native stream observer
 
 from strix.telemetry import diagnostics
 from strix.utils.local_policy import (
@@ -42,9 +42,7 @@ if TYPE_CHECKING:
     from agents.items import ModelResponse, TResponseInputItem, TResponseStreamEvent
     from agents.model_settings import ModelSettings
     from agents.models.interface import ModelTracing
-    from agents.retry import ModelRetryAdvice, ModelRetryAdviceRequest
     from agents.tool import Tool
-    from httpx import Response
     from openai.types.responses import ResponsePromptParam
 
 
@@ -92,16 +90,7 @@ install = diagnostics.install
 _dispatch = diagnostics._dispatch
 
 
-async def record_http_reply(response: Response) -> None:
-    """httpx ``response`` event hook: remember the reply for the attempt in flight.
-
-    Hooks run on the task that awaits the request, so the holder set by that
-    task's :class:`RequestLoggingModel` is the one in scope. Replies to
-    requests made outside a logged attempt are ignored.
-    """
-    diagnostics._record_http_reply(response)
-
-
+record_http_reply = diagnostics.record_http_reply
 _header_plan = diagnostics._header_plan
 _detail_policy = diagnostics._detail_policy
 _reset_http_reply = diagnostics._reset_http_reply
@@ -114,32 +103,10 @@ event_from_litellm = diagnostics.event_from_litellm
 failure_text = diagnostics.failure_text
 
 
-def _build_litellm_logger() -> Any:
-    from litellm.integrations.custom_logger import CustomLogger
-
-    class _StrixRequestLogger(CustomLogger):
-        """Forwards each LiteLLM attempt to the registered sinks.
-
-        Only the async handlers are implemented: the engine calls
-        ``acompletion`` exclusively, and LiteLLM schedules these on the calling
-        task, so the agent context bound there still applies. Sync fallbacks
-        run in a thread pool and would lose it.
-        """
-
-        async def async_log_success_event(
-            self, kwargs: dict[str, Any], response_obj: Any, start_time: Any, end_time: Any
-        ) -> None:
-            _dispatch(kwargs, response_obj, start_time, end_time, outcome="success")
-
-        async def async_log_failure_event(
-            self, kwargs: dict[str, Any], response_obj: Any, start_time: Any, end_time: Any
-        ) -> None:
-            _dispatch(kwargs, response_obj, start_time, end_time, outcome="error")
-
-    return _StrixRequestLogger()
+_build_litellm_logger = diagnostics._build_litellm_logger
 
 
-class RequestLoggingModel(Model):
+class RequestLoggingModel(diagnostics._LoggingModel, Model):
     """Record one event per attempt around a Model's ``get_response`` and
     ``stream_response``.
 
@@ -156,32 +123,8 @@ class RequestLoggingModel(Model):
     silent otherwise.
     """
 
-    def __init__(
-        self,
-        inner: Model,
-        *,
-        model_name: str,
-        provider: str | None,
-        base_url: str | None,
-        route: Route = "openai",
-        abandoned_only: bool = False,
-    ):
-        self._inner = inner
-        self._model_name = model_name
-        self._provider = provider
-        self._host = api_host(base_url) or ("api.openai.com" if provider == "openai" else None)
-        self._route: Route = route
-        self._abandoned_only = abandoned_only
-
-    @property
-    def model(self) -> str:
-        return self._model_name
-
     async def close(self) -> None:
         await self._inner.close()
-
-    def get_retry_advice(self, request: ModelRetryAdviceRequest) -> ModelRetryAdvice | None:
-        return self._inner.get_retry_advice(request)
 
     async def get_response(
         self,
@@ -238,7 +181,6 @@ class RequestLoggingModel(Model):
         conversation_id: str | None,
         prompt: ResponsePromptParam | None,
     ) -> AsyncIterator[TResponseStreamEvent]:
-        completed = None
         with diagnostics._RequestAttempt(
             self,
             (
@@ -263,11 +205,9 @@ class RequestLoggingModel(Model):
                 conversation_id=conversation_id,
                 prompt=prompt,
             ):
-                attempt.observe()
-                if isinstance(event, ResponseCompletedEvent):
-                    completed = diagnostics._completed_metadata(event)
+                attempt.observe(event)
                 yield event
-        attempt.finish(completed=completed)
+        attempt.finish()
 
 
 # Prefixes the reason a stream timeout gives when it cancels an attempt.

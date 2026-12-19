@@ -9,6 +9,7 @@ mod cost;
 mod details;
 mod dispatch;
 mod errors;
+mod hooks;
 mod provider;
 mod records;
 mod response;
@@ -390,6 +391,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(attempt::_completed_metadata, m)?)?;
     cost::register(m)?;
     dispatch::register(m)?;
+    hooks::register(m)?;
     records::register(m)?;
     m.add("ERROR_MESSAGE_MAX_CHARS", MESSAGE_LIMIT)?;
     m.add("FINISH_REASON_MAX_CHARS", FINISH_LIMIT)?;
