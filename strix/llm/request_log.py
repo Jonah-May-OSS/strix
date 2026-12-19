@@ -23,8 +23,7 @@ deployments register their own (a database, a queue) with
 from __future__ import annotations
 
 import logging
-import time
-from datetime import UTC, datetime
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from agents.models.interface import Model
@@ -185,36 +184,27 @@ class RequestLoggingModel(Model):
     def get_retry_advice(self, request: ModelRetryAdviceRequest) -> ModelRetryAdvice | None:
         return self._inner.get_retry_advice(request)
 
-    def _event(
+    def _attempt(
         self,
+        instructions: str | None,
+        items: Any,
+        settings: ModelSettings,
+        tools: list[Tool],
+        previous: str | None,
+        conversation: str | None,
         *,
-        started: datetime,
-        started_mono: float,
         streaming: bool,
-        response: ModelResponse | None,
-        exc: BaseException | None,
-        request: _OpenAiRequest,
-        reply: HttpReply,
-        first_event_mono: float | None = None,
-        finish_reason: str | None = None,
-        raw_response: object = None,
-    ) -> LlmRequestEvent:
-        return diagnostics._openai_event(
-            self,
-            diagnostics._request_timing(
-                started, started_mono, streaming, first_event_mono, finish_reason
-            ),
-            request,
-            reply,
-            response,
-            raw_response,
-            exc,
+    ) -> diagnostics._RequestAttempt:
+        measure = partial(
+            diagnostics._openai_request,
+            instructions,
+            items,
+            settings,
+            tools,
+            previous_response_id=previous,
+            conversation_id=conversation,
         )
-
-    _request = staticmethod(diagnostics._openai_request)
-
-    def _should_emit(self, exc: BaseException | None) -> bool:
-        return not self._abandoned_only or _is_abandonment(exc)
+        return diagnostics._RequestAttempt(measure, streaming, self._abandoned_only)
 
     async def get_response(
         self,
@@ -230,21 +220,15 @@ class RequestLoggingModel(Model):
         conversation_id: str | None,
         prompt: ResponsePromptParam | None,
     ) -> ModelResponse:
-        started, started_mono = datetime.now(UTC), time.monotonic()
-
-        def request() -> _OpenAiRequest:
-            return self._request(
-                system_instructions,
-                input,
-                model_settings,
-                tools,
-                previous_response_id=previous_response_id,
-                conversation_id=conversation_id,
-            )
-
-        # The LiteLLM route serializes the request only for the rare abandoned
-        # attempt; the native route sizes it before the SDK sees it.
-        eager = None if self._abandoned_only else request()
+        attempt = self._attempt(
+            system_instructions,
+            input,
+            model_settings,
+            tools,
+            previous_response_id,
+            conversation_id,
+            streaming=False,
+        )
         reply = HttpReply()
         token = _http_reply.set(reply)
         try:
@@ -261,33 +245,11 @@ class RequestLoggingModel(Model):
                 prompt=prompt,
             )
         except BaseException as exc:
-            if self._should_emit(exc):
-                emit(
-                    self._event(
-                        started=started,
-                        started_mono=started_mono,
-                        streaming=False,
-                        response=None,
-                        exc=exc,
-                        request=eager or request(),
-                        reply=reply,
-                    )
-                )
+            attempt.finish(self, reply, exc=exc)
             raise
         finally:
             _reset_http_reply(token)
-        if self._should_emit(None):
-            emit(
-                self._event(
-                    started=started,
-                    started_mono=started_mono,
-                    streaming=False,
-                    response=response,
-                    exc=None,
-                    request=eager or request(),
-                    reply=reply,
-                )
-            )
+        attempt.finish(self, reply, response=response)
         return response
 
     async def stream_response(
@@ -304,23 +266,16 @@ class RequestLoggingModel(Model):
         conversation_id: str | None,
         prompt: ResponsePromptParam | None,
     ) -> AsyncIterator[TResponseStreamEvent]:
-        started, started_mono = datetime.now(UTC), time.monotonic()
-
-        def request() -> _OpenAiRequest:
-            return self._request(
-                system_instructions,
-                input,
-                model_settings,
-                tools,
-                previous_response_id=previous_response_id,
-                conversation_id=conversation_id,
-            )
-
-        eager = None if self._abandoned_only else request()
-        completed: ModelResponse | None = None
-        raw_response: object = None
-        first_event_mono: float | None = None
-        finish_reason: str | None = None
+        attempt = self._attempt(
+            system_instructions,
+            input,
+            model_settings,
+            tools,
+            previous_response_id,
+            conversation_id,
+            streaming=True,
+        )
+        completed = None
         reply = HttpReply()
         token = _http_reply.set(reply)
         try:
@@ -336,45 +291,16 @@ class RequestLoggingModel(Model):
                 conversation_id=conversation_id,
                 prompt=prompt,
             ):
-                if first_event_mono is None:
-                    first_event_mono = time.monotonic()
+                attempt.observe()
                 if isinstance(event, ResponseCompletedEvent):
-                    finish_reason = _openai_finish_reason(event)
-                    completed = diagnostics._stream_response(event.response)
-                    raw_response = event.response
+                    completed = diagnostics._completed_metadata(event)
                 yield event
         except BaseException as exc:
-            if self._should_emit(exc):
-                emit(
-                    self._event(
-                        started=started,
-                        started_mono=started_mono,
-                        streaming=True,
-                        response=None,
-                        exc=exc,
-                        request=eager or request(),
-                        reply=reply,
-                        first_event_mono=first_event_mono,
-                    )
-                )
+            attempt.finish(self, reply, exc=exc)
             raise
         finally:
             _reset_http_reply(token)
-        if self._should_emit(None):
-            emit(
-                self._event(
-                    started=started,
-                    started_mono=started_mono,
-                    streaming=True,
-                    response=completed,
-                    exc=None,
-                    request=eager or request(),
-                    reply=reply,
-                    first_event_mono=first_event_mono,
-                    finish_reason=finish_reason,
-                    raw_response=raw_response,
-                )
-            )
+        attempt.finish(self, reply, completed=completed)
 
 
 # Prefixes the reason a stream timeout gives when it cancels an attempt.

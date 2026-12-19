@@ -20,7 +20,6 @@ import json
 import logging
 import threading
 import uuid
-from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from agents import RunContextWrapper, function_tool
@@ -52,23 +51,7 @@ def hydrate_coverage_from_disk(state_dir: Path) -> None:
     global _coverage_path  # noqa: PLW0603
     with _coverage_lock:
         _coverage_path = state_dir / "coverage.json"
-        _coverage_storage.clear()
-        try:
-            data = storage.load_records(_coverage_path)
-        except (OSError, json.JSONDecodeError):
-            logger.exception(
-                "coverage.json at %s is unreadable; starting with empty coverage",
-                _coverage_path,
-            )
-            return
-        if data is None:
-            return
-        _coverage_storage.update(data)
-        logger.info(
-            "coverage hydrated from %s (%d entr(ies))",
-            _coverage_path,
-            len(_coverage_storage),
-        )
+        storage.restore_records(_coverage_storage, _coverage_path, logger)
 
 
 def _persist_locked() -> None:
@@ -79,13 +62,7 @@ def _persist_locked() -> None:
     the rename and silently roll back a concurrent agent's entry, so the
     ledger would hydrate short on resume.
     """
-    path = _coverage_path
-    if path is None:
-        return
-    try:
-        storage.save_records(path, _coverage_storage)
-    except Exception:
-        logger.exception("coverage persist to %s failed", path)
+    storage.persist_records(_coverage_storage, _coverage_path, logger)
 
 
 def get_coverage_entries() -> list[dict[str, Any]]:
@@ -98,26 +75,6 @@ def outcome_counts() -> dict[str, int]:
     return storage.outcome_counts(get_coverage_entries())
 
 
-def _duplicate_of_locked(surface: str, risk_area: str) -> tuple[str, dict[str, Any]] | None:
-    """Find an existing row for this exact surface and risk area.
-
-    Callers must already hold ``_coverage_lock``. The uniqueness check and the
-    insertion that depends on it have to be one critical section: otherwise
-    two agents recording the same surface concurrently both see "no
-    duplicate", and the ledger ends up with exactly the parallel rows this
-    rejection exists to prevent.
-    """
-    key = (surface.strip().lower(), risk_area.strip().lower())
-    for entry_id, entry in _coverage_storage.items():
-        existing = (
-            str(entry.get("surface", "")).strip().lower(),
-            str(entry.get("risk_area", "")).strip().lower(),
-        )
-        if existing == key:
-            return entry_id, dict(entry)
-    return None
-
-
 def _record_impl(
     *,
     surface: str,
@@ -127,63 +84,26 @@ def _record_impl(
     agent_id: str | None,
     agent_name: str | None,
 ) -> dict[str, Any]:
-    normalized, errors = _validate(
-        surface=surface, risk_area=risk_area, outcome=outcome, evidence=evidence
-    )
-    if errors:
-        return {"success": False, "error": "Validation failed", "errors": errors}
-
-    entry: dict[str, Any] = {
-        "surface": surface.strip(),
-        "risk_area": risk_area.strip(),
-        "outcome": normalized,
-        "created_at": datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC"),
-    }
-    if evidence.strip():
-        entry["evidence"] = evidence.strip()
-    if agent_id:
-        entry["agent_id"] = agent_id
-    if agent_name:
-        entry["agent_name"] = agent_name
-
     with _coverage_lock:
-        duplicate = _duplicate_of_locked(surface, risk_area)
-        if duplicate is not None:
-            existing_id, existing = duplicate
-            owner = existing.get("agent_name") or "another agent"
-            return {
-                "success": False,
-                "error": (
-                    f"'{surface.strip()}' ({risk_area.strip()}) already has coverage entry "
-                    f"{existing_id}, recorded by {owner} as "
-                    f"'{existing.get('outcome', '')}'. Two rows for one surface leave the "
-                    "report showing a stale conclusion beside its replacement. If your "
-                    "review reached a different conclusion, move that entry with "
-                    f"update_coverage(entry_id='{existing_id}', ...) and say in evidence "
-                    "what changed. If you reviewed something genuinely different, name the "
-                    "surface or risk area more precisely and record it again."
-                ),
-                "existing_entry_id": existing_id,
-                "existing_outcome": existing.get("outcome", ""),
-            }
-
-        entry_id = _generate_entry_id()
-        if entry_id is None:
-            return {"success": False, "error": "Could not allocate a coverage entry id"}
-        _coverage_storage[entry_id] = entry
-        _persist_locked()
-    logger.info(
-        "Coverage recorded: id=%s outcome=%s surface=%s",
-        entry_id,
-        normalized,
-        entry["surface"],
-    )
-    return {
-        "success": True,
-        "entry_id": entry_id,
-        "outcome": normalized,
-        "message": f"Coverage recorded for '{entry['surface']}' ({normalized})",
-    }
+        result = storage.insert_entry(
+            _coverage_storage,
+            _generate_entry_id,
+            surface=surface,
+            risk_area=risk_area,
+            outcome=outcome,
+            evidence=evidence,
+            agent_id=agent_id,
+            agent_name=agent_name,
+        )
+        if result["success"]:
+            _persist_locked()
+            logger.info(
+                "Coverage recorded: id=%s outcome=%s surface=%s",
+                result["entry_id"],
+                result["outcome"],
+                surface.strip(),
+            )
+        return result
 
 
 def _update_impl(
@@ -194,63 +114,26 @@ def _update_impl(
     agent_id: str | None,
     agent_name: str | None,
 ) -> dict[str, Any]:
-    key = (entry_id or "").strip()
     with _coverage_lock:
-        existing = _coverage_storage.get(key)
-        if existing is None:
-            return {
-                "success": False,
-                "error": (
-                    f"No coverage entry {entry_id!r}. Call list_coverage to find the "
-                    "entry you mean - filter by surface if you only know the name."
-                ),
-            }
-        surface = str(existing.get("surface", ""))
-        risk_area = str(existing.get("risk_area", ""))
-        normalized, errors = _validate(
-            surface=surface, risk_area=risk_area, outcome=outcome, evidence=evidence
+        result = storage.revise_entry(
+            _coverage_storage,
+            entry_id=entry_id,
+            outcome=outcome,
+            evidence=evidence,
+            agent_id=agent_id,
+            agent_name=agent_name,
         )
-        if errors:
-            return {"success": False, "error": "Validation failed", "errors": errors}
-
-        previous_outcome = str(existing.get("outcome", ""))
-        superseded: dict[str, Any] = {
-            "outcome": previous_outcome,
-            "recorded_at": existing.get("created_at", ""),
-        }
-        if existing.get("evidence"):
-            superseded["evidence"] = existing["evidence"]
-        if existing.get("agent_name"):
-            superseded["agent_name"] = existing["agent_name"]
-        history = existing.get("history")
-        existing["history"] = [*history, superseded] if isinstance(history, list) else [superseded]
-
-        existing["outcome"] = normalized
-        existing["updated_at"] = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
-        if evidence.strip():
-            existing["evidence"] = evidence.strip()
-        if agent_id:
-            existing["agent_id"] = agent_id
-        if agent_name:
-            existing["agent_name"] = agent_name
-        _persist_locked()
-    logger.info(
-        "Coverage updated: id=%s %s -> %s surface=%s",
-        key,
-        previous_outcome,
-        normalized,
-        surface,
-    )
-    return {
-        "success": True,
-        "entry_id": key,
-        "previous_outcome": previous_outcome,
-        "outcome": normalized,
-        "message": (
-            f"'{surface}' ({risk_area}) moved from {previous_outcome} to {normalized}. "
-            "The previous state is kept as history."
-        ),
-    }
+        if result["success"]:
+            _persist_locked()
+            key = result["entry_id"]
+            logger.info(
+                "Coverage updated: id=%s %s -> %s surface=%s",
+                key,
+                result["previous_outcome"],
+                result["outcome"],
+                _coverage_storage[key].get("surface", ""),
+            )
+        return result
 
 
 def _list_impl(

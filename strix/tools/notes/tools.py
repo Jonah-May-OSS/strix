@@ -7,13 +7,11 @@ import json
 import logging
 import threading
 import uuid
-from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from agents import RunContextWrapper, function_tool
 
 from strix import storage
-from strix.storage import load_records, save_records
 from strix.tools.nullish import clean_optional
 
 
@@ -24,7 +22,6 @@ logger = logging.getLogger(__name__)
 
 
 _notes_storage: dict[str, dict[str, Any]] = {}
-_VALID_NOTE_CATEGORIES = ["general", "findings", "methodology", "questions", "plan", "wiki"]
 _notes_lock = threading.RLock()
 _NOTE_ID_GENERATION_ATTEMPTS = 1024
 
@@ -42,33 +39,12 @@ def hydrate_notes_from_disk(state_dir: Path) -> None:
     global _notes_path  # noqa: PLW0603
     with _notes_lock:
         _notes_path = state_dir / "notes.json"
-        _notes_storage.clear()
-        try:
-            data = load_records(_notes_path)
-        except (OSError, json.JSONDecodeError):
-            logger.exception(
-                "notes.json at %s is unreadable; starting with empty notes",
-                _notes_path,
-            )
-            return
-        if data is None:
-            return
-        _notes_storage.update(data)
-        logger.info(
-            "notes hydrated from %s (%d note(s))",
-            _notes_path,
-            len(_notes_storage),
-        )
+        storage.restore_records(_notes_storage, _notes_path, logger)
 
 
 def _persist() -> None:
     with _notes_lock:
-        if _notes_path is None:
-            return
-        try:
-            save_records(_notes_path, _notes_storage)
-        except Exception:
-            logger.exception("notes persist to %s failed", _notes_path)
+        storage.persist_records(_notes_storage, _notes_path, logger)
 
 
 def _create_note_impl(
@@ -81,51 +57,21 @@ def _create_note_impl(
 ) -> dict[str, Any]:
     with _notes_lock:
         try:
-            if not title or not title.strip():
-                return {"success": False, "error": "Title cannot be empty", "note_id": None}
-            if not content or not content.strip():
-                return {"success": False, "error": "Content cannot be empty", "note_id": None}
-            if category not in _VALID_NOTE_CATEGORIES:
-                return {
-                    "success": False,
-                    "error": (
-                        f"Invalid category. Must be one of: {', '.join(_VALID_NOTE_CATEGORIES)}"
-                    ),
-                    "note_id": None,
-                }
-
-            note_id = _generate_note_id()
-            if note_id is None:
-                return {
-                    "success": False,
-                    "error": "Failed to generate a unique note ID",
-                    "note_id": None,
-                }
-
-            timestamp = datetime.now(UTC).isoformat()
-            note = {
-                "title": title.strip(),
-                "content": content.strip(),
-                "category": category,
-                "tags": tags or [],
-                "created_at": timestamp,
-                "updated_at": timestamp,
-            }
-            if agent_id:
-                note["agent_id"] = agent_id
-            if agent_name:
-                note["agent_name"] = agent_name
-            _notes_storage[note_id] = note
+            result = storage.create_note(
+                _notes_storage,
+                _generate_note_id,
+                title,
+                content,
+                category,
+                tags,
+                agent_id,
+                agent_name,
+            )
         except (ValueError, TypeError) as e:
             return {"success": False, "error": f"Failed to create note: {e}", "note_id": None}
-        else:
+        if result["success"]:
             _persist()
-            return {
-                "success": True,
-                "note_id": note_id,
-                "message": f"Note '{title}' created successfully",
-                "total_count": len(_notes_storage),
-            }
+        return result
 
 
 def _list_notes_impl(
@@ -136,50 +82,23 @@ def _list_notes_impl(
     caller_agent_id: str | None = None,
 ) -> dict[str, Any]:
     with _notes_lock:
-        try:
-            notes = storage.list_notes(
-                _notes_storage,
-                category=clean_optional(category),
-                tags=tags,
-                search=clean_optional(search),
-                include_content=include_content,
-                caller_agent_id=caller_agent_id,
-            )
-        except (ValueError, TypeError) as e:
-            return {
-                "success": False,
-                "error": f"Failed to list notes: {e}",
-                "notes": [],
-                "filtered_count": 0,
-                "total_count": 0,
-            }
-        return {
-            "success": True,
-            "notes": notes,
-            "filtered_count": len(notes),
-            "total_count": len(_notes_storage),
-        }
+        return storage.note_listing(
+            _notes_storage,
+            category=clean_optional(category),
+            tags=tags,
+            search=clean_optional(search),
+            include_content=include_content,
+            caller_agent_id=caller_agent_id,
+        )
 
 
 def _get_note_impl(note_id: str, caller_agent_id: str | None = None) -> dict[str, Any]:
     with _notes_lock:
         try:
-            if not note_id or not note_id.strip():
-                return {"success": False, "error": "Note ID cannot be empty", "note": None}
-            note = _notes_storage.get(note_id)
-            if note is None:
-                return {
-                    "success": False,
-                    "error": f"Note with ID '{note_id}' not found",
-                    "note": None,
-                }
-            note_with_id = note.copy()
-            note_with_id["note_id"] = note_id
-            storage.mark_authorship(note_with_id, note, caller_agent_id)
+            result = storage.get_note(_notes_storage, note_id, caller_agent_id)
         except (ValueError, TypeError) as e:
             return {"success": False, "error": f"Failed to get note: {e}", "note": None}
-        else:
-            return {"success": True, "note": note_with_id}
+        return result
 
 
 def _update_note_impl(
@@ -190,50 +109,23 @@ def _update_note_impl(
 ) -> dict[str, Any]:
     with _notes_lock:
         try:
-            if note_id not in _notes_storage:
-                return {"success": False, "error": f"Note with ID '{note_id}' not found"}
-            note = _notes_storage[note_id]
-            if title is not None:
-                if not title.strip():
-                    return {"success": False, "error": "Title cannot be empty"}
-                note["title"] = title.strip()
-            if content is not None:
-                if not content.strip():
-                    return {"success": False, "error": "Content cannot be empty"}
-                note["content"] = content.strip()
-            if tags is not None:
-                note["tags"] = tags
-            note["updated_at"] = datetime.now(UTC).isoformat()
+            result = storage.update_note(_notes_storage, note_id, title, content, tags)
         except (ValueError, TypeError) as e:
             return {"success": False, "error": f"Failed to update note: {e}"}
-        else:
+        if result["success"]:
             _persist()
-            return {
-                "success": True,
-                "note_id": note_id,
-                "message": f"Note '{note['title']}' updated successfully",
-                "total_count": len(_notes_storage),
-            }
+        return result
 
 
 def _delete_note_impl(note_id: str) -> dict[str, Any]:
     with _notes_lock:
         try:
-            if note_id not in _notes_storage:
-                return {"success": False, "error": f"Note with ID '{note_id}' not found"}
-            note = _notes_storage[note_id]
-            note_title = note["title"]
-            del _notes_storage[note_id]
+            result = storage.delete_note(_notes_storage, note_id)
         except (ValueError, TypeError) as e:
             return {"success": False, "error": f"Failed to delete note: {e}"}
-        else:
+        if result["success"]:
             _persist()
-            return {
-                "success": True,
-                "note_id": note_id,
-                "message": f"Note '{note_title}' deleted successfully",
-                "total_count": len(_notes_storage),
-            }
+        return result
 
 
 @function_tool(timeout=30)

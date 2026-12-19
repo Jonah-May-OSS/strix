@@ -16,7 +16,7 @@ fn matches(row: &Dict<'_>, key: &str, filter: Option<&str>) -> PyResult<bool> {
 }
 
 #[pyfunction]
-fn mark_authorship<'p>(
+pub(super) fn mark_authorship<'p>(
     entry: &Dict<'p>,
     note: &Dict<'p>,
     caller_agent_id: Option<&str>,
@@ -133,7 +133,7 @@ fn rank(row: &Dict<'_>, key: &str, default: &str, values: &[&str]) -> PyResult<u
 }
 
 #[pyfunction(signature=(records,*,status=None,priority=None))]
-fn sorted_todos<'p>(
+pub(super) fn sorted_todos<'p>(
     records: &Dict<'p>,
     status: Option<&str>,
     priority: Option<&str>,
@@ -167,9 +167,54 @@ fn sorted_todos<'p>(
     Ok(rows.into_iter().map(|(_, row)| row).collect())
 }
 
+#[pyfunction(signature=(records,*,category=None,tags=None,search=None,include_content=false,caller_agent_id=None))]
+fn note_listing<'p>(
+    records: &Dict<'p>,
+    category: Option<&str>,
+    tags: Option<&Bound<'p, PyList>>,
+    search: Option<&str>,
+    include_content: bool,
+    caller_agent_id: Option<&str>,
+) -> PyResult<Dict<'p>> {
+    let py = records.py();
+    let (out, notes, count) = match list_notes(
+        records,
+        category,
+        tags,
+        search,
+        include_content,
+        caller_agent_id,
+    ) {
+        Ok(items) => {
+            let out = PyDict::new(py);
+            out.set_item("success", true)?;
+            (out, items, records.len())
+        }
+        Err(err)
+            if err.is_instance_of::<pyo3::exceptions::PyTypeError>(py)
+                || err.is_instance_of::<pyo3::exceptions::PyValueError>(py) =>
+        {
+            (
+                failure_result(
+                    py,
+                    &format!("Failed to list notes: {}", err.value(py).str()?),
+                )?,
+                vec![],
+                0,
+            )
+        }
+        Err(err) => return Err(err),
+    };
+    out.set_item("filtered_count", notes.len())?;
+    out.set_item("total_count", count)?;
+    out.set_item("notes", notes)?;
+    Ok(out)
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(mark_authorship, m)?)?;
     m.add_function(wrap_pyfunction!(list_notes, m)?)?;
+    m.add_function(wrap_pyfunction!(note_listing, m)?)?;
     m.add_function(wrap_pyfunction!(sorted_todos, m)?)
 }
 

@@ -12,7 +12,6 @@ import asyncio
 import copy
 import json
 import logging
-import re
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, fields
@@ -31,6 +30,7 @@ from strix.config import load_settings
 from strix.config.models import DEFAULT_MODEL_RETRY, StrixProvider, configure_sdk_model_defaults
 from strix.core.action_approval_files import command_files
 from strix.core.inputs import make_model_settings
+from strix.storage import approval_summary as _summary
 from strix.tools.test_objects.tools import matching_test_objects
 
 
@@ -250,37 +250,6 @@ class _Approval:
 def _context(ctx: Any) -> dict[str, Any]:
     inner = getattr(ctx, "context", ctx)
     return cast("dict[str, Any]", inner) if isinstance(inner, dict) else {}
-
-
-# Characters that reorder or hide text on screen, so what a person reads is what runs.
-_INVISIBLE_RE = re.compile("[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]")
-
-
-def _summary(tool: str, args: dict[str, Any]) -> str:
-    return _INVISIBLE_RE.sub(lambda m: f"\\u{ord(m[0]):04x}", _action_text(tool, args))
-
-
-def _action_text(tool: str, args: dict[str, Any]) -> str:
-    if tool == "apply_patch":
-        return str(args.get("input", ""))
-    if tool == "exec_command":
-        return str(args.get("cmd", ""))
-    if tool == "write_stdin":
-        return str(args.get("chars", ""))
-    # A person approves what the summary says, so it carries the call's own input.
-    if tool == "call_mcp":
-        arguments = json.dumps(args.get("arguments") or {}, ensure_ascii=False, default=str)
-        return f"{args.get('connection', '')}.{args.get('tool', '')} {arguments}"
-    request = f"{args.get('method', '')} {args.get('url', '')}"
-    if forwarded := args.get("captured_credentials_sent_to_another_host"):
-        request += (
-            f"\nSends the {', '.join(forwarded['headers'])} captured from "
-            f"{forwarded['captured_from']} to {forwarded['sent_to']}"
-        )
-    if not args.get("body"):
-        return request
-    cut = "\n[body cut here: the rest is sent but not shown]" if args.get("body_truncated") else ""
-    return f"{request}\n\n{args['body']}{cut}"
 
 
 class ActionApprovalGuard:

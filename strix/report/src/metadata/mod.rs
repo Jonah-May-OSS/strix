@@ -2,6 +2,7 @@
 use super::*;
 use pyo3::types::{PySlice, PyString};
 mod dependency;
+mod edits;
 mod locations;
 mod messages;
 mod rating;
@@ -116,6 +117,8 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         dependency::_build_dependency_evidence,
         reader::_do_list_reports,
         reader::_do_get_report,
+        edits::_do_update,
+        edits::_do_delete,
         revision::_collect_update_changes,
         revision::_rate_dependency_revision
     );

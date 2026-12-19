@@ -19,7 +19,7 @@ const FIELDS: [&str; 14] = [
     "agent_name",
     "timestamp",
 ];
-const UNAVAILABLE: &str = "Report state unavailable - no reports have been filed yet";
+pub(super) const UNAVAILABLE: &str = "Report state unavailable - no reports have been filed yet";
 
 fn text(row: &Dict<'_>, name: &str, default: &str) -> PyResult<String> {
     row.call_method1("get", (name, default))?.str()?.extract()
