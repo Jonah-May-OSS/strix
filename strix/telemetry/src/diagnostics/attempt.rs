@@ -11,6 +11,7 @@ pub(super) struct Attempt {
     monotonic: f64,
     streaming: bool,
     first: Option<f64>,
+    completed: Option<Py<PyAny>>,
     abandoned_only: bool,
     // For ordinary calls this is the measured metadata. Only the cancellation
     // fallback defers measurement until the callback is actually needed.
@@ -67,14 +68,22 @@ impl Attempt {
             monotonic,
             streaming,
             first: None,
+            completed: None,
             abandoned_only,
             request,
         })
     }
 
-    fn observe(&mut self, py: Python<'_>) -> PyResult<()> {
+    #[pyo3(signature=(event=None))]
+    fn observe(&mut self, py: Python<'_>, event: Option<&Obj<'_>>) -> PyResult<()> {
         if self.first.is_none() {
             self.first = Some(clock(py)?);
+        }
+        if let Some(event) = event {
+            let completed = log_module(py)?.getattr("ResponseCompletedEvent")?;
+            if event.is_instance(&completed)? {
+                self.completed = Some(_completed_metadata(event)?.unbind());
+            }
         }
         Ok(())
     }
@@ -109,7 +118,12 @@ impl Attempt {
         response: Option<&Obj<'_>>,
         completed: Option<&Obj<'_>>,
     ) -> PyResult<()> {
-        self.emit(py, response, completed, None)
+        self.emit(
+            py,
+            response,
+            completed.or_else(|| self.completed.as_ref().map(|c| c.bind(py))),
+            None,
+        )
     }
 
     fn __traverse__(
@@ -119,6 +133,7 @@ impl Attempt {
         visit.call(&self.source)?;
         visit.call(&self.reply)?;
         visit.call(&self.token)?;
+        visit.call(&self.completed)?;
         visit.call(&self.request)?;
         visit.call(&self.started)
     }
@@ -177,12 +192,13 @@ fn deferred_measurement_skips_normal_completion() -> PyResult<()> {
             monotonic: clock(py)?,
             streaming: true,
             first: None,
+            completed: None,
             abandoned_only: true,
             request: py.None(),
         };
-        attempt.observe(py)?;
+        attempt.observe(py, None)?;
         let first = attempt.first;
-        attempt.observe(py)?;
+        attempt.observe(py, None)?;
         assert_eq!(first, attempt.first);
         attempt.finish(py, None, None)
     })

@@ -145,7 +145,129 @@ fn prompt_cache_extra_args<'p>(py: Python<'p>, model_name: &str) -> PyResult<Opt
     Ok(Some(result))
 }
 
+// Apply settings through the SDK's public defaults and the same Python
+// environment mapping it reads. Never include a key in a diagnostic.
+fn provider_name(model: &str) -> String {
+    let name = model.trim().to_lowercase();
+    name.strip_prefix("litellm/")
+        .or_else(|| name.strip_prefix("any-llm/"))
+        .unwrap_or(&name)
+        .to_owned()
+}
+
+fn fill_missing_keys(env: &Obj<'_>, missing: &Obj<'_>, key: &Obj<'_>) -> PyResult<()> {
+    if missing.is_truthy()? {
+        for field in missing.try_iter()? {
+            let field = field?;
+            if field.call_method1("endswith", ("_API_KEY",))?.is_truthy()? {
+                env.call_method1("setdefault", (field, key))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[pyfunction]
+fn mirror_api_key_to_provider_env(model_name: Option<&str>, api_key: &Obj<'_>) -> PyResult<()> {
+    let Some(model) = model_name.filter(|s| !s.is_empty()) else {
+        return Ok(());
+    };
+    let py = api_key.py();
+    let sdk = py.import("litellm")?;
+    let options = PyDict::new(py);
+    options.set_item("model", provider_name(model))?;
+    let report = match sdk.call_method("validate_environment", (), Some(&options)) {
+        Ok(report) => report,
+        Err(err) if err.is_instance_of::<pyo3::exceptions::PyException>(py) => return Ok(()),
+        Err(err) => return Err(err),
+    };
+    fill_missing_keys(
+        &py.import("os")?.getattr("environ")?,
+        &report.call_method1("get", ("missing_keys",))?,
+        api_key,
+    )
+}
+
+#[pyfunction]
+fn configure_sdk_api_route(model_name: &str, settings: &Obj<'_>) -> PyResult<()> {
+    let m = settings.py().import("strix.config.models")?;
+    let api = m.call_method1("resolve_api_type", (model_name, settings))?;
+    m.getattr("logger")?
+        .call_method1("info", ("OpenAI API route for %s: %s", model_name, &api))?;
+    m.call_method1("set_default_openai_api", (api,))?;
+    Ok(())
+}
+
+#[pyfunction]
+fn configure_sdk_model_defaults(settings: &Obj<'_>) -> PyResult<()> {
+    let py = settings.py();
+    let m = py.import("strix.config.models")?;
+    let llm = settings.getattr("llm")?;
+    let sdk = py.import("agents")?;
+    sdk.call_method1("set_tracing_disabled", (true,))?;
+    let record = py
+        .import("strix.report.state")?
+        .getattr("record_llm_request")?;
+    let log = m.getattr("request_log")?;
+    log.call_method0("install")?;
+    if settings
+        .getattr("telemetry")?
+        .getattr("run_record_timings")?
+        .is_truthy()?
+    {
+        log.call_method1("register_sink", (record,))?;
+    }
+    let model = llm.getattr("model")?;
+    if m.getattr("codex")?
+        .call_method1("subscription_model", (&model,))?
+        .is_truthy()?
+    {
+        return Ok(());
+    }
+    m.call_method0("_configure_litellm_compatibility")?;
+    m.call_method1("_configure_attribution", (&model,))?;
+    let key = llm.getattr("api_key")?;
+    if key.is_truthy()? {
+        let opts = PyDict::new(py);
+        opts.set_item("use_for_tracing", false)?;
+        sdk.call_method("set_default_openai_key", (&key,), Some(&opts))?;
+        py.import("litellm")?.setattr("api_key", &key)?;
+        mirror_api_key_to_provider_env(model.extract::<Option<String>>()?.as_deref(), &key)?;
+    }
+    let base = llm.getattr("api_base")?;
+    if base.is_truthy()? {
+        py.import("os")?
+            .getattr("environ")?
+            .set_item("OPENAI_BASE_URL", &base)?;
+        py.import("litellm")?.setattr("api_base", base)?;
+    }
+    let name = model.extract::<Option<String>>()?.unwrap_or_default();
+    m.call_method1("configure_sdk_api_route", (name, settings))?;
+    m.call_method1("_configure_extra_headers", (llm,))?;
+    Ok(())
+}
+
+#[test]
+fn provider_defaults_leave_existing_keys_and_unrelated_settings_alone() -> PyResult<()> {
+    assert_eq!(provider_name(" Any-LLM/Example/Demo "), "example/demo");
+    assert_eq!(provider_name("LiteLLM/Test"), "test");
+    Python::attach(|py| {
+        let env = PyDict::new(py);
+        env.set_item("ONE_API_KEY", "kept")?;
+        let names = PyList::new(py, ["ONE_API_KEY", "TWO_API_KEY", "OTHER_SETTING"])?;
+        let demo = pyo3::types::PyString::new(py, "example");
+        fill_missing_keys(&env, &names, &demo)?;
+        assert!(env.as_any().get_item("ONE_API_KEY")?.eq("kept")?);
+        assert!(env.as_any().get_item("TWO_API_KEY")?.eq("example")?);
+        assert!(!env.contains("OTHER_SETTING")?);
+        Ok(())
+    })
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(mirror_api_key_to_provider_env, m)?)?;
+    m.add_function(wrap_pyfunction!(configure_sdk_api_route, m)?)?;
+    m.add_function(wrap_pyfunction!(configure_sdk_model_defaults, m)?)?;
     m.add_function(wrap_pyfunction!(configure_attribution, m)?)?;
     m.add_function(wrap_pyfunction!(request_headers, m)?)?;
     m.add_function(wrap_pyfunction!(merge_litellm_headers, m)?)?;

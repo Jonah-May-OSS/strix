@@ -51,7 +51,7 @@ fn redact_output<'p>(item: &Obj<'p>, text: &str) -> PyResult<Option<Dict<'p>>> {
 
 // Walk backwards: the allowance counts outputs containing images, not blocks.
 #[pyfunction(signature=(items,max_images=None))]
-fn redact_images<'p>(
+pub(super) fn redact_images<'p>(
     items: &Bound<'p, PyList>,
     max_images: Option<i64>,
 ) -> PyResult<(Bound<'p, PyList>, bool)> {

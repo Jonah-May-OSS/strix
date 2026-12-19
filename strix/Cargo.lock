@@ -329,6 +329,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "strix-action-approval-files"
+version = "0.1.0"
+dependencies = [
+ "futures-channel",
+ "pyo3",
+ "pyo3-build-config",
+]
+
+[[package]]
 name = "strix-approval-history"
 version = "0.1.0"
 dependencies = [
@@ -381,6 +390,23 @@ dependencies = [
 name = "strix-coverage"
 version = "0.1.0"
 dependencies = [
+ "pyo3",
+ "pyo3-build-config",
+]
+
+[[package]]
+name = "strix-docker-connection"
+version = "0.1.0"
+dependencies = [
+ "pyo3",
+ "pyo3-build-config",
+]
+
+[[package]]
+name = "strix-finish"
+version = "0.1.0"
+dependencies = [
+ "futures-channel",
  "pyo3",
  "pyo3-build-config",
 ]
@@ -494,6 +520,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "strix-record-tool"
+version = "0.1.0"
+dependencies = [
+ "pyo3",
+ "pyo3-build-config",
+]
+
+[[package]]
 name = "strix-render"
 version = "0.1.0"
 dependencies = [
@@ -512,6 +546,15 @@ dependencies = [
  "sha2",
  "tempfile",
  "windows-sys",
+]
+
+[[package]]
+name = "strix-reporting"
+version = "0.1.0"
+dependencies = [
+ "futures-channel",
+ "pyo3",
+ "pyo3-build-config",
 ]
 
 [[package]]
@@ -534,6 +577,15 @@ dependencies = [
 name = "strix-session"
 version = "0.1.0"
 dependencies = [
+ "pyo3",
+ "pyo3-build-config",
+]
+
+[[package]]
+name = "strix-sessions"
+version = "0.1.0"
+dependencies = [
+ "futures-channel",
  "pyo3",
  "pyo3-build-config",
 ]
@@ -593,6 +645,14 @@ dependencies = [
 
 [[package]]
 name = "strix-tui"
+version = "0.1.0"
+dependencies = [
+ "pyo3",
+ "pyo3-build-config",
+]
+
+[[package]]
+name = "strix-update-check"
 version = "0.1.0"
 dependencies = [
  "pyo3",

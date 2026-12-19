@@ -182,12 +182,14 @@ fn start(py: Python<'_>, argv: &Bound<'_, PyList>) -> PyResult<i32> {
     }
 }
 
+mod http;
 mod reader;
 
 #[pymodule(gil_used = true)]
 fn viewer(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
     reader::register(m)?;
+    m.add_class::<http::ReportHandler>()?;
     m.add("__all__", ["serve"])?;
     m.add_function(wrap_pyfunction!(__getattr__, m)?)?;
     let session = PyModule::new(py, "strix.interface.viewer.session")?;

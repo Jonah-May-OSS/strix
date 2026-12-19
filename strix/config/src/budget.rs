@@ -2,6 +2,7 @@
 use pyo3::{exceptions::PyValueError, prelude::*};
 
 const RESERVE: f64 = 0.90;
+const LABELS: [&str; 3] = ["NOTICE", "URGENT", "CRITICAL"];
 
 #[pyfunction]
 fn _validate_budget(max_budget_usd: Option<f64>) -> PyResult<()> {
@@ -181,6 +182,60 @@ impl CostBudget {
         Some((stage, 100.0 * cost / limit))
     }
 
+    fn turn_notice(&self, requests: &Bound<'_, PyAny>) -> PyResult<Option<(usize, String)>> {
+        let Some((stage, used, remaining, percent)) = self.turn_warning(requests)? else {
+            return Ok(None);
+        };
+        let limit = self.max_turns.expect("turn_warning requires a limit");
+        let label = LABELS[stage];
+        Ok(Some((
+            stage,
+            format!(
+                "[{label}] Turn budget: {used}/{limit} used ({percent:.0}%). \
+             About {remaining} turn(s) remain before this agent is force-stopped and any \
+             in-progress work is discarded."
+            ),
+        )))
+    }
+
+    fn cost_notice(&self, cost: f64, is_root: bool) -> Option<(usize, String)> {
+        let limit = self.limit?;
+        let (stage, percent) = self.cost_warning(cost, is_root)?;
+        let label = LABELS[stage];
+        let reserve = RESERVE * 100.0;
+        let policy = if self.interactive {
+            "when it is reached all agents are paused until the user chooses to continue."
+                .to_owned()
+        } else if is_root {
+            format!("when it is reached the whole scan is stopped immediately, and sub-agents are stopped at \
+                {reserve:.0}% to reserve the remainder for your final report.")
+        } else {
+            format!(
+                "sub-agents are stopped at {reserve:.0}% to leave the remainder for the root \
+                agent's final report."
+            )
+        };
+        Some((
+            stage,
+            format!(
+                "[{label}] Scan cost budget: ${cost:.2}/${limit:.2} spent ({percent:.0}%). \
+             This budget is shared across every agent in the scan; {policy}"
+            ),
+        ))
+    }
+
+    /// Deferred limits are checked before the next paid request.
+    fn settle(
+        &self,
+        state: &Bound<'_, PyAny>,
+        is_root: bool,
+    ) -> PyResult<Option<(&'static str, String)>> {
+        if self.policy == "pause" || self.limit.is_none() {
+            return Ok(None);
+        }
+        let cost = state.call_method0("get_total_llm_cost")?.extract()?;
+        Ok(self.stop_reason(cost, is_root))
+    }
     fn turn_warning(
         &self,
         requests: &Bound<'_, PyAny>,
@@ -232,4 +287,24 @@ fn settlement_distinguishes_deferred_pauses_and_reserve_thresholds() -> PyResult
     assert!(deferred.cost_warning(10., true).is_none());
     assert!(deferred.pause_message(10.).is_some());
     Ok(())
+}
+
+#[test]
+fn notices_follow_policy_and_use_even_rounding() {
+    let budget = CostBudget::new(Some(8.), Some(8), false, "stop").unwrap();
+    let (_, text) = budget.cost_notice(7., false).unwrap();
+    assert!(text.contains("spent (88%)") && text.contains("90%"));
+    assert!(CostBudget::new(Some(8.), None, true, "pause")
+        .unwrap()
+        .cost_notice(8., true)
+        .is_none());
+    Python::attach(|py| {
+        let requests = py
+            .import("builtins")
+            .unwrap()
+            .call_method1("int", (6,))
+            .unwrap();
+        let (_, text) = budget.turn_notice(&requests).unwrap().unwrap();
+        assert!(text.contains("7/8 used (88%)"));
+    });
 }

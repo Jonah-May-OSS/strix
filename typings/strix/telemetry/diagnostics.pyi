@@ -5,6 +5,8 @@ from datetime import datetime
 from typing import Any, Literal, Self
 
 from agents.items import ModelResponse
+from agents.models.interface import Model
+from agents.retry import ModelRetryAdvice, ModelRetryAdviceRequest
 from agents.usage import Usage
 from httpx import AsyncClient, Response
 from openai.types.responses import ResponseCompletedEvent
@@ -160,6 +162,29 @@ def _completed_stream_event(
     model_response: ModelResponse, model_name: object | None
 ) -> ResponseCompletedEvent: ...
 def _completed_metadata(event: object) -> dict[str, Any]: ...
+async def record_http_reply(response: Response) -> None: ...
+def _build_litellm_logger() -> Any: ...
+
+class _LoggingModel:
+    _inner: Model
+    _model_name: str
+    _provider: str | None
+    _host: str | None
+    _route: Route
+    _abandoned_only: bool
+    def __init__(
+        self,
+        inner: Model,
+        *,
+        model_name: str,
+        provider: str | None,
+        base_url: str | None,
+        route: Route = "openai",
+        abandoned_only: bool = False,
+    ) -> None: ...
+    @property
+    def model(self) -> str: ...
+    def get_retry_advice(self, request: ModelRetryAdviceRequest) -> ModelRetryAdvice | None: ...
 
 class _RequestAttempt:
     def __init__(
@@ -171,7 +196,7 @@ class _RequestAttempt:
     ) -> None: ...
     def __enter__(self) -> Self: ...
     def __exit__(self, kind: object, exc: object, traceback: object) -> None: ...
-    def observe(self) -> None: ...
+    def observe(self, event: object = None) -> None: ...
     def finish(
         self, *, response: ModelResponse | None = None, completed: object = None
     ) -> None: ...

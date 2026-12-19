@@ -166,3 +166,56 @@ fn each_delivery_uses_a_snapshot_of_the_sinks() -> PyResult<()> {
         Ok(())
     })
 }
+
+#[test]
+fn logging_model_keeps_only_the_host_and_delegates_advice() -> PyResult<()> {
+    with_log(|py, log| {
+        let inner = py.import("unittest.mock")?.call_method0("Mock")?;
+        let options = PyDict::new(py);
+        options.set_item("provider", "openai")?;
+        options.set_item("model_name", "test")?;
+        for (url, host) in [
+            (
+                Some("https://user:password@example.org/path?secret=private"),
+                "example.org",
+            ),
+            (None, "api.openai.com"),
+        ] {
+            options.set_item("base_url", url)?;
+            let model = log.call_method("RequestLoggingModel", (&inner,), Some(&options))?;
+            assert!(model.getattr("_host")?.eq(host)?);
+            assert!(model.getattr("model")?.eq("test")?);
+            assert!(model.getattr("_inner")?.is(&inner));
+            let advice = model.call_method1("get_retry_advice", ("request",))?;
+            let delegate = inner.getattr("get_retry_advice")?;
+            assert!(advice.is(delegate.getattr("return_value")?));
+            delegate.call_method1("assert_called_with", ("request",))?;
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn sdk_can_recognize_all_async_hooks() -> PyResult<()> {
+    with_log(|py, log| {
+        let logger = log.call_method0("_build_litellm_logger")?;
+        let inspect = py.import("inspect")?;
+        for (hook, arity) in [
+            (log.getattr("record_http_reply")?, 1),
+            (logger.getattr("async_log_success_event")?, 4),
+            (logger.getattr("async_log_failure_event")?, 4),
+        ] {
+            assert!(inspect
+                .call_method1("iscoroutinefunction", (&hook,))?
+                .is_truthy()?);
+            assert_eq!(
+                inspect
+                    .call_method1("signature", (hook,))?
+                    .getattr("parameters")?
+                    .len()?,
+                arity
+            );
+        }
+        Ok(())
+    })
+}

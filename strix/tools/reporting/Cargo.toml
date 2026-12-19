@@ -1,0 +1,20 @@
+[package]
+name = "strix-reporting"
+version = "0.1.0"
+edition = "2021"
+publish = false
+build = "../../bindings.rs"
+
+[lib]
+name = "reporting"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+pyo3 = { workspace = true, features = ["experimental-async"] }
+futures-channel = "0.3"
+
+[dev-dependencies]
+pyo3 = { workspace = true, features = ["auto-initialize"] }
+
+[build-dependencies]
+pyo3-build-config.workspace = true
