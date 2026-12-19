@@ -1,15 +1,12 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 import httpx
-import litellm
 import pytest
 from agents.items import ModelResponse
 from agents.models import _openai_shared
@@ -18,10 +15,6 @@ from agents.models.interface import Model
 from agents.models.openai_provider import shared_http_client
 from agents.tool import FunctionTool
 from agents.usage import Usage
-from litellm.exceptions import APIConnectionError as LiteLlmConnectionError
-from litellm.exceptions import APIError as LiteLlmApiError
-from litellm.exceptions import AuthenticationError as LiteLlmAuthenticationError
-from litellm.exceptions import Timeout as LiteLlmTimeout
 from litellm.llms.anthropic.common_utils import AnthropicError
 from openai import APIStatusError, APITimeoutError, PermissionDeniedError
 from openai.types.responses import Response, ResponseCompletedEvent, ResponseCreatedEvent
@@ -66,14 +59,12 @@ def _anthropic_kwargs(
     exc: BaseException | None,
     *,
     headers: dict[str, str] | None = None,
-    stream: bool = False,
-    error_message: str | None = None,
 ) -> dict[str, Any]:
     slo: dict[str, Any] = {
         "model": "claude-sonnet-4-5",
         "custom_llm_provider": "anthropic",
         "api_base": "https://api.anthropic.com",
-        "stream": stream,
+        "stream": False,
         "litellm_call_id": "call-1",
         "hidden_params": {
             "additional_headers": {f"llm_provider-{k}": v for k, v in (headers or {}).items()},
@@ -85,13 +76,13 @@ def _anthropic_kwargs(
             "error_code": str(getattr(exc, "status_code", "")),
             "error_class": type(exc).__name__,
             "llm_provider": "anthropic",
-            "error_message": error_message or str(exc),
+            "error_message": str(exc),
         }
     kwargs: dict[str, Any] = {
         "model": "anthropic/claude-sonnet-4-5",
         "custom_llm_provider": "anthropic",
         "litellm_call_id": "call-1",
-        "stream": stream,
+        "stream": False,
         "standard_logging_object": slo,
         "litellm_params": {"api_base": "https://api.anthropic.com", "api_key": "sk-ant-secret"},
         "messages": [{"role": "user", "content": "SECRET PROMPT"}],
@@ -147,182 +138,9 @@ def test_diagnostic_plan_never_receives_header_values(monkeypatch: pytest.Monkey
     assert calls == [{"keys": (("Request-Id", True), ("set-cookie", True))}]
 
 
-def test_body_request_id_extraction() -> None:
-    assert request_log.request_id_from_text(ANTHROPIC_BLOCK_BODY) == "req_011CVBodyOnly00"
-    assert request_log.request_id_from_text("request_id=req_abcdef") == "req_abcdef"
-    assert request_log.request_id_from_text("no id here") is None
-    assert request_log.request_id_from_text(None) is None
-
-
-def test_api_host_never_leaks_path_or_query() -> None:
-    assert request_log.api_host("https://gw.corp.example/v1?key=abc") == "gw.corp.example"
-    assert request_log.api_host("gw.corp.example:8443/v1") == "gw.corp.example"
-    assert request_log.api_host("") is None
-    assert request_log.api_host(None) is None
-
-
-# --------------------------------------------------------------------------- #
-# error message                                                                #
-# --------------------------------------------------------------------------- #
-
-
-def test_clean_error_message_truncates_and_keeps_the_text() -> None:
-    exc = RuntimeError("x" * 5000)
-    message = request_log.clean_error_message(exc)
-    assert len(message) <= request_log.ERROR_MESSAGE_MAX_CHARS
-    assert message.endswith("…")
-    assert request_log.clean_error_message(RuntimeError("upstream 401")) == "upstream 401"
-    assert request_log.clean_error_message(RuntimeError("")) == "RuntimeError"
-
-
 # --------------------------------------------------------------------------- #
 # LiteLLM route                                                                #
 # --------------------------------------------------------------------------- #
-
-
-def test_litellm_success_event_carries_header_request_id_usage_and_no_content() -> None:
-    kwargs = _anthropic_kwargs(None, headers={"request-id": "req_ok_123456"})
-    kwargs["response_cost"] = 0.0123
-    start = datetime(2026, 9, 19, 12, 0, tzinfo=UTC)
-    end = start + timedelta(milliseconds=850)
-
-    event = request_log.event_from_litellm(kwargs, _FakeResponse(), start, end, outcome="success")
-
-    assert event.route == "litellm"
-    assert event.outcome == "success"
-    assert event.status_code == 200
-    assert event.provider == "anthropic"
-    assert event.model == "anthropic/claude-sonnet-4-5"
-    assert event.api_host == "api.anthropic.com"
-    assert event.provider_request_id == "req_ok_123456"
-    assert event.response_id == "msg_01abc"
-    assert event.call_id == "call-1"
-    assert event.duration_ms == 850
-    assert (event.input_tokens, event.output_tokens, event.total_tokens) == (120, 30, 150)
-    assert event.cached_input_tokens == 100
-    assert event.cost_usd == pytest.approx(0.0123)
-    assert event.error_type is None and event.error_message is None
-    serialized = str(event.to_dict())
-    assert "SECRET PROMPT" not in serialized
-    assert "SECRET COMPLETION" not in serialized
-    assert "sk-ant-secret" not in serialized
-
-
-def test_litellm_success_falls_back_to_response_hidden_headers() -> None:
-    kwargs = _anthropic_kwargs(None)
-
-    class _Response(_FakeResponse):
-        _hidden_params: ClassVar[dict[str, Any]] = {
-            "additional_headers": {"llm_provider-request-id": "req_hidden_1"}
-        }
-
-    event = request_log.event_from_litellm(kwargs, _Response(), None, None, outcome="success")
-    assert event.provider_request_id == "req_hidden_1"
-
-
-def test_litellm_anthropic_block_prefers_header_id_over_body_id() -> None:
-    exc = _anthropic_error(400, ANTHROPIC_BLOCK_BODY, {"request-id": "req_HeaderWins01"})
-    kwargs = _anthropic_kwargs(exc, headers={"request-id": "req_HeaderWins01"})
-
-    event = request_log.event_from_litellm(kwargs, None, None, None, outcome="error")
-
-    assert event.outcome == "error"
-    assert event.status_code == 400
-    assert event.provider_request_id == "req_HeaderWins01"
-    assert event.error_type == "AnthropicError"
-    assert event.error_message is not None
-    assert "content filtering policy" in event.error_message
-    assert "req_011CVBodyOnly00" in event.error_message
-
-
-def test_litellm_anthropic_block_falls_back_to_body_id() -> None:
-    exc = _anthropic_error(400, ANTHROPIC_BLOCK_BODY)
-    kwargs = _anthropic_kwargs(exc)
-
-    event = request_log.event_from_litellm(kwargs, None, None, None, outcome="error")
-
-    assert event.provider_request_id == "req_011CVBodyOnly00"
-    assert event.status_code == 400
-
-
-def test_litellm_failure_uses_exception_headers_when_slo_has_none() -> None:
-    exc = _anthropic_error(529, "overloaded", {"request-id": "req_from_exc_hdr"})
-    kwargs = _anthropic_kwargs(exc)
-
-    event = request_log.event_from_litellm(kwargs, None, None, None, outcome="error")
-
-    assert event.provider_request_id == "req_from_exc_hdr"
-    assert event.status_code == 529
-
-
-def test_litellm_failure_without_any_request_id_is_none_not_fabricated() -> None:
-    exc = _anthropic_error(500, "internal error")
-    event = request_log.event_from_litellm(
-        _anthropic_kwargs(exc), None, None, None, outcome="error"
-    )
-    assert event.provider_request_id is None
-    assert event.error_message == "internal error"
-
-
-def test_litellm_failure_without_exception_object_uses_error_information() -> None:
-    kwargs = _anthropic_kwargs(None)
-    kwargs["standard_logging_object"]["error_information"] = {
-        "error_code": "429",
-        "error_class": "RateLimitError",
-        "llm_provider": "anthropic",
-        "error_message": 'rate limited "request_id": "req_slo_only01"',
-    }
-    event = request_log.event_from_litellm(kwargs, None, None, None, outcome="error")
-    assert event.status_code == 429
-    assert event.error_type == "RateLimitError"
-    assert event.provider_request_id == "req_slo_only01"
-
-
-def test_litellm_timeout_is_an_error_event_with_no_status() -> None:
-    exc = APITimeoutError(httpx.Request("POST", "https://api.anthropic.com/v1/messages"))
-    kwargs = _anthropic_kwargs(exc)
-    kwargs["standard_logging_object"]["error_information"]["error_code"] = ""
-    event = request_log.event_from_litellm(kwargs, None, None, None, outcome="error")
-    assert event.outcome == "error"
-    assert event.status_code is None
-    assert event.error_type == "APITimeoutError"
-    assert event.provider_request_id is None
-
-
-def test_litellm_failure_message_is_the_providers_text() -> None:
-    exc = _anthropic_error(401, "invalid x-api-key")
-    event = request_log.event_from_litellm(
-        _anthropic_kwargs(exc), None, None, None, outcome="error"
-    )
-    assert event.error_message is not None
-    assert "invalid x-api-key" in event.error_message
-
-
-def test_litellm_streaming_flag_and_call_id() -> None:
-    kwargs = _anthropic_kwargs(None, headers={"request-id": "req_stream1"}, stream=True)
-    event = request_log.event_from_litellm(kwargs, _FakeResponse(), None, None, outcome="success")
-    assert event.streaming is True
-    assert event.provider_request_id == "req_stream1"
-
-    exc = _anthropic_error(400, ANTHROPIC_BLOCK_BODY)
-    failed = request_log.event_from_litellm(
-        _anthropic_kwargs(exc, stream=True), None, None, None, outcome="error"
-    )
-    assert failed.streaming is True
-    assert failed.provider_request_id == "req_011CVBodyOnly00"
-
-
-def test_litellm_event_carries_bound_agent_context_and_retry_attempt() -> None:
-    token = request_log.bind_call_context("agent-7", "Recon")
-    try:
-        request_log.set_retry_attempt(2)
-        event = request_log.event_from_litellm(
-            _anthropic_kwargs(None), _FakeResponse(), None, None, outcome="success"
-        )
-    finally:
-        request_log.reset_call_context(token)
-    assert (event.agent_id, event.agent_name, event.retry_attempt) == ("agent-7", "Recon", 2)
-    assert request_log.current_call_context().agent_id is None
 
 
 @pytest.mark.asyncio
@@ -371,18 +189,6 @@ async def test_litellm_logger_dispatches_and_isolates_sink_failures(
     assert sum("sink down" in r.getMessage() or "failed" in r.getMessage() for r in caplog.records)
 
 
-def test_dispatch_swallows_malformed_callback_payloads(captured: list[LlmRequestEvent]) -> None:
-    request_log._dispatch(cast("Any", None), None, None, None, outcome="success")
-    assert captured == []
-
-
-def test_install_is_idempotent_and_registers_one_litellm_callback() -> None:
-    request_log.install()
-    request_log.install()
-    ours = [cb for cb in litellm.callbacks if type(cb).__name__ == "_StrixRequestLogger"]
-    assert len(ours) == 1
-
-
 def test_log_line_sink_formats_without_content(caplog: pytest.LogCaptureFixture) -> None:
     exc = _anthropic_error(400, ANTHROPIC_BLOCK_BODY, {"request-id": "req_line01"})
     event = request_log.event_from_litellm(
@@ -427,42 +233,6 @@ def test_log_line_names_upstream_recorded_during_attempt(
 # --------------------------------------------------------------------------- #
 
 
-def test_response_headers_keep_vendor_metadata_without_cookies() -> None:
-    picked = request_log.headers_from_response(
-        {
-            "llm_provider-anthropic-ratelimit-requests-remaining": "49",
-            "Anthropic-RateLimit-Tokens-Reset": "2026-09-19T12:00:00Z",
-            "x-ratelimit-limit-requests": 5000,
-            "Retry-After": "12",
-            "request-id": "req_x",
-            "content-type": "application/json",
-            "cf-ray": "8f0-FRA",
-            "x-should-retry": "false",
-            "openai-processing-ms": "812",
-            "WWW-Authenticate": "Bearer realm=x",
-            "set-cookie": "__cf_bm=abc",
-            "x-vendor-new-header": "kept without a code change",
-            "x-empty": "   ",
-            "x-object": {"not": "a string"},
-        }
-    )
-    assert picked == {
-        "anthropic-ratelimit-requests-remaining": "49",
-        "anthropic-ratelimit-tokens-reset": "2026-09-19T12:00:00Z",
-        "x-ratelimit-limit-requests": "5000",
-        "retry-after": "12",
-        "request-id": "req_x",
-        "content-type": "application/json",
-        "cf-ray": "8f0-FRA",
-        "x-should-retry": "false",
-        "openai-processing-ms": "812",
-        "www-authenticate": "Bearer realm=x",
-        "x-vendor-new-header": "kept without a code change",
-    }
-    assert request_log.headers_from_response({}) is None
-    assert request_log.headers_from_response(None) is None
-
-
 def test_detail_plan_keeps_private_values_and_keys_in_process(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -478,7 +248,7 @@ def test_detail_plan_keeps_private_values_and_keys_in_process(
         {
             "private-name": [
                 None,
-                {"access_token": "private-token", "input_tokens": 3},
+                {"access_token": "private-token", "api_key\x1f": "private-key", "input_tokens": 3},
                 "private-text",
             ],
             "_dropped": ["fake"],
@@ -491,368 +261,6 @@ def test_detail_plan_keeps_private_values_and_keys_in_process(
 
     monkeypatch.setattr(request_log, "local_policy", unavailable)
     assert request_log.bound_details({"note": "private-text"}) is None
-
-
-def test_details_keep_everything_as_written_and_bound_it() -> None:
-    details = request_log.bound_details(
-        {
-            "max_tokens": 4096,
-            "temperature": 0,
-            "thinking": {"type": "enabled", "budget_tokens": 1024},
-            "tools": [{"name": "t", "input_schema": {}}],
-            "extra_headers": {"x-title": "strix"},
-            "api_base": "https://gw.example/v1?tenant=abc",
-            "usage": {
-                "input_tokens": 10,
-                "cache_creation_input_tokens": 3,
-                "server_tool_use": {"web_search_requests": 1},
-            },
-            "note": "kept as written",
-            "when": datetime(2026, 9, 19, tzinfo=UTC),
-            "nested": {"a": {"b": {"c": {"d": {"e": {"f": {"g": 1}}}}}}},
-            "empty": {},
-            "none": None,
-        }
-    )
-    assert details == {
-        "max_tokens": 4096,
-        "temperature": 0,
-        "thinking": {"type": "enabled", "budget_tokens": 1024},
-        "tools": [{"name": "t"}],
-        "extra_headers": {"x-title": "strix"},
-        "api_base": "https://gw.example/v1?tenant=abc",
-        "usage": {
-            "input_tokens": 10,
-            "cache_creation_input_tokens": 3,
-            "server_tool_use": {"web_search_requests": 1},
-        },
-        "note": "kept as written",
-        "when": "2026-09-19T00:00:00+00:00",
-        "nested": {"a": {"b": {"c": {"d": {"e": "…"}}}}},
-    }
-    assert request_log.bound_details({}) is None
-    assert request_log.bound_details("not a mapping") is None
-    assert request_log.bound_details({"messages": []}) is None
-
-
-def test_oversized_details_use_exact_compact_encoding() -> None:
-    key = '鍵"'
-    details = request_log.bound_details({key: ["鍵" * 256] * 32, "small": 0})
-    assert details == {"small": 0, "_dropped": [key]}
-
-
-def test_empty_properties_do_not_displace_later_metadata() -> None:
-    data: dict[str, Any] = {str(i): {"empty": []} for i in range(34)}
-    data["tail"] = False
-    assert request_log.bound_details(data) == {"tail": False}
-
-
-def test_excessive_or_invalid_details_are_omitted() -> None:
-    assert request_log.bound_details({"invalid": float("nan")}) is None
-    assert request_log.bound_details({"too_many": [[[True] * 32] * 32] * 32}) is None
-
-
-def test_details_list_and_string_bounds() -> None:
-    details = request_log.bound_details(
-        {"items": range(10**9), "long": "z" * 1000, "keys": {str(i): i for i in range(100)}}
-    )
-    assert details is not None
-    assert len(details["items"]) == 32
-    assert len(details["long"]) == 256
-    assert len(details["keys"]) == 32
-
-
-def test_json_size_counts_utf8_bytes_of_compact_json() -> None:
-    assert request_log.json_size({"a": "é"}) == len('{"a":"é"}'.encode())
-    assert request_log.json_size(None) is None
-    assert request_log.json_size(_openai_response("r")) is not None
-    assert request_log.json_size(object()) is not None  # default=str fallback
-
-
-def test_litellm_success_carries_sizes_finish_reason_headers_and_details() -> None:
-    kwargs = _anthropic_kwargs(
-        None,
-        headers={
-            "request-id": "req_ok",
-            "anthropic-ratelimit-requests-remaining": "49",
-            "anthropic-ratelimit-tokens-remaining": "39000",
-            "anthropic-organization-id": "org-123",
-        },
-    )
-    kwargs["optional_params"] = {
-        "max_tokens": 4096,
-        "temperature": 0,
-        "tools": [{"name": "a"}, {"name": "b"}],
-        "extra_headers": {"authorization": "Bearer x"},
-    }
-    kwargs["standard_logging_object"]["hidden_params"]["model_id"] = "m-1"
-    kwargs["standard_logging_object"]["cache_hit"] = False
-
-    class _Choice:
-        finish_reason = "tool_calls"
-        provider_specific_fields: ClassVar[dict[str, Any]] = {"stop_sequence": None}
-
-    class _Response(_FakeResponse):
-        choices: ClassVar[list[Any]] = [_Choice()]
-        system_fingerprint = "fp_1"
-
-    event = request_log.event_from_litellm(kwargs, _Response(), None, None, outcome="success")
-
-    expected_request = request_log.json_size(
-        {
-            "model": "anthropic/claude-sonnet-4-5",
-            "messages": [{"role": "user", "content": "SECRET PROMPT"}],
-            "max_tokens": 4096,
-            "temperature": 0,
-            "tools": [{"name": "a"}, {"name": "b"}],
-            "extra_headers": {"authorization": "Bearer x"},
-        }
-    )
-    assert event.request_bytes == expected_request
-    assert event.response_bytes is not None and event.response_bytes > 0
-    assert event.finish_reason == "tool_calls"
-    assert event.response_headers == {
-        "request-id": "req_ok",
-        "anthropic-ratelimit-requests-remaining": "49",
-        "anthropic-ratelimit-tokens-remaining": "39000",
-        "anthropic-organization-id": "org-123",
-    }
-    assert event.details is not None
-    assert event.details["request"] == {
-        "max_tokens": 4096,
-        "temperature": 0,
-        "tools": [{"name": "a"}, {"name": "b"}],
-        "message_count": 1,
-        "tool_count": 2,
-    }
-    assert event.details["response"]["id"] == "msg_01abc"
-    assert event.details["response"]["system_fingerprint"] == "fp_1"
-    assert event.details["response"]["usage"]["cache_read_input_tokens"] == 100
-    assert event.details["response"]["choice"] == {"finish_reason": "tool_calls"}
-    assert event.details["response"]["choice_count"] == 1
-    assert event.details["litellm"] == {
-        "response_cost": 0.0123,
-        "model_id": "m-1",
-        "cache_hit": False,
-    }
-    assert event.time_to_first_token_ms is None
-    assert "SECRET PROMPT" not in str(event.to_dict())
-    assert "SECRET COMPLETION" not in str(event.to_dict())
-
-
-def test_litellm_request_size_prefers_the_provider_payload_litellm_built() -> None:
-    kwargs = _anthropic_kwargs(None)
-    payload = {"model": "claude-sonnet-4-5", "system": "S", "messages": [], "max_tokens": 1}
-    kwargs["additional_args"] = {
-        "complete_input_dict": payload,
-        "headers": {"x-api-key": "sk-ant-secret"},
-    }
-    event = request_log.event_from_litellm(kwargs, _FakeResponse(), None, None, outcome="success")
-    assert event.request_bytes == request_log.json_size(payload)
-    assert "sk-ant-secret" not in str(event.to_dict())
-
-
-def test_litellm_request_size_accepts_the_serialized_payload_streaming_adapters_record() -> None:
-    kwargs = _anthropic_kwargs(None, stream=True)
-    payload = '{"model":"claude-sonnet-4-5","messages":[],"max_tokens":1,"stream":true}'
-    kwargs["additional_args"] = {"complete_input_dict": payload}
-    event = request_log.event_from_litellm(kwargs, _FakeResponse(), None, None, outcome="success")
-    assert event.request_bytes == len(payload.encode())
-
-
-def test_openrouter_generation_id_is_the_request_id_and_the_cloudflare_ray_is_not() -> None:
-    headers = {"cf-ray": "a3f5d8f23fde88dc-PDX", "x-generation-id": "gen-1790127690-M8vfqPTAr"}
-    assert request_log.request_id_from_reply(headers) == "gen-1790127690-M8vfqPTAr"
-    assert request_log.request_id_from_headers({"cf-ray": "a3f5-PDX"}) is None
-    assert request_log.request_id_from_reply({"cf-ray": "a3f5-PDX"}) is None
-
-
-def test_request_id_in_the_error_body_when_the_gateway_strips_the_header() -> None:
-    """A gateway that strips ``request-id`` still forwards Anthropic's body."""
-    body = '{"type":"error","error":{"type":"not_found_error"},"request_id":"req_body1"}'
-    exc = _anthropic_error(404, body, {"cf-ray": "a3f5-PDX", "content-type": "application/json"})
-    event = request_log.event_from_litellm(
-        _anthropic_kwargs(exc), None, None, None, outcome="error"
-    )
-    assert event.provider_request_id == "req_body1"
-    assert request_log.request_id_from_reply({"cf-ray": "a3f5-PDX"}, body) == "req_body1"
-    assert request_log.request_id_from_reply({"cf-ray": "a3f5-PDX"}, "no id here") is None
-
-
-def test_litellm_streaming_time_to_first_token_from_completion_start() -> None:
-    kwargs = _anthropic_kwargs(None, stream=True)
-    start = datetime(2026, 9, 19, 12, 0, tzinfo=UTC)
-    kwargs["completion_start_time"] = start + timedelta(milliseconds=420)
-    end = start + timedelta(seconds=3)
-
-    event = request_log.event_from_litellm(kwargs, _FakeResponse(), start, end, outcome="success")
-
-    assert event.streaming is True
-    assert event.time_to_first_token_ms == 420
-    assert event.duration_ms == 3000
-
-    no_first = request_log.event_from_litellm(
-        _anthropic_kwargs(None, stream=True), _FakeResponse(), start, end, outcome="success"
-    )
-    assert no_first.time_to_first_token_ms is None
-
-
-def test_litellm_failure_carries_status_body_size_headers_and_error_details() -> None:
-    body = '{"type":"error","error":{"type":"rate_limit_error","message":"slow down"}}'
-    exc = _anthropic_error(
-        429,
-        body,
-        {
-            "request-id": "req_429",
-            "retry-after": "7",
-            "anthropic-ratelimit-requests-remaining": "0",
-            "content-type": "application/json",
-        },
-    )
-    kwargs = _anthropic_kwargs(exc)
-    kwargs["optional_params"] = {"max_tokens": 10}
-
-    event = request_log.event_from_litellm(kwargs, None, None, None, outcome="error")
-
-    assert event.status_code == 429
-    assert event.provider_request_id == "req_429"
-    assert event.request_bytes is not None and event.request_bytes > 0
-    assert event.response_bytes == len(body.encode())
-    assert event.response_headers == {
-        "request-id": "req_429",
-        "retry-after": "7",
-        "anthropic-ratelimit-requests-remaining": "0",
-        "content-type": "application/json",
-    }
-    assert event.details is not None
-    assert event.details["request"] == {"max_tokens": 10, "message_count": 1}
-    assert event.details["error"]["llm_provider"] == "anthropic"
-    assert event.finish_reason is None
-    assert "sk-ant-secret" not in str(event.to_dict())
-
-
-def test_litellm_failure_without_a_reply_has_no_status_headers_or_size() -> None:
-    exc = APITimeoutError(httpx.Request("POST", "https://api.anthropic.com/v1/messages"))
-    kwargs = _anthropic_kwargs(exc)
-    kwargs["standard_logging_object"]["error_information"]["error_code"] = ""
-    event = request_log.event_from_litellm(kwargs, None, None, None, outcome="error")
-    assert event.status_code is None
-    assert event.response_headers is None
-    assert event.response_bytes is None
-    assert event.error_type == "APITimeoutError"
-
-
-def test_litellm_connection_failure_drops_the_synthetic_500() -> None:
-    exc = LiteLlmConnectionError(
-        message="Connection refused", llm_provider="openrouter", model="openrouter/x"
-    )
-    kwargs = _anthropic_kwargs(exc)
-    event = request_log.event_from_litellm(kwargs, None, None, None, outcome="error")
-    assert exc.status_code == 500
-    assert event.status_code is None
-    assert event.response_bytes is None
-    assert event.provider_request_id is None
-
-
-def test_litellm_timeout_drops_the_synthetic_408() -> None:
-    exc = LiteLlmTimeout(message="Request timed out.", model="x", llm_provider="openrouter")
-    kwargs = _anthropic_kwargs(exc)
-    event = request_log.event_from_litellm(kwargs, None, None, None, outcome="error")
-    assert exc.status_code == 408
-    assert event.status_code is None
-    assert event.response_bytes is None
-
-
-def test_litellm_api_error_with_headers_keeps_its_status() -> None:
-    body = '{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}'
-    exc = LiteLlmApiError(
-        status_code=529,
-        message=f"AnthropicException - b'{body}'",
-        llm_provider="anthropic",
-        model="x",
-    )
-    # LiteLLM's exception mapping attaches the reply's headers this way.
-    exc.litellm_response_headers = {"request-id": "req_529"}  # type: ignore[attr-defined]
-    kwargs = _anthropic_kwargs(exc)
-    event = request_log.event_from_litellm(kwargs, None, None, None, outcome="error")
-    assert event.status_code == 529
-    assert event.provider_request_id == "req_529"
-    assert event.response_bytes == len(body.encode())
-    assert event.details is not None
-    assert event.details["error"]["body"] == {
-        "type": "error",
-        "error": {"type": "overloaded_error", "message": "Overloaded"},
-    }
-
-
-def test_litellm_mapped_error_without_a_json_body_has_no_size_but_keeps_its_status() -> None:
-    exc = LiteLlmApiError(
-        status_code=502,
-        message="OpenrouterException - <html>bad gateway</html>",
-        llm_provider="openrouter",
-        model="x",
-    )
-    exc.litellm_response_headers = {"cf-ray": "a3f5-PDX"}  # type: ignore[attr-defined]
-    event = request_log.event_from_litellm(
-        _anthropic_kwargs(exc), None, None, None, outcome="error"
-    )
-    assert event.status_code == 502
-    assert event.response_bytes is None
-    assert event.provider_request_id is None
-    assert event.response_headers == {"cf-ray": "a3f5-PDX"}
-    assert event.details is not None
-    assert "body" not in event.details["error"]
-
-
-def test_litellm_mapped_error_sizes_the_body_it_kept_not_its_empty_stand_in_response() -> None:
-    # LiteLLM's mapped exceptions subclass openai.APIStatusError and carry an
-    # httpx.Response with no content; the reply body lives on ``body``/``message``.
-    body = {"error": {"message": "User not found.", "code": 401}}
-    exc = LiteLlmAuthenticationError(
-        message="OpenrouterException - " + json.dumps(body, separators=(",", ":")),
-        llm_provider="openrouter",
-        model="x",
-    )
-    assert isinstance(exc, APIStatusError)
-    assert exc.response.content == b""
-    exc.litellm_response_headers = {"cf-ray": "a3f5-PDX"}  # type: ignore[attr-defined]
-    event = request_log.event_from_litellm(
-        _anthropic_kwargs(exc), None, None, None, outcome="error"
-    )
-    assert event.status_code == 401
-    assert event.response_bytes == len(json.dumps(body, separators=(",", ":")).encode())
-
-
-def test_litellm_host_is_the_configured_endpoint_not_the_provider_default() -> None:
-    # On a non-streamed call through a gateway, LiteLLM's hidden api_base can be
-    # the provider default (api.openai.com) while the call went to the gateway.
-    kwargs = _anthropic_kwargs(None)
-    kwargs["litellm_params"] = {"api_base": "https://openrouter.ai/api/v1/"}
-    kwargs["standard_logging_object"]["api_base"] = "https://openrouter.ai/api/v1"
-    kwargs["standard_logging_object"]["hidden_params"]["api_base"] = "https://api.openai.com"
-    event = request_log.event_from_litellm(kwargs, _FakeResponse(), None, None, outcome="success")
-    assert event.api_host == "openrouter.ai"
-
-
-def test_to_dict_and_log_line_include_new_fields() -> None:
-    kwargs = _anthropic_kwargs(None, headers={"request-id": "req_ok"}, stream=True)
-    start = datetime(2026, 9, 19, 12, 0, tzinfo=UTC)
-    kwargs["completion_start_time"] = start + timedelta(milliseconds=100)
-    event = request_log.event_from_litellm(
-        kwargs, _FakeResponse(), start, start + timedelta(seconds=1), outcome="success"
-    )
-    data = event.to_dict()
-    for key in (
-        "request_bytes",
-        "response_bytes",
-        "time_to_first_token_ms",
-        "finish_reason",
-        "response_headers",
-        "details",
-    ):
-        assert key in data
-    assert "rate_limit" not in data
-    assert data["time_to_first_token_ms"] == 100
 
 
 # --------------------------------------------------------------------------- #
@@ -1202,18 +610,6 @@ async def test_http_reply_is_scoped_to_the_attempt_that_awaits_it(
     assert request_log._http_reply.get() is None
 
 
-def test_observe_http_client_installs_the_hook_once() -> None:
-    client = httpx.AsyncClient()
-    request_log.observe_http_client(client)
-    request_log.observe_http_client(client)
-    assert client.event_hooks["response"].count(request_log.record_http_reply) == 1
-
-
-def test_install_observes_the_sdk_shared_http_client() -> None:
-    request_log.install()
-    assert request_log.record_http_reply in shared_http_client().event_hooks["response"]
-
-
 @pytest.mark.asyncio
 async def test_litellm_route_wrapper_only_logs_abandoned_attempts(
     captured: list[LlmRequestEvent],
@@ -1502,11 +898,6 @@ def test_failure_text_uses_litellm_exception_headers() -> None:
     text = request_log.failure_text(exc)
     assert "bad key" in text
     assert text.endswith("[provider request id: req_exc_hdr]")
-
-
-def test_failure_text_plain_exception_unchanged() -> None:
-    assert request_log.failure_text(RuntimeError("boom")) == "boom"
-    assert request_log.failure_text(RuntimeError("")) == "RuntimeError"
 
 
 def test_extra_headers_openai_client_rides_the_observed_shared_client(

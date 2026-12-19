@@ -46,14 +46,14 @@ pie title Challenge Outcomes (104 Total)
 ## Local reporting performance
 
 Set `STRIX_REPORT_BIN` to the absolute path of the matching release reporter
-and `STRIX_TELEMETRY=0`. Run
-`uv run --frozen pytest -q -s tests/test_reporting_performance.py`
+and `STRIX_TELEMETRY=0`. Use the [native test environment](../reporting/README.md)
+and run `cargo test --locked --manifest-path strix/Cargo.toml -p strix-report-bindings --test offline startup:: -- --nocapture`
 on Linux, Windows or macOS.
 
-Each check starts three fresh interpreters and takes the median time from
-just before imports through completion. The memory budget applies to the
-Python host alone. It uses Linux VmHWM, Windows PeakWorkingSetSize or
-macOS ru_maxrss. Separate process-tree measurements appear in the
+Each check starts three fresh processes with embedded Python and takes the
+median time from just before imports through completion. The memory budget
+covers the host process using Windows PeakWorkingSetSize or Unix ru_maxrss.
+Separate process-tree measurements appear in the
 [offline benchmark](rust-report/README.md).
 
 | Operation | Time budget | Host peak memory budget |

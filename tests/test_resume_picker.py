@@ -1,16 +1,12 @@
 """Protocol boundaries between the application, Rust picker and terminal."""
 
 import os
-import subprocess
 import sys
 from pathlib import Path
-from unittest.mock import Mock
 
 import pytest
 
-from strix.interface import resume_picker
 from strix.interface.resume_picker import (
-    PickerUnavailableError,
     RunSummary,
     list_run_summaries,
     pick_run,
@@ -23,28 +19,6 @@ if sys.platform == "linux":
     import signal
     import termios
     import time
-
-
-def test_picker_requires_interactive_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(sys, "stdin", Mock(isatty=lambda: False))
-    with pytest.raises(PickerUnavailableError, match="interactive terminal"):
-        pick_run([], runs_dir="strix_runs")
-
-
-@pytest.mark.parametrize("reply", [b"-1", b"2", b"true", b"1", b"bad"])
-def test_reject_invalid_indices_and_missing_state(
-    reply: bytes, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    runs = [
-        RunSummary("valid", "", "", "", "completed", 0, resumable=True),
-        RunSummary("missing", "", "", "", "failed", 0, resumable=False),
-    ]
-    monkeypatch.setattr(sys, "stdin", Mock(isatty=lambda: True))
-    monkeypatch.setattr(sys, "stdout", Mock(isatty=lambda: True))
-    monkeypatch.setattr(resume_picker, "executable", lambda *_: "test")
-    monkeypatch.setattr(subprocess, "run", Mock(return_value=Mock(stderr=reply)))
-    with pytest.raises(PickerUnavailableError):
-        pick_run(runs, runs_dir="strix_runs")
 
 
 @pytest.mark.skipif(

@@ -3,26 +3,24 @@ name = "strix-report-bindings"
 version = "0.1.0"
 edition = "2021"
 publish = false
+build = "../bindings.rs"
 
 [lib]
 name = "report"
 crate-type = ["cdylib", "rlib"]
 
-[profile.release]
-strip = true
-
 [dependencies]
-pyo3 = { version = "0.27.2", features = ["abi3-py312", "experimental-async"] }
+pyo3 = { workspace = true, features = ["experimental-async"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 sha2 = "0.10"
 futures-channel = "0.3"
 
 [dev-dependencies]
-pyo3 = { version = "0.27.2", features = ["auto-initialize"] }
+pyo3 = { workspace = true, features = ["auto-initialize"] }
 tempfile = "3"
 
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "0.61", features = ["Win32_System_ProcessStatus", "Win32_System_Threading"] }
 
 [build-dependencies]
-pyo3-build-config = "0.27.2"
+pyo3-build-config.workspace = true

@@ -1,0 +1,62 @@
+[package]
+name = "strix-package"
+version = "0.1.0"
+edition = "2021"
+publish = false
+build = "bindings.rs"
+
+[lib]
+name = "strix"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+pyo3.workspace = true
+
+[dev-dependencies]
+pyo3 = { workspace = true, features = ["auto-initialize"] }
+
+[build-dependencies]
+pyo3-build-config.workspace = true
+
+[workspace]
+resolver = "2"
+members = [
+    ".",
+    "config/settings",
+    "runtime/status",
+    "tools/mcp",
+    "tools/wait_for_user",
+    "report",
+    "telemetry",
+    "llm",
+    "tools/nullish",
+    "interface/terminal_text",
+    "interface",
+    "interface/viewer",
+    "interface/cloud/render",
+    "interface/cloud/arguments",
+    "interface/cloud/payment_proxy",
+    "interface/auth_cli",
+    "interface/platform_cli",
+    "interface/cloud/billing",
+    "interface/cloud/session",
+    "interface/cloud/workspaces",
+    "interface/tui/approval_history",
+    "interface/resume_picker",
+    "interface/viewer/native",
+    "interface/tui",
+    "interface/tui/backend",
+    "interface/tui/live_view",
+    "core/paths",
+    "utils/resource_paths",
+    "utils/local_policy",
+    "config/loader",
+    "config",
+]
+
+[workspace.dependencies]
+pyo3 = { version = "0.27.2", features = ["abi3-py312"] }
+pyo3-build-config = "0.27.2"
+
+[profile.release]
+strip = true

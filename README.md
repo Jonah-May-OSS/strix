@@ -71,7 +71,7 @@ export STRIX_REPORT_BIN="$PWD/reporting/target/release/strix-report"
 uv run strix report summary reporting/example.json
 ```
 
-The editable install compiles the Rust extensions in `strix/report` and `strix/telemetry`. After changing the bindings, run `uv sync --frozen --reinstall-package strix-agent` to rebuild them. See the [report package tests](reporting/README.md#report-package-tests) for verification commands.
+The editable install builds the Rust extensions under `strix/report`, `strix/telemetry` and `strix/interface`, including the sign-in, workspace, billing and saved-history modules. After changing the bindings, run `uv sync --frozen --reinstall-package strix-agent` to rebuild them. See the [report package tests](reporting/README.md#report-package-tests) for verification commands.
 
 On Windows, run the same build commands in a developer shell and replace the `export` line with the following PowerShell command.
 

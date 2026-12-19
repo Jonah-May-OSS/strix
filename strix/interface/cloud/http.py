@@ -12,11 +12,17 @@ from urllib.parse import SplitResult, urlsplit
 import requests
 
 from strix.config import load_settings
+from strix.interface import display
 from strix.interface.platform_cli import read_record
 
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+
+payment_required_error = display.payment_required_error
+topup_next_step = display.topup_next_step
+topup_url = display.topup_url
 
 
 _DEFAULT_TIMEOUT_S = 120
@@ -371,38 +377,3 @@ def check(response: requests.Response) -> Any:
     if response.status_code in (401, 403):
         raise CloudError(message, exit_code=EXIT_AUTH, payload=data)
     raise CloudError(message, exit_code=EXIT_ERROR, payload=data)
-
-
-def topup_url() -> str:
-    return f"{app_url()}/settings/billing"
-
-
-def topup_next_step(url: str | None = None) -> str:
-    return (
-        f"Buy credits with `{TOPUP_COMMAND}` or at {url or topup_url()}. "
-        f"Run `{BALANCE_COMMAND}` to see the balance. Then retry this command."
-    )
-
-
-def payment_required_error(data: Any, *, detail: str = "") -> CloudError:
-    """Build the error for an exhausted credit balance.
-
-    The platform sends the recovery instruction in `hint` and repeats it inside
-    `detail`. The CLI shows the instruction once, on its own line, and adds its
-    own instruction when the platform sends none.
-    """
-    server_hint = ""
-    server_url: str | None = None
-    if isinstance(data, dict):
-        raw = cast("dict[str, Any]", data)
-        server_hint = str(raw.get("hint") or "").strip()
-        raw_url = raw.get("topup_url")
-        if isinstance(raw_url, str) and raw_url.startswith("https://"):
-            server_url = raw_url
-    message = detail.strip()
-    if server_hint and message.endswith(server_hint):
-        message = message[: -len(server_hint)].strip()
-    if not message:
-        message = "Not enough credits to run this command."
-    next_step = server_hint or topup_next_step(server_url)
-    return CloudError(message, exit_code=EXIT_PAYMENT, payload=data, next_step=next_step)

@@ -16,6 +16,7 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
 import strix.interface.cloud.http as http  # noqa: PLR0402
+from strix.interface.display import _format_mib
 
 
 if TYPE_CHECKING:
@@ -241,10 +242,6 @@ def prepare_source(
 
 
 _LARGEST_FILES_SHOWN = 5
-
-
-def _format_mib(size: int) -> str:
-    return f"{size / (1024 * 1024):.1f} MiB"
 
 
 def _archive_too_large_error(manifest: SourceManifest, archive_bytes: int) -> http.CloudError:

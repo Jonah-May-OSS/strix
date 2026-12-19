@@ -5,25 +5,22 @@ import signal
 import sys
 import threading
 import time
+from functools import partial
 from typing import Any
 
 from rich.console import Console
 from rich.live import Live
 from rich.panel import Panel
-from rich.text import Text
 
 from strix.config import load_settings
 from strix.config.settings import DEFAULT_MAX_TURNS
 from strix.core.agents import AgentCoordinator
 from strix.core.runner import run_strix_scan
+from strix.interface.display import display_finding, display_startup, live_status, summary_panel
 from strix.report.state import ReportState, set_global_report_state
 from strix.runtime import session_manager
 
-from .utils import (
-    build_live_stats_text,
-    format_vulnerability_report,
-    read_workspace_files,
-)
+from .utils import read_workspace_files
 
 
 logger = logging.getLogger(__name__)
@@ -41,47 +38,7 @@ def _resolve_sandbox_image() -> str:
 async def run_cli(args: Any) -> None:  # noqa: PLR0915
     console = Console()
 
-    start_text = Text()
-    start_text.append("Penetration test initiated", style="bold #22c55e")
-
-    target_text = Text()
-    target_text.append("Target", style="dim")
-    target_text.append("  ")
-    if len(args.targets_info) == 1:
-        target_text.append(args.targets_info[0]["original"], style="bold white")
-    else:
-        target_text.append(f"{len(args.targets_info)} targets", style="bold white")
-        for target_info in args.targets_info:
-            target_text.append("\n        ")
-            target_text.append(target_info["original"], style="white")
-
-    results_text = Text()
-    results_text.append("Output", style="dim")
-    results_text.append("  ")
-    results_text.append(f"strix_runs/{args.run_name}", style="#60a5fa")
-
-    note_text = Text()
-    note_text.append("\n\n", style="dim")
-    note_text.append("Vulnerabilities will be displayed in real-time.", style="dim")
-
-    startup_panel = Panel(
-        Text.assemble(
-            start_text,
-            "\n\n",
-            target_text,
-            "\n",
-            results_text,
-            note_text,
-        ),
-        title="[bold white]STRIX",
-        title_align="left",
-        border_style="#22c55e",
-        padding=(1, 2),
-    )
-
-    console.print("\n")
-    console.print(startup_panel)
-    console.print()
+    display_startup(console, args)
 
     scan_mode = getattr(args, "scan_mode", "deep")
 
@@ -106,49 +63,9 @@ async def run_cli(args: Any) -> None:  # noqa: PLR0915
     report_state.set_scan_config(scan_config)
     report_state.save_run_data()
 
-    def display_vulnerability(report: dict[str, Any], *, updated: bool = False) -> None:
-        report_id = report.get("id", "unknown")
-
-        vuln_text = format_vulnerability_report(report)
-
-        suffix = " (updated)" if updated else ""
-        vuln_panel = Panel(
-            vuln_text,
-            title=f"[bold red]{report_id.upper()}{suffix}",
-            title_align="left",
-            border_style="red",
-            padding=(1, 2),
-        )
-
-        console.print(vuln_panel)
-        console.print()
-
-    def display_vulnerability_deleted(report: dict[str, Any]) -> None:
-        report_id = str(report.get("id", "unknown"))
-        deletion = report.get("deletion")
-        deletion = deletion if isinstance(deletion, dict) else {}
-        deleted_by = deletion.get("agent_name") or deletion.get("agent_id") or "agent"
-        text = Text()
-        text.append("Withdrawn: ", style="bold")
-        text.append(f"{report.get('title', '')}\n\n")
-        text.append(f"Deleted by {deleted_by}. ", style="dim")
-        text.append(str(deletion.get("reason") or ""))
-        console.print(
-            Panel(
-                text,
-                title=f"[bold yellow]{report_id.upper()} (withdrawn)",
-                title_align="left",
-                border_style="yellow",
-                padding=(1, 2),
-            )
-        )
-        console.print()
-
-    report_state.vulnerability_found_callback = display_vulnerability
-    report_state.vulnerability_updated_callback = lambda report: display_vulnerability(
-        report, updated=True
-    )
-    report_state.vulnerability_deleted_callback = display_vulnerability_deleted
+    report_state.vulnerability_found_callback = partial(display_finding, console)
+    report_state.vulnerability_updated_callback = partial(display_finding, console, updated=True)
+    report_state.vulnerability_deleted_callback = partial(display_finding, console, withdrawn=True)
 
     def cleanup_on_exit() -> None:
         report_state.cleanup()
@@ -181,33 +98,7 @@ async def run_cli(args: Any) -> None:  # noqa: PLR0915
     )
 
     def create_live_status() -> Panel:
-        status_text = Text()
-        if coordinator.pause_reason is not None:
-            status_text.append(
-                "Paused: the LLM provider account is out of quota or credits",
-                style="bold #f59e0b",
-            )
-            status_text.append("\n\n")
-            if coordinator.pause_detail:
-                status_text.append(coordinator.pause_detail[:300], style="dim")
-                status_text.append("\n\n")
-            status_text.append(pause_notice, style="dim")
-            status_text.append("\n\n")
-        else:
-            status_text.append("Penetration test in progress", style="bold #22c55e")
-            status_text.append("\n\n")
-
-        stats_text = build_live_stats_text(report_state, startup_phase=startup_phase[0])
-        if stats_text:
-            status_text.append(stats_text)
-
-        return Panel(
-            status_text,
-            title="[bold white]STRIX",
-            title_align="left",
-            border_style="#22c55e",
-            padding=(1, 2),
-        )
+        return live_status(coordinator, report_state, startup_phase[0], pause_notice)
 
     def _note_startup_phase(phase: str) -> None:
         startup_phase[:] = [phase]
@@ -274,20 +165,5 @@ async def run_cli(args: Any) -> None:  # noqa: PLR0915
     if report_state.final_scan_result:
         console.print()
 
-        final_report_text = Text()
-        final_report_text.append("Penetration test summary", style="bold #60a5fa")
-
-        final_report_panel = Panel(
-            Text.assemble(
-                final_report_text,
-                "\n\n",
-                report_state.final_scan_result,
-            ),
-            title="[bold white]STRIX",
-            title_align="left",
-            border_style="#60a5fa",
-            padding=(1, 2),
-        )
-
-        console.print(final_report_panel)
+        console.print(summary_panel(report_state.final_scan_result))
         console.print()

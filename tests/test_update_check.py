@@ -7,8 +7,10 @@ from pathlib import Path
 
 import pytest
 from rich.console import Console
+from rich.prompt import Prompt
 
 from strix.interface import update_check
+from strix.interface.viewer.native import run_native
 from strix.utils import local_policy
 
 
@@ -27,11 +29,10 @@ def test_notify_update_uses_one_worker(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(update_check, "is_binary_install", lambda: False)
     monkeypatch.setattr(sys, "prefix", "/home/me/uv/tools/strix")
     calls: list[str] = []
-    invoke = update_check.run_native
 
     def worker(command: list[str], data: bytes, *, timeout: int) -> bytes:
         calls.append(json.loads(data)["operation"])
-        return invoke(command, data, timeout=timeout)
+        return run_native(command, data, timeout=timeout)
 
     monkeypatch.setattr(update_check, "run_native", worker)
     output = io.StringIO()
@@ -48,7 +49,7 @@ def test_interactive_notice(monkeypatch: pytest.MonkeyPatch, choice: str) -> Non
     monkeypatch.setattr(update_check, "is_binary_install", lambda: True)
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
-    monkeypatch.setattr(update_check.Prompt, "ask", lambda *_args, **_kwargs: choice)
+    monkeypatch.setattr(Prompt, "ask", lambda *_args, **_kwargs: choice)
     installs: list[str] = []
 
     def install(_console: Console, version: str) -> bool:

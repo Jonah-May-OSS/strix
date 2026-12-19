@@ -54,12 +54,10 @@ jobs:
           export PYO3_PYTHON="$PWD/.venv/bin/python"
           export PYTHONPATH="$PWD:$("$PYO3_PYTHON" -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
           export CARGO_TARGET_DIR="$PWD/reporting/target/bindings"
-          for package in report telemetry; do
-            manifest="strix/$package/Cargo.toml"
-            cargo fmt --manifest-path "$manifest" --check
-            cargo clippy --manifest-path "$manifest" --locked --all-targets -- -D warnings
-            cargo test --manifest-path "$manifest" --locked -- --test-threads=1
-          done
+          manifest=strix/Cargo.toml
+          cargo fmt --manifest-path "$manifest" --all --check
+          cargo clippy --manifest-path "$manifest" --workspace --locked --all-targets -- -D warnings
+          cargo test --manifest-path "$manifest" --workspace --locked -- --test-threads=1
       - run: STRIX_REPORT_BIN="$PWD/reporting/target/debug/strix-report" uv run --frozen pytest -q
 
   standalone-report:
@@ -141,6 +139,19 @@ jobs:
           assert "strix/bin/strix-report" in names, names
           assert [n for n in names if n.startswith("strix/report/")] == ["strix/report/__init__.abi3.so"]
           assert [n for n in names if n.startswith("strix/telemetry/")] == ["strix/telemetry/__init__.abi3.so"]
+          assert [n for n in names if n.startswith("strix/interface/terminal_text/")] == ["strix/interface/terminal_text/__init__.abi3.so"]
+          import tomllib
+          from pathlib import Path
+          for package in tomllib.loads(Path("strix/Cargo.toml").read_text())["workspace"]["members"]:
+              base = (Path("strix") / package).as_posix()
+              assert f"{base}/__init__.abi3.so" in names
+              assert f"{base}/__init__.py" not in names
+              assert f"{base}.py" not in names
+          assert not any(n.startswith("strix/") and n.endswith((".rs", "Cargo.lock", "Cargo.toml", "/.gitignore")) for n in names)
+          for module in ("protocol", "projection", "live_view"):
+              assert f"strix/interface/tui/backend/{module}.py" not in names
+          assert "strix/llm/context_budget.py" not in names
+          assert "strix/llm/provider_errors.py" not in names
           assert "strix/bin/DEJAVU-LICENSE.txt" in names, names
           assert not any(name.startswith("strix/interface/viewer/static/") for name in names)
           assert not any(name.startswith("strix/interface/viewer/frontend/") for name in names)
@@ -161,6 +172,41 @@ jobs:
         run: |
           cd /tmp
           strix-smoke/bin/python - <<'PY'
+          from strix.interface.url_safety import is_safe_web_url
+          from strix.interface.viewer.session import start
+          from strix.interface.cloud.render import json_mode
+          from strix.interface import auth_cli, platform_cli
+          from strix.interface.cloud import billing, session, workspaces
+          from strix.config import loader
+          from strix.core import paths
+          from strix.utils import local_policy, resource_paths
+          from strix import llm
+          from strix.llm.context_budget import count_tokens
+          from strix.llm.provider_errors import classify_provider_failure
+          from strix.tools import nullish
+          assert count_tokens("sample", "") == 0
+          assert classify_provider_failure(ValueError("out of credits")) == "provider_quota"
+          assert nullish.clean_optional(" None ") is None
+          for module in (llm, nullish, loader, paths, local_policy, resource_paths):
+              assert module.__file__.endswith(".abi3.so")
+          from strix.interface import resume_picker, tui
+          from strix.interface.tui import approval_history, backend, live_view
+          from strix.interface.tui.backend import projection, protocol
+          from strix.interface.tui.backend.live_view import TuiLiveView
+          assert issubclass(TuiLiveView, live_view.TuiLiveView)
+          assert projection.PROTOCOL_VERSION == protocol.PROTOCOL_VERSION
+          from strix.interface.viewer import native
+          for module in (auth_cli, platform_cli, billing, session, workspaces, approval_history,
+                         resume_picker, tui, backend, native, live_view):
+              assert module.__file__.endswith(".abi3.so")
+          from strix.interface.cloud.arguments import CloudArgumentParser
+          from strix.interface.cloud.payment_proxy import WalletUpstreamResponse
+          assert CloudArgumentParser(prog="smoke").prog == "smoke"
+          assert WalletUpstreamResponse(200, b"ok").body == b"ok"
+          assert json_mode(flag=True)
+          assert callable(start) and not is_safe_web_url("javascript:alert(1)")
+          from strix.interface.terminal_text import sanitize_terminal_text
+          assert sanitize_terminal_text("a\x1b") == r"a\x1b"
           from strix.telemetry import posthog
           assert posthog.destination == "posthog"
           from strix.report import ReportState

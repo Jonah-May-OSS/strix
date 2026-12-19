@@ -24,6 +24,8 @@ from typing import Any
 from rich.console import Console
 from rich.prompt import Prompt
 
+from strix import interface
+from strix.interface import display
 from strix.interface.viewer.native import executable, run_native
 from strix.telemetry._common import get_version
 from strix.utils.local_policy import process_environment
@@ -36,15 +38,13 @@ _CACHE_PATH = Path.home() / ".strix" / "update-check.json"
 _background_thread: threading.Thread | None = None
 
 
-def _is_disabled() -> bool:
-    return bool(os.environ.get("STRIX_NO_UPDATE_CHECK")) or any(
-        os.environ.get(key)
-        for key in ("CI", "GITHUB_ACTIONS", "GITLAB_CI", "JENKINS_URL", "BUILDKITE", "CIRCLECI")
-    )
+_is_disabled = interface.notifications_disabled
+get_available_update = interface.get_available_update
+_show_notice = interface.show_notice
+notify_update = interface.notify_update
 
 
-def is_binary_install() -> bool:
-    return bool(getattr(sys, "frozen", False))
+is_binary_install = display.is_binary_install
 
 
 @lru_cache(maxsize=1)
@@ -55,13 +55,8 @@ def _installation(binary: bool, prefix: str) -> tuple[str, dict[str, str]]:
     return result["method"], result["commands"]
 
 
-def get_install_method() -> str:
-    return _installation(is_binary_install(), sys.prefix)[0]
-
-
-def get_upgrade_command(method: str | None = None) -> str:
-    detected, commands = _installation(is_binary_install(), sys.prefix)
-    return commands[method or detected]
+get_install_method = display.get_install_method
+get_upgrade_command = display.get_upgrade_command
 
 
 _cache_lock = threading.Lock()
@@ -134,35 +129,6 @@ def start_background_check() -> None:
         return
     _background_thread = threading.Thread(target=_refresh_cache, daemon=True)
     _background_thread.start()
-
-
-def _cached_update(operation: str, **fields: object) -> dict[str, Any]:
-    if _is_disabled():
-        return {}
-    if _background_thread is not None:
-        _background_thread.join(timeout=0.2)
-    return _cache(operation, current=get_version(), **fields)
-
-
-def get_available_update(*, respect_skip: bool = True) -> str | None:
-    latest = _cached_update("status", respect_skip=respect_skip).get("available")
-    return latest if isinstance(latest, str) else None
-
-
-def _show_notice(console: Console, *, interactive: bool) -> dict[str, Any]:
-    plan = _cached_update(
-        "notice",
-        binary=is_binary_install(),
-        prefix=sys.prefix,
-        interactive=interactive,
-    )
-    for line in plan.get("lines", []):
-        console.print(line)
-    return plan
-
-
-def notify_update(console: Console) -> None:
-    _show_notice(console, interactive=False)
 
 
 def run_package_upgrade(console: Console, method: str) -> bool:

@@ -39,6 +39,7 @@ from openai.types.responses import (
 from openai.types.responses.response_usage import ResponseUsage
 from openai.types.shared import Reasoning
 
+from strix import config
 from strix.agents.prompt import CACHE_POINT
 from strix.config import codex
 from strix.config.loader import load_settings
@@ -48,6 +49,14 @@ from strix.config.tool_call_limits import TurnToolCallLimiter
 from strix.llm import request_log
 from strix.llm.provider_errors import ProviderFailure, classify_provider_failure
 
+
+_bare_openai_name = config._bare_openai_name
+_credentials_route = config._credentials_route
+is_bedrock_route = config.is_bedrock_route
+is_claude_model = config.is_claude_model
+is_openrouter_model = config.is_openrouter_model
+is_vercel_ai_gateway_model = config.is_vercel_ai_gateway_model
+request_timeout_extra_args = config.request_timeout_extra_args
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -66,13 +75,6 @@ if TYPE_CHECKING:
 
 
 logger = logging.getLogger(__name__)
-
-
-def request_timeout_extra_args(timeout_s: float | None) -> dict[str, float] | None:
-    """Per-request model timeout; a plain float so ``ModelSettings.to_json_dict()`` stays serializable."""  # noqa: E501
-    if not timeout_s or timeout_s <= 0:
-        return None
-    return {"timeout": timeout_s}
 
 
 def provider_quota_pause(error: BaseException) -> ProviderFailure | None:
@@ -810,16 +812,6 @@ def provider_for_model(model_name: str, settings: Settings) -> StrixProvider:
     return StrixProvider(use_responses=resolve_api_type(model_name, settings) == "responses")
 
 
-def _credentials_route(model_name: str) -> str:
-    """The provider whose credentials the model uses, under any SDK adapter prefix."""
-    name = model_name.strip().lower()
-    adapter, sep, rest = name.partition("/")
-    if sep and adapter in {"litellm", "any-llm"}:
-        name = rest
-    prefix, _, rest = name.partition("/")
-    return prefix if rest else "openai"
-
-
 def _mirror_api_key_to_provider_env(model_name: str | None, api_key: str) -> None:
     if not model_name:
         return
@@ -959,14 +951,6 @@ OPENROUTER_ATTRIBUTION_HEADERS = {
 }
 
 
-def is_openrouter_model(model_name: str | None) -> bool:
-    return bool(model_name) and "openrouter/" in (model_name or "").strip().lower()
-
-
-def is_vercel_ai_gateway_model(model_name: str | None) -> bool:
-    return (model_name or "").strip().lower().startswith("vercel_ai_gateway/")
-
-
 def attribution_headers(model_name: str | None) -> dict[str, str]:
     if is_openrouter_model(model_name):
         return OPENROUTER_ATTRIBUTION_HEADERS
@@ -1092,14 +1076,6 @@ def model_supports_images(model_name: str) -> bool:
     return entry is None or bool(entry.get("supports_vision"))
 
 
-def _bare_openai_name(model_name: str) -> str:
-    name = model_name.strip().lower()
-    for prefix in ("litellm/", "any-llm/", "openai/"):
-        if name.startswith(prefix):
-            return name[len(prefix) :]
-    return name
-
-
 def _catalog_entry(model_name: str) -> dict[str, Any] | None:
     """LiteLLM's cost-map entry for the model, looked up as it would route it."""
     import litellm
@@ -1125,10 +1101,6 @@ _ANTHROPIC_MODEL_MARKERS = ("anthropic", "claude", "sonnet", "opus", "haiku")
 _AZURE_HOST_SUFFIXES = (".openai.azure.com", ".services.ai.azure.com", ".models.ai.azure.com")
 
 
-def is_claude_model(model_name: str) -> bool:
-    return "claude" in (model_name or "").strip().lower()
-
-
 def routes_through_litellm(model_name: str | None) -> bool:
     """Whether :class:`StrixProvider` sends this model through LiteLLM.
 
@@ -1143,11 +1115,6 @@ def routes_through_litellm(model_name: str | None) -> bool:
         return False
     prefix, _, rest = name.partition("/")
     return bool(rest) and prefix.lower() not in {"openai", "any-llm"}
-
-
-def is_bedrock_route(model_name: str) -> bool:
-    name = (model_name or "").strip().lower()
-    return name.startswith("bedrock/") or "anthropic." in name
 
 
 def _prompt_cache_name_candidates(model_name: str) -> list[str]:

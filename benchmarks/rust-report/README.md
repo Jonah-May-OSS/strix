@@ -573,3 +573,113 @@ Rust extension and pipe round trip.
 These rows leave all classes unmatched, which requires checking the full
 ledger. Results may differ when matches occur early. The empty case pays
 for one worker exchange.
+
+## Terminal text
+
+On Windows with CPython 3.14, the Python adapter at `f9c1b496` and the release
+extension produced identical strings. Timings are median microseconds per call
+over seven alternating batches after warmup. The two label tests used 50,000
+calls per batch. The session test used 100 renders per batch, including a fresh
+100-column Rich console writing to memory, two granted scopes and a ceiling of
+three. The baseline reused its worker and cached escape table.
+
+| Operation | Python adapter | Rust extension |
+| --- | ---: | ---: |
+| Plain ASCII workspace label | 0.496 | 0.105 |
+| Arabic text with escape and direction override | 0.591 | 0.548 |
+| Session with scope lists | 961.440 | 640.295 |
+
+## Interface display
+
+On Windows with CPython 3.14, the release bindings and the Python adapters
+from `d2ebc591` produced identical results for the two examples below. Each
+number is the median time per call in microseconds over seven alternating
+batches after warmup.
+
+| Operation | Python adapter | Rust extension |
+| --- | ---: | ---: |
+| Check `https://public.example/path` (1,000 calls per batch) | 10,479.682 | 0.308 |
+| Display ten name/ID rows (20 calls per batch) | 1,966.485 | 1,964.300 |
+
+The old URL check started the local policy executable on every call. The
+extension uses the same Rust rules in process. The table test used a new
+120-column Rich console writing to memory for each call and a warm display
+worker. Its timings were effectively unchanged.
+
+## Saved report reader
+
+On Windows with CPython 3.14, a cached first-page request for a saved report
+with one finding took 655.06 µs with the Python reader at `365f3fdb` and
+617.57 µs with the release Rust binding. These are medians of seven alternating
+batches of 100 requests. Both readers shared a warmed viewer-pages pipe so
+the worker's validator and response bytes could be compared directly. Both
+matched. The timing includes local pipe I/O.
+
+## Cloud argument errors and wallet bridge
+
+On Windows with CPython 3.14, the Python modules at `d34834fc` and the
+release Rust bindings produced matching usage errors and receipt bytes.
+The figures below are medians of seven alternating batches after warmup.
+
+| Operation | Python | Rust binding |
+| --- | ---: | ---: |
+| Construct a parser and reject an unknown flag (200 per batch) | 394.59 µs | 399.01 µs |
+| Start a loopback bridge, send one local request and close (5 per batch) | 46.08 ms | 43.52 ms |
+
+The bridge used the real local worker with a mocked upstream returning a
+fixed JSON response. No wallet client or external payment service was used.
+The measurements include process startup and are not estimates of payment
+latency.
+
+## Sign-in, billing, session and saved history
+
+These Windows CPython 3.14 microbenchmarks compare the Python modules at
+`52869ae1` with release PyO3 extensions. Each value is the median in
+microseconds per call over seven alternating batches after warmup. The
+harness redirected stdout to a fresh in-memory stream for each call and
+compared both the returned values and the printed output.
+
+| Operation | Calls per batch | Python | Rust binding |
+| --- | ---: | ---: | ---: |
+| Subscription help | 50 | 222.50 | 220.61 |
+| Select a workspace by name at login | 500 | 9.05 | 9.11 |
+| Describe a five-credit purchase | 2,000 | 0.86 | 1.10 |
+| Read empty saved history through a warm worker | 100 | 362.64 | 371.99 |
+| Render session JSON for a mocked response | 50 | 402.19 | 411.64 |
+| Workspace switch help | 20 | 898.38 | 921.39 |
+
+The measurements cover local adapters only. They do not measure browser
+authentication, external API latency or real payments. Most calls were
+slightly slower in this run.
+
+### Saved-run picker and viewer status
+
+On Windows with CPython 3.14.6, compare the Python adapters from
+`e78c6092` with the release extensions in the same process. Values are
+median microseconds per call over seven alternating batches. Each call
+captured stdout, and both versions returned the same data.
+
+| Operation | Calls per batch | Python | Rust binding |
+| --- | ---: | ---: | ---: |
+| List one resumable run and read its summary fields | 100 | 8,305.03 | 8,334.15 |
+| Filter a mocked viewer authentication response | 5,000 | 0.98 | 1.70 |
+
+The listing used the same local reporter for both adapters. The status
+test excluded worker and network latency. Neither measurement showed a
+speedup.
+
+### Terminal transcript and display projection
+
+On Windows with CPython 3.14.6, compare the Python modules from `3bbc3ac8`
+and the release bindings. Values are median microseconds per operation over
+seven alternating batches of 100 operations. The transcript check compared
+the cursor and event IDs. The item check compared complete projected rows.
+
+| Operation | Python | Rust binding |
+| --- | ---: | ---: |
+| Create a rolling transcript, add 100 user messages and read the last 10 changes | 187.01 | 193.58 |
+| Project 100 short chat rows through a warm worker | 531.11 | 552.09 |
+
+Both measurements include Python object creation. The item measurement
+also includes serialization and local pipe traffic. Both adapters were
+slightly slower in this run.

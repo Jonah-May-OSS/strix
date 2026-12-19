@@ -1,0 +1,21 @@
+[package]
+name = "strix-loader"
+version = "0.1.0"
+edition = "2021"
+publish = false
+build = "../../bindings.rs"
+
+[lib]
+name = "loader"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+pyo3.workspace = true
+
+[dev-dependencies]
+serde_json = "1"
+tempfile = "3"
+pyo3 = { workspace = true, features = ["auto-initialize"] }
+
+[build-dependencies]
+pyo3-build-config.workspace = true

@@ -1,0 +1,3 @@
+from pathlib import Path
+
+def get_strix_resource_path(*parts: str) -> Path: ...

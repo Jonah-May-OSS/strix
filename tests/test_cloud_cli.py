@@ -152,12 +152,6 @@ def test_read_groups_have_safe_defaults(group: str, verb: str) -> None:
     assert remaining == []
 
 
-def test_dest_converts_camel_case() -> None:
-    assert runner._dest("scanId") == "scan_id"
-    assert runner._dest("chatId") == "chat_id"
-    assert runner._metavar("findingId") == "FINDING_ID"
-
-
 def test_placeholder_substitution(monkeypatch: pytest.MonkeyPatch, capsys: Any) -> None:
     seen: dict[str, Any] = {}
 

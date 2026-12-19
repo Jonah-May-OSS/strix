@@ -11,6 +11,8 @@ mod presentation;
 mod private;
 mod profiles;
 mod session_display;
+mod terminal;
+use terminal::push_visible;
 mod wallet;
 use crate::Result;
 use serde::Deserialize;
@@ -96,45 +98,10 @@ enum DisplayRequest {
     Escapes,
 }
 
-// Escape terminal controls, Unicode line separators, and explicit direction
-// overrides. Ordinary RTL letters and emoji joiners remain readable.
-const UNSAFE_RANGES: &[(u32, u32)] = &[
-    (0, 31),
-    (127, 159),
-    (0x61c, 0x61c),
-    (0x200e, 0x200f),
-    (0x2028, 0x202e),
-    (0x2066, 0x2069),
-];
-
-fn visible_escape(code: u32) -> String {
-    if code <= 0xff {
-        format!("\\x{code:02x}")
-    } else {
-        format!("\\u{code:04x}")
-    }
-}
-
-fn push_visible(out: &mut String, c: char) {
-    let code = c as u32;
-    if UNSAFE_RANGES
-        .iter()
-        .any(|&(lo, hi)| (lo..=hi).contains(&code))
-    {
-        out.push_str(&visible_escape(code));
-    } else {
-        out.push(c);
-    }
-}
-
 fn escapes() -> Value {
-    let mut out = json!({});
-    for &(lo, hi) in UNSAFE_RANGES {
-        for code in lo..=hi {
-            out[code.to_string()] = json!(visible_escape(code));
-        }
-    }
-    out
+    terminal::escape_pairs()
+        .map(|(code, text)| (code.to_string(), Value::String(text)))
+        .collect()
 }
 
 pub fn run(input: impl Read, output: impl Write) -> Result<()> {

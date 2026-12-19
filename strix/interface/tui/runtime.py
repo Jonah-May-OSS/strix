@@ -6,17 +6,16 @@ import asyncio
 import contextlib
 import json
 import logging
-import os
 import shutil
 import sys
 from copy import deepcopy
-from pathlib import Path
-from typing import TYPE_CHECKING, Any, TextIO
+from typing import TYPE_CHECKING, Any
 
 from strix.config import load_settings, persist_current
 from strix.core.agents import AgentCoordinator
 from strix.core.hooks import BudgetExceededError
 from strix.core.runner import run_strix_scan
+from strix.interface import display
 from strix.interface.scan_setup import (
     build_targets_info,
     preflight_model_connection,
@@ -47,6 +46,10 @@ if TYPE_CHECKING:
     import socket
     import subprocess
 
+_effort_fraction = display._effort_fraction
+_revision_count = display._revision_count
+
+
 logger = logging.getLogger(__name__)
 
 # A cold go run can download a toolchain and modules, then compile, before the
@@ -54,30 +57,11 @@ logger = logging.getLogger(__name__)
 _GO_RUN_HANDSHAKE_TIMEOUT = 300.0
 
 
-def _revision_count(report: dict[str, Any]) -> int:
-    history = report.get("update_history")
-    return len(history) if isinstance(history, list) else 0
-
-
-def _effort_fraction(model: str | None, metadata: dict[str, Any]) -> str:
-    if not model or model != metadata.get("model"):
-        return ""
-    levels = load_settings().llm.effort_models
-    effort = metadata.get("effort")
-    if isinstance(effort, int) and 1 <= effort <= len(levels) and levels[effort - 1] == model:
-        return f"{effort}/{len(levels)}"
-    # Older runs saved only the model, and a resume can reorder the scale.
-    if levels.count(model) == 1:
-        return f"{levels.index(model) + 1}/{len(levels)}"
-    return ""
-
-
 class GoTuiPreActivationError(RuntimeError):
     """A sidecar failure raised before the Go TUI activates."""
 
 
-def _open_output_sink() -> TextIO:
-    return Path(os.devnull).open("a", buffering=1, encoding="utf-8")
+_open_output_sink = display._open_output_sink
 
 
 class GoTuiRuntime:

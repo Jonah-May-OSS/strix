@@ -1,0 +1,3 @@
+def is_safe_web_url(
+    value: object, *, trusted_origin: str | None = None, require_trusted_origin: bool = False
+) -> bool: ...
