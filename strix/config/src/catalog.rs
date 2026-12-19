@@ -253,6 +253,9 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(resolve_effort_models, m)?)?;
     m.add_function(wrap_pyfunction!(_catalog_entry, m)?)?;
     m.add_function(wrap_pyfunction!(_catalog_supported_endpoints, m)?)?;
+    m.add_function(wrap_pyfunction!(uses_chat_completions_tool_schema, m)?)?;
+    m.add_function(wrap_pyfunction!(supports_strict_tool_schemas, m)?)?;
+    m.add_function(wrap_pyfunction!(_is_azure_route, m)?)?;
     m.add_function(wrap_pyfunction!(resolve_api_type, m)?)?;
     m.add_function(wrap_pyfunction!(model_supports_images, m)?)?;
     m.add_function(wrap_pyfunction!(model_supports_reasoning, m)?)?;
@@ -275,4 +278,86 @@ fn subscription_requires_a_nonempty_slug() {
         _prompt_cache_name_candidates(Some("bedrock/us.vendor.Name")),
         ["us.vendor.name", "vendor.name", "name"]
     );
+}
+
+#[pyfunction]
+fn uses_chat_completions_tool_schema(model_name: &str, settings: &Obj<'_>) -> PyResult<bool> {
+    let name = clean(Some(model_name)).to_lowercase();
+    if subscription_model(Some(model_name)).is_some() {
+        return Ok(false);
+    }
+    if name.contains('/') && !name.starts_with("openai/") {
+        return Ok(true);
+    }
+    Ok(resolve_api_type(model_name, settings)? == "chat_completions")
+}
+
+#[pyfunction]
+fn _is_azure_route(py: Python<'_>, model_name: &str, api_base: Option<&str>) -> PyResult<bool> {
+    if matches!(
+        _credentials_route(model_name).as_str(),
+        "azure" | "azure_ai"
+    ) {
+        return Ok(true);
+    }
+    let Some(url) = api_base.filter(|base| !base.is_empty()) else {
+        return Ok(false);
+    };
+    let host = py
+        .import("urllib.parse")?
+        .call_method1("urlparse", (url,))?
+        .getattr("hostname")?
+        .extract::<Option<String>>()?
+        .unwrap_or_default()
+        .to_lowercase();
+    Ok([
+        ".openai.azure.com",
+        ".services.ai.azure.com",
+        ".models.ai.azure.com",
+    ]
+    .iter()
+    .any(|suffix| host.ends_with(suffix)))
+}
+
+/// Keep the existing compatibility rules for providers that limit the
+/// number of strict schemas or reject mixed schema modes.
+#[pyfunction(signature=(model_name,api_base=None))]
+fn supports_strict_tool_schemas(
+    py: Python<'_>,
+    model_name: &str,
+    api_base: Option<&str>,
+) -> PyResult<bool> {
+    let name = clean(Some(model_name)).to_lowercase();
+    if ["deepseek", "anthropic", "claude", "sonnet", "opus", "haiku"]
+        .iter()
+        .any(|marker| name.contains(marker))
+    {
+        return Ok(false);
+    }
+    Ok(!_is_azure_route(py, &name, api_base)?)
+}
+
+#[test]
+fn deployment_aliases_use_hostname_boundaries() -> PyResult<()> {
+    Python::attach(|py| {
+        for name in [
+            "azure/example",
+            "any-llm/azure_ai/demo",
+            " Example/Claude ",
+            "example/DeepSeek",
+        ] {
+            assert!(!supports_strict_tool_schemas(py, name, None)?);
+        }
+        assert!(!supports_strict_tool_schemas(
+            py,
+            "demo",
+            Some("https://one.OPENAI.azure.com:443/path")
+        )?);
+        assert!(supports_strict_tool_schemas(
+            py,
+            "demo",
+            Some("https://example.org/one.openai.azure.com")
+        )?);
+        Ok(())
+    })
 }

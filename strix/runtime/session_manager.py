@@ -46,7 +46,6 @@ _SESSION_CACHE: dict[str, dict[str, Any]] = {}
 # Manifest root inside the container; entry keys hang off this path.
 _WORKSPACE_ROOT = "/workspace"
 
-_PROTECTED_METADATA_NAMES = (".git", ".agents", ".codex")
 
 # Extra files travel as one tar archive: a single upload plus one extraction
 # inside the sandbox, instead of several round trips per file.
@@ -83,29 +82,13 @@ def _proxy_env(caido_url: str, *, enabled: bool) -> dict[str, str]:
 
 
 def build_bind_mounts(local_sources: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    bind_mounts: list[dict[str, Any]] = []
-    for src in local_sources:
-        ws_subdir = src.get("workspace_subdir") or ""
-        host_path = src.get("source_path") or ""
-        if not ws_subdir or not host_path:
-            continue
-        resolved = Path(host_path).expanduser().resolve()
-        target = f"{_WORKSPACE_ROOT}/{ws_subdir}"
-        read_only = bool(src.get("read_only"))
-        bind_mounts.append({"source": str(resolved), "target": target, "read_only": read_only})
-        if src.get("protect_metadata") and not read_only:
-            bind_mounts.extend(_metadata_mounts(resolved, target))
-    return bind_mounts
+    return storage.source_mounts(local_sources, _WORKSPACE_ROOT)
 
 
 def build_manifest_entries(local_sources: list[dict[str, Any]]) -> dict[str | Path, BaseEntry]:
-    entries: dict[str | Path, BaseEntry] = {}
-    for src in local_sources:
-        ws_subdir = src.get("workspace_subdir") or ""
-        host_path = src.get("source_path") or ""
-        if not ws_subdir or not host_path:
-            continue
-        entries[ws_subdir] = LocalDir(src=Path(host_path).expanduser().resolve())
+    entries: dict[str | Path, BaseEntry] = {
+        subdir: LocalDir(src=path) for subdir, path in storage.source_directories(local_sources)
+    }
     return entries
 
 
@@ -166,39 +149,6 @@ async def stage_extra_files(session: BaseSandboxSession, archive: bytes) -> None
         raise RuntimeError(
             f"unpacking extra files in the sandbox failed (exit {result.exit_code}): {stderr}"
         )
-
-
-def _metadata_mounts(tree: Path, target: str) -> list[dict[str, Any]]:
-    mounts: list[dict[str, Any]] = []
-    for name in _PROTECTED_METADATA_NAMES:
-        metadata = tree / name
-        if not metadata.is_dir() and not metadata.is_file():
-            continue
-        if not metadata.resolve().is_relative_to(tree):
-            continue
-        mounts.append({"source": str(metadata), "target": f"{target}/{name}", "read_only": True})
-        gitdir = _gitdir_from_pointer(metadata) if metadata.is_file() else None
-        if gitdir is not None and gitdir.exists() and gitdir.is_relative_to(tree):
-            relative = gitdir.relative_to(tree).as_posix()
-            mounts.append(
-                {"source": str(gitdir), "target": f"{target}/{relative}", "read_only": True}
-            )
-    return mounts
-
-
-def _gitdir_from_pointer(git_file: Path) -> Path | None:
-    try:
-        content = git_file.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return None
-    for line in content.splitlines():
-        prefix, _, value = line.partition(":")
-        if prefix.strip() == "gitdir" and value.strip():
-            candidate = Path(value.strip()).expanduser()
-            if not candidate.is_absolute():
-                candidate = git_file.parent / candidate
-            return candidate.resolve()
-    return None
 
 
 async def _resolve_extra_file_archive(

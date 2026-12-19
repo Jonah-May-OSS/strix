@@ -135,3 +135,74 @@ fn legacy_pause_and_mailbox_data_are_isolated() -> PyResult<()> {
         Ok(())
     })
 }
+
+/// Apply only the fields recognized by the snapshot schema. The caller owns
+/// the async lock, runtime creation, and mailbox delivery.
+#[pyfunction]
+pub(super) fn restore_snapshot<'p>(source: &Obj<'p>, snapshot: &Dict<'p>) -> PyResult<Dict<'p>> {
+    let data = decode_snapshot(snapshot)?;
+    let fields = data.as_any();
+    for key in MAPS.into_iter().chain(["metadata"]) {
+        source.setattr(key, fields.get_item(key)?)?;
+    }
+    for key in FLAGS.into_iter().chain(TEXT) {
+        source.setattr(format!("_{key}"), fields.get_item(key)?)?;
+    }
+    Ok(fields.get_item("mailboxes")?.cast_into()?)
+}
+
+#[pyfunction]
+pub(super) fn graph_snapshot<'p>(source: &Obj<'p>) -> PyResult<Bound<'p, pyo3::types::PyTuple>> {
+    let mut copies = Vec::with_capacity(4);
+    for name in ["parent_of", "statuses", "names", "errors"] {
+        copies.push(source.getattr(name)?.cast::<PyDict>()?.copy()?);
+    }
+    pyo3::types::PyTuple::new(source.py(), copies)
+}
+
+#[pyfunction]
+pub(super) fn status_rows<'p>(
+    source: &Obj<'p>,
+    exclude: &str,
+    active: &Obj<'p>,
+) -> PyResult<Vec<Dict<'p>>> {
+    let names = source.getattr("names")?;
+    let parents = source.getattr("parent_of")?;
+    let mut rows = Vec::new();
+    for (key, status) in source.getattr("statuses")?.cast::<PyDict>()?.iter() {
+        if key.eq(exclude)? || !active.contains(&status)? {
+            continue;
+        }
+        let row = PyDict::new(source.py());
+        row.set_item("agent_id", &key)?;
+        row.set_item("name", names.call_method1("get", (&key, &key))?)?;
+        row.set_item("status", status)?;
+        row.set_item("parent_id", parents.call_method1("get", (&key,))?)?;
+        rows.push(row);
+    }
+    Ok(rows)
+}
+
+#[test]
+fn restored_views_exclude_unrecognized_fields_and_do_not_alias_live_state() -> PyResult<()> {
+    Python::attach(|py| {
+        let source = py.import("types")?.call_method0("SimpleNamespace")?;
+        let snapshot = PyDict::new(py);
+        let statuses = PyDict::new(py);
+        for (id, status) in [("a", "waiting"), ("b", "waiting"), ("c", "completed")] {
+            statuses.set_item(id, status)?;
+        }
+        snapshot.set_item("statuses", &statuses)?;
+        snapshot.set_item("unrecognized", true)?;
+        assert!(restore_snapshot(&source, &snapshot)?.is_empty());
+        assert!(!source.hasattr("unrecognized")?);
+        let view = graph_snapshot(&source)?;
+        let rows = status_rows(&source, "a", PyList::new(py, ["waiting"])?.as_any())?;
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].as_any().get_item("name")?.eq("b")?);
+        source.getattr("statuses")?.call_method0("clear")?;
+        assert_eq!(view.get_item(1)?.len()?, 3);
+        assert_eq!(statuses.len(), 3);
+        Ok(())
+    })
+}

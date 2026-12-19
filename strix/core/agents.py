@@ -682,27 +682,13 @@ class AgentCoordinator:
 
     async def active_agents_except(self, agent_id: str) -> list[dict[str, Any]]:
         async with self._lock:
-            return [
-                {
-                    "agent_id": aid,
-                    "name": self.names.get(aid, aid),
-                    "status": status,
-                    "parent_id": self.parent_of.get(aid),
-                }
-                for aid, status in self.statuses.items()
-                if aid != agent_id and status in ACTIVE_STATUSES
-            ]
+            return storage.status_rows(self, agent_id, ACTIVE_STATUSES)
 
     async def graph_snapshot(
         self,
     ) -> tuple[dict[str, str | None], dict[str, Status], dict[str, str], dict[str, str]]:
         async with self._lock:
-            return (
-                dict(self.parent_of),
-                dict(self.statuses),
-                dict(self.names),
-                dict(self.errors),
-            )
+            return storage.graph_snapshot(self)
 
     def _message_to_session_item(self, message: dict[str, Any]) -> TResponseInputItem:
         sender = str(message.get("from", "unknown"))
@@ -738,25 +724,9 @@ class AgentCoordinator:
 
     async def restore(self, snap: dict[str, Any]) -> None:
         async with self._lock:
-            data = storage.decode_snapshot(snap)
-            self.statuses = data["statuses"]
-            self.parent_of = data["parent_of"]
-            self.names = data["names"]
-            self.metadata = data["metadata"]
-            self.pending_counts = data["pending_counts"]
-            self.errors = data["errors"]
-            self.recovery_counts = data["recovery_counts"]
-            self.idle_resume_counts = data["idle_resume_counts"]
-            self.wait_kinds = data["wait_kinds"]
-            for aid, messages in data["mailboxes"].items():
+            mailboxes = storage.restore_snapshot(self, snap)
+            for aid, messages in mailboxes.items():
                 self.runtimes.setdefault(aid, AgentRuntime()).mailbox = messages
-            self._budget_stopped = data["budget_stopped"]
-            self._reserve_stopped = data["reserve_stopped"]
-            self._budget_paused = data["budget_paused"]
-            self._operator_paused = data["operator_paused"]
-            self._pause_reason = data["pause_reason"]
-            self._pause_detail = data["pause_detail"]
-            self._operator_hold = data["operator_hold"]
             for aid in self.statuses:
                 self.runtimes.setdefault(aid, AgentRuntime())
 

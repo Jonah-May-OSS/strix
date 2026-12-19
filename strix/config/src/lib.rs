@@ -3,10 +3,12 @@ use pyo3::{exceptions::PyAttributeError, prelude::*, types::PyList};
 
 mod budget;
 mod catalog;
+mod deadline;
 mod documents;
 mod history;
 mod model_names;
 mod sdk_defaults;
+mod subscription;
 mod validation;
 
 const MODELS: [&str; 8] = [
@@ -52,10 +54,12 @@ fn config(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(validation::split_effort_models, m)?)?;
     model_names::register(m)?;
     history::register(m)?;
+    m.add_class::<deadline::StreamDeadline>()?;
     budget::register(m)?;
     catalog::register(m)?;
     sdk_defaults::register(m)?;
     documents::register(m)?;
+    subscription::register(m)?;
     let mut names = MODELS.to_vec();
     names.extend(FUNCTIONS);
     m.setattr("__all__", PyList::new(m.py(), names)?)

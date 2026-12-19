@@ -10,25 +10,18 @@ Codex CLI values (the backend only accepts that client).
 
 from __future__ import annotations
 
-import base64
-import contextlib
-import hashlib
 import json
 import logging
-import secrets
 import threading
-import time
-import urllib.parse
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from strix import config
+from strix.config import subscription
 from strix.utils.local_policy import profile
 
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
-
     from openai import AsyncOpenAI
 
 
@@ -48,10 +41,8 @@ SCOPE = "openid profile email offline_access"
 
 CODEX_BASE_URL = "https://chatgpt.com/backend-api/codex"
 ORIGINATOR = "codex_cli_rs"
-_ACCOUNT_CLAIM = "https://api.openai.com/auth"
 
 _TOKEN_TIMEOUT = 30
-_EXPIRY_SKEW_S = 300
 
 _refresh_lock = threading.Lock()
 
@@ -73,38 +64,6 @@ def save_record(record: dict[str, Any]) -> None:
 
 def logout() -> None:
     profile(AUTH_PATH, "remove")
-
-
-@contextlib.contextmanager
-def _refresh_guard() -> Iterator[None]:
-    """Serialize token refresh within (lock) and across (flock) Strix processes,
-    so concurrent runs can't both spend the single-use refresh token."""
-    with _refresh_lock:
-        try:
-            import fcntl
-
-            lock = getattr(fcntl, "flock", None)
-            exclusive = getattr(fcntl, "LOCK_EX", None)
-            unlock = getattr(fcntl, "LOCK_UN", None)
-            lock_path = AUTH_PATH.with_suffix(".lock")
-            lock_path.parent.mkdir(parents=True, exist_ok=True)
-            handle = lock_path.open("w")
-        except (ImportError, OSError):
-            yield
-            return
-        try:
-            if lock is None or exclusive is None or unlock is None:
-                yield
-                return
-            with contextlib.suppress(OSError):
-                lock(handle.fileno(), exclusive)
-            try:
-                yield
-            finally:
-                with contextlib.suppress(OSError):
-                    lock(handle.fileno(), unlock)
-        finally:
-            handle.close()
 
 
 class CodexAuthError(Exception):
@@ -140,36 +99,9 @@ def is_content_guardrail_error(exc: BaseException) -> bool:
     return any(marker in text for marker in _GUARDRAIL_MARKERS)
 
 
-def _b64url(raw: bytes) -> str:
-    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
-
-
-def generate_pkce() -> tuple[str, str]:
-    verifier = _b64url(secrets.token_bytes(64))
-    challenge = _b64url(hashlib.sha256(verifier.encode("ascii")).digest())
-    return verifier, challenge
-
-
-def create_state() -> str:
-    return secrets.token_hex(16)
-
-
-def build_authorize_url(challenge: str, state: str) -> str:
-    params = {
-        "response_type": "code",
-        "client_id": CLIENT_ID,
-        "redirect_uri": REDIRECT_URI,
-        "scope": SCOPE,
-        "code_challenge": challenge,
-        "code_challenge_method": "S256",
-        "state": state,
-        "id_token_add_organizations": "true",  # nosec B105 - boolean flag, not a secret
-        "codex_cli_simplified_flow": "true",
-        "originator": ORIGINATOR,
-    }
-    return f"{AUTHORIZE_URL}?{urllib.parse.urlencode(params)}"
-
-
+generate_pkce = subscription.generate_pkce
+create_state = subscription.create_state
+build_authorize_url = subscription.build_authorize_url
 parse_redirect_input = config.parse_redirect_input
 
 
@@ -198,114 +130,12 @@ def _post_form(payload: dict[str, str]) -> dict[str, Any]:
     return data
 
 
-def _record_from_token_response(
-    data: dict[str, Any], refresh_fallback: str | None = None
-) -> dict[str, Any]:
-    access = data.get("access_token")
-    # A refresh response may omit refresh_token when it isn't rotated; keep the old one.
-    refresh = data.get("refresh_token") or refresh_fallback
-    expires_in = data.get("expires_in")
-    if not isinstance(access, str) or not access:
-        raise CodexAuthError("bad_response", "token response missing access_token")
-    if not isinstance(refresh, str) or not refresh:
-        raise CodexAuthError("bad_response", "token response missing refresh_token")
-    account_id = _account_id_from_jwt(access) or _account_id_from_jwt(
-        data.get("id_token") if isinstance(data.get("id_token"), str) else ""
-    )
-    if not account_id:
-        raise CodexAuthError("no_account_id", "could not read chatgpt_account_id from token")
-    ttl = expires_in if isinstance(expires_in, int | float) else 3600
-    return {
-        "type": "oauth",
-        "provider": PROVIDER,
-        "access": access,
-        "refresh": refresh,
-        "account_id": account_id,
-        "expires_at": time.time() + ttl,
-    }
-
-
-def exchange_code(code: str, verifier: str) -> dict[str, Any]:
-    data = _post_form(
-        {
-            "grant_type": "authorization_code",
-            "client_id": CLIENT_ID,
-            "code": code,
-            "code_verifier": verifier,
-            "redirect_uri": REDIRECT_URI,
-        }
-    )
-    return _record_from_token_response(data)
-
-
-def refresh_tokens(refresh_token: str) -> dict[str, Any]:
-    data = _post_form(
-        {
-            "grant_type": "refresh_token",
-            "client_id": CLIENT_ID,
-            "refresh_token": refresh_token,
-        }
-    )
-    return _record_from_token_response(data, refresh_fallback=refresh_token)
-
-
-def _account_id_from_jwt(token: str | None) -> str | None:
-    """Read the account id claim without verifying the JWT (the server enforces
-    authenticity on use); it feeds the ``chatgpt-account-id`` header."""
-    if not token or token.count(".") != 2:
-        return None
-    payload_b64 = token.split(".")[1]
-    padding = "=" * (-len(payload_b64) % 4)
-    try:
-        payload = json.loads(base64.urlsafe_b64decode(payload_b64 + padding))
-    except (ValueError, json.JSONDecodeError):
-        return None
-    if not isinstance(payload, dict):
-        return None
-    auth = payload.get(_ACCOUNT_CLAIM)
-    if isinstance(auth, dict):
-        account_id = auth.get("chatgpt_account_id")
-        if isinstance(account_id, str) and account_id:
-            return account_id
-    organizations = payload.get("organizations")
-    if isinstance(organizations, list) and organizations and isinstance(organizations[0], dict):
-        org_id = organizations[0].get("id")
-        if isinstance(org_id, str) and org_id:
-            return org_id
-    return None
-
-
-def _near_expiry(record: dict[str, Any]) -> bool:
-    expires_at = record.get("expires_at")
-    if not isinstance(expires_at, int | float):
-        return True
-    return expires_at - _EXPIRY_SKEW_S <= time.time()
-
-
-def get_valid_token() -> tuple[str, str]:
-    """Return ``(access_token, account_id)``, refreshing under the cross-process
-    guard if near expiry."""
-    record = read_record()
-    if record is None:
-        raise CodexAuthError("not_authenticated", "not signed in; run: strix auth login")
-    if not _near_expiry(record):
-        return record["access"], record["account_id"]
-    with _refresh_guard():
-        record = read_record()
-        if record is None:
-            raise CodexAuthError("not_authenticated", "not signed in; run: strix auth login")
-        if not _near_expiry(record):
-            return record["access"], record["account_id"]
-        try:
-            refreshed = refresh_tokens(record["refresh"])
-        except CodexAuthError:
-            # A peer process may have already spent this single-use refresh token.
-            latest = read_record()
-            if latest and latest["refresh"] != record["refresh"] and not _near_expiry(latest):
-                return latest["access"], latest["account_id"]
-            raise
-        save_record(refreshed)
-        return refreshed["access"], refreshed["account_id"]
+_record_from_token_response = subscription.record_from_token_response
+_account_id_from_jwt = subscription.account_id_from_jwt
+_near_expiry = subscription.near_expiry
+exchange_code = subscription.exchange_code
+refresh_tokens = subscription.refresh_tokens
+get_valid_token = subscription.get_valid_token
 
 
 def build_openai_client() -> AsyncOpenAI:
