@@ -164,6 +164,7 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(_is_tool_call, m)?)?;
     m.add_function(wrap_pyfunction!(_is_tool_output, m)?)?;
     m.add_function(wrap_pyfunction!(_open_calls_at, m)?)?;
+    m.add_function(wrap_pyfunction!(split_cached_prefix, m)?)?;
     m.add_function(wrap_pyfunction!(transcript_split, m)?)?;
     m.add_function(wrap_pyfunction!(first_tagged_message, m)?)?;
     m.add_function(wrap_pyfunction!(fit_text, m)?)?;
@@ -214,6 +215,66 @@ fn _open_calls_at(items: &Bound<'_, PyList>) -> PyResult<Vec<usize>> {
         counts.push(open);
     }
     Ok(counts)
+}
+
+/// Providers with cache injection use one system message per section.
+/// Other providers receive the same text with only the separators removed.
+#[pyfunction]
+fn split_cached_prefix<'p>(
+    system: &Obj<'p>,
+    model_input: &Obj<'p>,
+    settings: &Obj<'p>,
+    marker: &str,
+) -> PyResult<(Obj<'p>, Obj<'p>)> {
+    if !system.is_truthy()? || !system.contains(marker)? {
+        return Ok((system.clone(), model_input.clone()));
+    }
+    let py = system.py();
+    let extra = settings.getattr("extra_args")?;
+    if !extra.is_truthy()? || !extra.contains("cache_control_injection_points")? {
+        return Ok((
+            system.call_method1("replace", (marker, ""))?,
+            model_input.clone(),
+        ));
+    }
+    let out = PyList::empty(py);
+    let append = |role: &str, content: &Obj<'_>| -> PyResult<()> {
+        let entry = PyDict::new(py);
+        entry.set_item("role", role)?;
+        entry.set_item("content", content)?;
+        out.append(entry)
+    };
+    for item in system.call_method1("split", (marker,))?.try_iter()? {
+        let part = item?;
+        if part.call_method0("strip")?.is_truthy()? {
+            append("system", &part)?;
+        }
+    }
+    if model_input.is_instance_of::<PyString>() {
+        append("user", model_input)?;
+    } else {
+        out.call_method1("extend", (model_input,))?;
+    }
+    Ok((py.None().into_bound(py), out.into_any()))
+}
+
+#[test]
+fn cached_prefix_omits_blank_sections_without_trimming_text() -> PyResult<()> {
+    Python::attach(|py| {
+        let settings = py.import("types")?.call_method0("SimpleNamespace")?;
+        let extra = PyDict::new(py);
+        settings.setattr("extra_args", &extra)?;
+        let system = PyString::new(py, " one | |two");
+        let input = PyString::new(py, "request");
+        let (plain, original) = split_cached_prefix(&system, &input, &settings, "|")?;
+        assert!(plain.eq(" one  two")? && original.is(&input));
+        extra.set_item("cache_control_injection_points", false)?;
+        let (none, messages) = split_cached_prefix(&system, &input, &settings, "|")?;
+        assert!(none.is_none() && messages.len()? == 3);
+        assert!(messages.get_item(0)?.get_item("content")?.eq(" one ")?);
+        assert!(messages.get_item(2)?.get_item("role")?.eq("user")?);
+        Ok(())
+    })
 }
 
 #[pyfunction]

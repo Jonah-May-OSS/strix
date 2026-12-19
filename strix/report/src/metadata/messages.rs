@@ -79,3 +79,27 @@ pub(super) const UPDATE_FIELDS: &[&str] = &[
     "fix_pr_body",
     "contextual_cvss_reasoning",
 ];
+
+pub(super) const REQUIRED: &[(&str, &str)] = &[
+    ("title", "Title cannot be empty"),
+    ("description", "Description cannot be empty"),
+    ("impact", "Impact cannot be empty"),
+    ("target", "Target cannot be empty"),
+    ("technical_analysis", "Technical analysis cannot be empty"),
+    ("poc_description", "PoC description cannot be empty"),
+    (
+        "poc_script_code",
+        "PoC script/code is REQUIRED - provide the actual exploit/payload",
+    ),
+    ("remediation_steps", "Remediation steps cannot be empty"),
+    (
+        "evidence",
+        "Evidence cannot be empty - provide concrete proof of the finding",
+    ),
+    (
+        "assumptions",
+        "Assumptions cannot be empty - state exploitability prerequisites",
+    ),
+];
+pub(super) const REACH_REQUIRED: &str = "reachability is required: 'reachable', 'not_reachable' or 'not_applicable'. There is no 'unknown': finish the usage analysis for this CVE before filing it.";
+pub(super) const PROOF_REQUIRED: &str = "reachability_evidence is required: cite the concrete proof (the call site and its source-to-sink trace for 'reachable'; the complete search or the condition that keeps the vulnerable path from running for 'not_reachable'; the search scope for 'not_applicable'). Never claim a verdict without evidence.";

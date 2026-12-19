@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from typing import Any
 
 _VALID_CONFIDENCE: frozenset[str]
@@ -93,4 +94,25 @@ def _do_delete(
     delete_reason: str,
     agent_id: str | None = None,
     agent_name: str | None = None,
+) -> dict[str, Any]: ...
+
+type _Prepared = tuple[dict[str, Any], dict[str, Any], list[str]]
+
+def prepare_finding(fields: dict[str, Any]) -> _Prepared: ...
+def prepare_dependency(fields: dict[str, Any]) -> _Prepared: ...
+def _validate_required_text(fields: dict[str, str]) -> list[str]: ...
+def creation_receipt(
+    record: dict[str, Any], report_id: str | None, persisted: bool
+) -> dict[str, Any]: ...
+def duplicate_receipt(
+    verdict: dict[str, Any], existing: list[dict[str, Any]], dependency: bool
+) -> dict[str, Any]: ...
+def save_narrative(
+    *,
+    executive_summary: str,
+    methodology: str,
+    technical_analysis: str,
+    recommendations: str,
+    agent_graph: dict[str, Any],
+    coverage: Callable[[dict[str, Any]], dict[str, Any]],
 ) -> dict[str, Any]: ...

@@ -10,6 +10,7 @@ from typing import Any
 from agents import RunContextWrapper, function_tool
 
 from strix.core.agents import coordinator_from_context
+from strix.report import metadata
 
 
 logger = logging.getLogger(__name__)
@@ -33,54 +34,26 @@ def _do_finish(
             ),
         }
 
-    errors: list[str] = []
-    if not executive_summary.strip():
-        errors.append("Executive summary cannot be empty")
-    if not methodology.strip():
-        errors.append("Methodology cannot be empty")
-    if not technical_analysis.strip():
-        errors.append("Technical analysis cannot be empty")
-    if not recommendations.strip():
-        errors.append("Recommendations cannot be empty")
-    if errors:
-        return {"success": False, "error": "Validation failed", "errors": errors}
-
     try:
-        from strix.report.state import get_global_report_state
-
-        report_state = get_global_report_state()
-        if report_state is None:
-            logger.warning("No global report state; scan results not persisted")
-            return {
-                "success": True,
-                "scan_completed": True,
-                "message": "Scan completed (not persisted)",
-                "warning": "Results could not be persisted - report state unavailable",
-            }
-        report_state.update_scan_final_fields(
-            executive_summary=executive_summary.strip(),
-            methodology=methodology.strip(),
-            technical_analysis=technical_analysis.strip(),
-            recommendations=recommendations.strip(),
+        result = metadata.save_narrative(
+            executive_summary=executive_summary,
+            methodology=methodology,
+            technical_analysis=technical_analysis,
+            recommendations=recommendations,
+            agent_graph=agent_graph,
+            coverage=_coverage_summary,
         )
-        vuln_count = len(report_state.vulnerability_reports)
-        coverage_summary = _coverage_summary(agent_graph)
     except (ImportError, AttributeError) as e:
         logger.exception("finish_scan persistence failed")
         return {"success": False, "error": f"Failed to complete scan: {e!s}"}
-    else:
+    if "warning" in result and "vulnerabilities_found" not in result:
+        logger.warning("No global report state; scan results not persisted")
+    elif result["success"]:
         logger.info(
             "finish_scan: completed scan with %d vulnerability report(s)",
-            vuln_count,
+            result["vulnerabilities_found"],
         )
-        result: dict[str, Any] = {
-            "success": True,
-            "scan_completed": True,
-            "message": "Scan completed successfully",
-            "vulnerabilities_found": vuln_count,
-        }
-        result.update(coverage_summary)
-        return result
+    return result
 
 
 def _coverage_summary(agent_graph: dict[str, Any]) -> dict[str, Any]:

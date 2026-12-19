@@ -23,7 +23,6 @@ deployments register their own (a database, a queue) with
 from __future__ import annotations
 
 import logging
-from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from agents.models.interface import Model
@@ -184,28 +183,6 @@ class RequestLoggingModel(Model):
     def get_retry_advice(self, request: ModelRetryAdviceRequest) -> ModelRetryAdvice | None:
         return self._inner.get_retry_advice(request)
 
-    def _attempt(
-        self,
-        instructions: str | None,
-        items: Any,
-        settings: ModelSettings,
-        tools: list[Tool],
-        previous: str | None,
-        conversation: str | None,
-        *,
-        streaming: bool,
-    ) -> diagnostics._RequestAttempt:
-        measure = partial(
-            diagnostics._openai_request,
-            instructions,
-            items,
-            settings,
-            tools,
-            previous_response_id=previous,
-            conversation_id=conversation,
-        )
-        return diagnostics._RequestAttempt(measure, streaming, self._abandoned_only)
-
     async def get_response(
         self,
         system_instructions: str | None,
@@ -220,18 +197,18 @@ class RequestLoggingModel(Model):
         conversation_id: str | None,
         prompt: ResponsePromptParam | None,
     ) -> ModelResponse:
-        attempt = self._attempt(
-            system_instructions,
-            input,
-            model_settings,
-            tools,
-            previous_response_id,
-            conversation_id,
+        with diagnostics._RequestAttempt(
+            self,
+            (
+                system_instructions,
+                input,
+                model_settings,
+                tools,
+                previous_response_id,
+                conversation_id,
+            ),
             streaming=False,
-        )
-        reply = HttpReply()
-        token = _http_reply.set(reply)
-        try:
+        ) as attempt:
             response = await self._inner.get_response(
                 system_instructions,
                 input,
@@ -244,12 +221,7 @@ class RequestLoggingModel(Model):
                 conversation_id=conversation_id,
                 prompt=prompt,
             )
-        except BaseException as exc:
-            attempt.finish(self, reply, exc=exc)
-            raise
-        finally:
-            _reset_http_reply(token)
-        attempt.finish(self, reply, response=response)
+        attempt.finish(response=response)
         return response
 
     async def stream_response(
@@ -266,19 +238,19 @@ class RequestLoggingModel(Model):
         conversation_id: str | None,
         prompt: ResponsePromptParam | None,
     ) -> AsyncIterator[TResponseStreamEvent]:
-        attempt = self._attempt(
-            system_instructions,
-            input,
-            model_settings,
-            tools,
-            previous_response_id,
-            conversation_id,
-            streaming=True,
-        )
         completed = None
-        reply = HttpReply()
-        token = _http_reply.set(reply)
-        try:
+        with diagnostics._RequestAttempt(
+            self,
+            (
+                system_instructions,
+                input,
+                model_settings,
+                tools,
+                previous_response_id,
+                conversation_id,
+            ),
+            streaming=True,
+        ) as attempt:
             async for event in self._inner.stream_response(
                 system_instructions,
                 input,
@@ -295,12 +267,7 @@ class RequestLoggingModel(Model):
                 if isinstance(event, ResponseCompletedEvent):
                     completed = diagnostics._completed_metadata(event)
                 yield event
-        except BaseException as exc:
-            attempt.finish(self, reply, exc=exc)
-            raise
-        finally:
-            _reset_http_reply(token)
-        attempt.finish(self, reply, completed=completed)
+        attempt.finish(completed=completed)
 
 
 # Prefixes the reason a stream timeout gives when it cancels an attempt.

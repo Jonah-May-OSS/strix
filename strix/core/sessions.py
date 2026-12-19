@@ -4,9 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import sqlite3
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 from weakref import WeakKeyDictionary
 
 from agents.items import ItemHelpers
@@ -19,10 +18,10 @@ scrub_images_from_items = storage.scrub_images_from_items
 
 
 if TYPE_CHECKING:
+    import sqlite3
     from collections.abc import Callable, Iterator
     from pathlib import Path
 
-    from agents.items import TResponseInputItem
     from agents.memory import Session
 
 
@@ -32,17 +31,8 @@ logger = logging.getLogger(__name__)
 class _PooledConnectionSession(SQLiteSession):
     @contextmanager
     def _locked_connection(self) -> Iterator[sqlite3.Connection]:
-        with self._lock:
-            if self._closed:
-                raise RuntimeError("SQLiteSession is closed")
-            if self._is_memory_db:
-                yield self._shared_connection
-                return
-            connection = sqlite3.connect(str(self.db_path), check_same_thread=False)
-            try:
-                yield connection
-            finally:
-                connection.close()
+        with self._lock, storage.session_connection(self) as connection:
+            yield connection
 
 
 def open_agent_session(agent_id: str, path: Path) -> SQLiteSession:
@@ -86,17 +76,20 @@ async def _rewrite_session(
         rebuilt, changed = transform(list(items))
         if not changed:
             return False
-        rebuilt_items = cast("list[TResponseInputItem]", rebuilt)
-        original_items = cast("list[TResponseInputItem]", list(items))
-        await session.clear_session()
-        try:
-            await session.add_items(rebuilt_items)
-        except Exception:
-            logger.exception("session rewrite failed; restoring original items")
-            await session.clear_session()
-            await session.add_items(original_items)
-            raise
+        await _replace_locked(session, items, rebuilt)
         return True
+
+
+async def _replace_locked(session: Session, original: list[Any], rebuilt: list[Any]) -> None:
+    """Caller holds the session write lock through any rollback."""
+    await session.clear_session()
+    try:
+        await session.add_items(rebuilt)
+    except Exception:
+        logger.exception("session rewrite failed; restoring original items")
+        await session.clear_session()
+        await session.add_items(original)
+        raise
 
 
 async def replace_session_items(
@@ -120,15 +113,7 @@ async def replace_session_items(
                 len(original),
             )
             return False
-        rebuilt = cast("list[TResponseInputItem]", new_items)
-        await session.clear_session()
-        try:
-            await session.add_items(rebuilt)
-        except Exception:
-            logger.exception("session rewrite failed; restoring original items")
-            await session.clear_session()
-            await session.add_items(original)
-            raise
+        await _replace_locked(session, original, new_items)
         return True
 
 

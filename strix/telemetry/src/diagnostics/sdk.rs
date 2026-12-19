@@ -1,4 +1,4 @@
-//! OpenAI SDK telemetry. The async wrapper owns task context and clocks.
+//! OpenAI SDK response conversion and telemetry.
 use super::*;
 
 #[pyfunction(signature=(system_instructions,input,model_settings,tools,*,previous_response_id,conversation_id))]
@@ -149,13 +149,11 @@ fn failure<'p>(changes: &Dict<'p>, exc: &Obj<'p>, reply: &Obj<'p>) -> PyResult<O
     }
 }
 
-#[pyfunction]
-pub fn _stream_response<'p>(response: &Obj<'p>) -> PyResult<Obj<'p>> {
-    let py = response.py();
-    let raw = response.getattr("usage")?;
-    let args = PyDict::new(py);
+// Both conversions must preserve the same counts, including cached inputs
+// and reasoning tokens. Only the Agents SDK tracks the request count.
+fn usage_fields<'p>(raw: &Obj<'p>) -> PyResult<Dict<'p>> {
+    let args = PyDict::new(raw.py());
     if !raw.is_none() {
-        args.set_item("requests", 1)?;
         for key in [
             "input_tokens",
             "output_tokens",
@@ -165,6 +163,59 @@ pub fn _stream_response<'p>(response: &Obj<'p>) -> PyResult<Obj<'p>> {
         ] {
             args.set_item(key, raw.getattr(key)?)?;
         }
+    }
+    Ok(args)
+}
+
+#[pyfunction]
+pub(super) fn _response_usage<'p>(usage: &Obj<'p>) -> PyResult<Obj<'p>> {
+    if usage.is_none() {
+        return Ok(usage.clone());
+    }
+    usage
+        .py()
+        .import("openai.types.responses.response_usage")?
+        .call_method("ResponseUsage", (), Some(&usage_fields(usage)?))
+}
+
+#[pyfunction]
+pub(super) fn _completed_stream_event<'p>(
+    model_response: &Obj<'p>,
+    model_name: &Obj<'p>,
+) -> PyResult<Obj<'p>> {
+    let py = model_response.py();
+    let sdk = py.import("openai.types.responses")?;
+    let mut id = model_response.getattr("response_id")?;
+    if !id.is_truthy()? {
+        id = py
+            .import("agents.models.fake_id")?
+            .getattr("FAKE_RESPONSES_ID")?;
+    }
+    let model = if model_name.is_truthy()? {
+        model_name.str()?
+    } else {
+        PyString::new(py, "")
+    };
+    let output = py
+        .get_type::<PyList>()
+        .call1((model_response.getattr("output")?,))?;
+    let args = fields!(py, "id"=>id, "created_at"=>py.import("time")?.call_method0("time")?,
+        "model"=>model, "object"=>"response", "output"=>output, "tool_choice"=>"auto",
+        "tools"=>PyList::empty(py), "parallel_tool_calls"=>false,
+        "usage"=>_response_usage(&model_response.getattr("usage")?)?);
+    let response = sdk.call_method("Response", (), Some(&args))?;
+    let event =
+        fields!(py, "response"=>response, "sequence_number"=>0, "type"=>"response.completed");
+    sdk.call_method("ResponseCompletedEvent", (), Some(&event))
+}
+
+#[pyfunction]
+pub fn _stream_response<'p>(response: &Obj<'p>) -> PyResult<Obj<'p>> {
+    let py = response.py();
+    let raw = response.getattr("usage")?;
+    let args = usage_fields(&raw)?;
+    if !raw.is_none() {
+        args.set_item("requests", 1)?;
     }
     let usage = py
         .import("agents.usage")?

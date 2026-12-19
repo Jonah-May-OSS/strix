@@ -5,8 +5,10 @@ mod dependency;
 mod edits;
 mod locations;
 mod messages;
+mod narrative;
 mod rating;
 mod reader;
+mod records;
 mod revision;
 use messages::*;
 
@@ -117,6 +119,12 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         dependency::_build_dependency_evidence,
         reader::_do_list_reports,
         reader::_do_get_report,
+        records::_validate_required_text,
+        records::prepare_finding,
+        records::prepare_dependency,
+        records::duplicate_receipt,
+        records::creation_receipt,
+        narrative::save_narrative,
         edits::_do_update,
         edits::_do_delete,
         revision::_collect_update_changes,

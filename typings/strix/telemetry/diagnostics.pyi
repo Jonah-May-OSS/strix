@@ -2,10 +2,13 @@ from collections.abc import Callable, Mapping
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any, Literal, Self
 
 from agents.items import ModelResponse
+from agents.usage import Usage
 from httpx import AsyncClient, Response
+from openai.types.responses import ResponseCompletedEvent
+from openai.types.responses.response_usage import ResponseUsage
 
 type Outcome = Literal["success", "error"]
 type Route = Literal["litellm", "openai"]
@@ -152,21 +155,25 @@ def _dispatch(
     kwargs: Mapping[str, Any], response: object, start: object, end: object, *, outcome: Outcome
 ) -> None: ...
 def _openrouter_error_type(error: object) -> object: ...
+def _response_usage(usage: Usage | None) -> ResponseUsage | None: ...
+def _completed_stream_event(
+    model_response: ModelResponse, model_name: object | None
+) -> ResponseCompletedEvent: ...
 def _completed_metadata(event: object) -> dict[str, Any]: ...
 
 class _RequestAttempt:
     def __init__(
-        self, measure: Callable[[], _OpenAiRequest], streaming: bool, abandoned_only: bool
-    ) -> None: ...
-    def observe(self) -> None: ...
-    def finish(
         self,
         source: object,
-        reply: HttpReply,
+        fields: tuple[object, object, object, object, object, object],
         *,
-        response: ModelResponse | None = None,
-        completed: object = None,
-        exc: BaseException | None = None,
+        streaming: bool,
+    ) -> None: ...
+    def __enter__(self) -> Self: ...
+    def __exit__(self, kind: object, exc: object, traceback: object) -> None: ...
+    def observe(self) -> None: ...
+    def finish(
+        self, *, response: ModelResponse | None = None, completed: object = None
     ) -> None: ...
 
 def register_cost_callback() -> None: ...

@@ -54,25 +54,7 @@ _validate_identifiers = metadata._validate_identifiers
 _validate_manifest_path = metadata._validate_manifest_path
 _with_warning = metadata._with_warning
 
-_REQUIRED_FIELDS = {
-    "title": "Title cannot be empty",
-    "description": "Description cannot be empty",
-    "impact": "Impact cannot be empty",
-    "target": "Target cannot be empty",
-    "technical_analysis": "Technical analysis cannot be empty",
-    "poc_description": "PoC description cannot be empty",
-    "poc_script_code": "PoC script/code is REQUIRED - provide the actual exploit/payload",
-    "remediation_steps": "Remediation steps cannot be empty",
-    "evidence": "Evidence cannot be empty - provide concrete proof of the finding",
-    "assumptions": "Assumptions cannot be empty - state exploitability prerequisites",
-}
-
-
-def _validate_required_text(fields: dict[str, str]) -> list[str]:
-    """Report every ``_REQUIRED_FIELDS`` entry that arrived blank."""
-    return [
-        msg for name, msg in _REQUIRED_FIELDS.items() if not str(fields.get(name) or "").strip()
-    ]
+_validate_required_text = metadata._validate_required_text
 
 
 _HTTP_EXCHANGE_UNVERIFIED_WARNING = (
@@ -175,158 +157,55 @@ async def _do_create(
     agent_id: str | None = None,
     agent_name: str | None = None,
 ) -> dict[str, Any]:
-    errors: list[str] = _validate_required_text(
-        {
-            "title": title,
-            "description": description,
-            "impact": impact,
-            "target": target,
-            "technical_analysis": technical_analysis,
-            "poc_description": poc_description,
-            "poc_script_code": poc_script_code,
-            "remediation_steps": remediation_steps,
-            "evidence": evidence,
-            "assumptions": assumptions,
-        }
-    )
+    return await _persist_finding(*metadata.prepare_finding(locals()))
 
-    confidence = (confidence or "").strip().lower()
-    errors.extend(
-        _validate_analysis_fields(
-            counterevidence=counterevidence,
-            confidence=confidence,
-            confidence_rationale=confidence_rationale,
-            severity_change_conditions=severity_change_conditions,
-        )
-    )
 
-    fix_effort = (fix_effort or "").strip().lower()
-    if fix_effort not in _VALID_FIX_EFFORT:
-        errors.append(
-            f"Invalid fix_effort: {fix_effort!r}. Must be one of: {sorted(_VALID_FIX_EFFORT)}"
-        )
-
-    errors.extend(_validate_cvss_breakdown(cvss_breakdown))
-
-    parsed_locations = _normalize_code_locations(code_locations)
-    if parsed_locations:
-        errors.extend(_validate_code_locations(parsed_locations))
-    errors.extend(_validate_fix_verification(parsed_locations, fix_verification))
-    cve, cwe, identifier_errors = _validate_identifiers(cve, cwe)
-    errors.extend(identifier_errors)
-    normalized_http_exchange_ids, http_exchange_errors = _normalize_http_exchange_ids(
-        http_exchange_ids
-    )
-    errors.extend(http_exchange_errors)
-
+async def _persist_finding(
+    candidate: dict[str, Any], record: dict[str, Any], errors: list[str]
+) -> dict[str, Any]:
     if errors:
         return {"success": False, "error": "Validation failed", "errors": errors}
-
-    try:
-        cvss_score, severity, _vector = _calculate_cvss(cvss_breakdown)
-    except ValueError as exc:
-        return {"success": False, "error": "Validation failed", "errors": [str(exc)]}
-
+    dependency = "dependency_metadata" in record
+    kind = "dependency" if dependency else "vulnerability"
     try:
         from strix.report.state import get_global_report_state
 
-        report_state = get_global_report_state()
-        if report_state is None:
-            logger.warning("No global report state; vulnerability report not persisted")
-            return {
-                "success": True,
-                "message": f"Vulnerability report '{title}' created (not persisted)",
-                "warning": "Report could not be persisted - report state unavailable",
-            }
+        state = get_global_report_state()
+        if state is None:
+            logger.warning("No global report state; %s report not persisted", kind)
+            return metadata.creation_receipt(record, None, persisted=False)
 
-        candidate = {
-            "title": title,
-            "description": description,
-            "impact": impact,
-            "target": target,
-            "technical_analysis": technical_analysis,
-            "poc_description": poc_description,
-            "poc_script_code": poc_script_code,
-            "endpoint": endpoint,
-            "method": method,
-        }
-        report_fields: dict[str, Any] = {
-            "title": title,
-            "description": description,
-            "severity": severity,
-            "impact": impact,
-            "target": target,
-            "technical_analysis": technical_analysis,
-            "poc_description": poc_description,
-            "poc_script_code": poc_script_code,
-            "remediation_steps": remediation_steps,
-            "evidence": evidence,
-            "assumptions": assumptions,
-            "counterevidence": counterevidence,
-            "confidence": confidence,
-            "confidence_rationale": confidence_rationale,
-            "severity_change_conditions": severity_change_conditions,
-            "fix_effort": fix_effort,
-            "cvss": cvss_score,
-            "cvss_breakdown": cvss_breakdown,
-            "endpoint": endpoint,
-            "method": method,
-            "cve": cve,
-            "cwe": cwe,
-            "code_locations": parsed_locations,
-            "fix_verification": fix_verification,
-            "fix_pr_body": fix_pr_body,
-            "http_exchange_ids": normalized_http_exchange_ids,
-        }
-
-        dedupe, existing = await _check_duplicate_of_filed(report_state, candidate)
-        if dedupe.get("is_duplicate"):
-            duplicate_id = str(dedupe.get("duplicate_id") or "")
-            duplicate_title = next(
-                (r.get("title", "Unknown") for r in existing if r.get("id") == duplicate_id),
-                "",
-            )
-            return {
-                "success": False,
-                "error": (
-                    f"Potential duplicate of '{duplicate_title}' "
-                    f"(id={duplicate_id[:8]}...) — do not re-report the same vulnerability"
-                ),
-                "duplicate_of": duplicate_id,
-                "duplicate_title": duplicate_title,
-                "confidence": dedupe.get("confidence", 0.0),
-                "reason": dedupe.get("reason", ""),
-            }
-
-        report_id = report_state.add_vulnerability_report(
-            **report_fields,
-            agent_id=agent_id if isinstance(agent_id, str) else None,
-            agent_name=agent_name if isinstance(agent_name, str) else None,
-        )
+        verdict, existing = await _check_duplicate_of_filed(state, candidate)
+        if verdict.get("is_duplicate"):
+            return metadata.duplicate_receipt(verdict, existing, dependency=dependency)
+        # No intervening await between the last comparison and insertion.
+        report_id = state.add_vulnerability_report(**record)
     except Exception as e:
-        logger.exception("create_vulnerability_report persistence failed")
+        logger.exception("create_%s_report persistence failed", kind)
         return {
             "success": False,
             "error": (
-                f"Failed to create vulnerability report: {e!s}. "
-                "The finding was not stored; file it again."
+                f"Failed to create {kind} report: {e!s}. The finding was not stored; file it again."
             ),
         }
+
+    if dependency:
+        logger.info(
+            "Dependency report created: id=%s cve=%s package=%s severity=%s",
+            report_id,
+            record["cve"],
+            record["dependency_metadata"]["package_name"],
+            record["severity"],
+        )
     else:
         logger.info(
             "Vulnerability report created: id=%s severity=%s cvss=%.1f title=%s",
             report_id,
-            severity,
-            cvss_score,
-            title,
+            record["severity"],
+            record["cvss"],
+            record["title"],
         )
-        return {
-            "success": True,
-            "message": f"Vulnerability report '{title}' created successfully",
-            "report_id": report_id,
-            "severity": severity,
-            "cvss_score": cvss_score,
-        }
+    return metadata.creation_receipt(record, report_id, persisted=True)
 
 
 _caller_identity = storage.record_author
@@ -1025,10 +904,7 @@ async def delete_vulnerability_report(
     return json.dumps(result, ensure_ascii=False, default=str)
 
 
-_VALID_REACHABILITY = frozenset({"reachable", "not_reachable", "not_applicable"})
-
-
-async def _do_create_dependency(  # noqa: PLR0912, PLR0915
+async def _do_create_dependency(
     *,
     title: str,
     description: str,
@@ -1057,192 +933,7 @@ async def _do_create_dependency(  # noqa: PLR0912, PLR0915
     agent_id: str | None = None,
     agent_name: str | None = None,
 ) -> dict[str, Any]:
-    errors: list[str] = []
-    required = {
-        "title": title,
-        "description": description,
-        "target": target,
-        "package_name": package_name,
-        "installed_version": installed_version,
-        "package_ecosystem": package_ecosystem,
-        "impact": impact,
-        "remediation_steps": remediation_steps,
-        "assumptions": assumptions,
-    }
-    for name, value in required.items():
-        if not str(value or "").strip():
-            errors.append(f"{name} cannot be empty")
-
-    parsed_cve = _extract_cve(cve or "")
-    cve_err = _validate_cve(parsed_cve)
-    if cve_err:
-        errors.append(cve_err)
-
-    if cwe:
-        cwe = _extract_cwe(cwe)
-        cwe_err = _validate_cwe(cwe)
-        if cwe_err:
-            errors.append(cwe_err)
-
-    fix_effort = (fix_effort or "").strip().lower()
-    if fix_effort not in _VALID_FIX_EFFORT:
-        errors.append(
-            f"Invalid fix_effort: {fix_effort!r}. Must be one of: {sorted(_VALID_FIX_EFFORT)}"
-        )
-
-    manifest_err = _validate_manifest_path(manifest_path)
-    if manifest_err:
-        errors.append(manifest_err)
-
-    parsed_locations = _normalize_code_locations(code_locations)
-    if parsed_locations:
-        errors.extend(_validate_code_locations(parsed_locations))
-    elif code_locations:
-        errors.append(
-            "code_locations were dropped as unusable - every location needs a relative "
-            "'file' and an integer 'start_line'"
-        )
-    errors.extend(_validate_fix_verification(parsed_locations, fix_verification))
-
-    reachability = (reachability or "").strip().lower()
-    if not reachability:
-        errors.append(
-            "reachability is required: 'reachable', 'not_reachable' or 'not_applicable'. "
-            "There is no 'unknown': finish the usage analysis for this CVE before filing it."
-        )
-    elif reachability not in _VALID_REACHABILITY:
-        errors.append(
-            f"Invalid reachability: {reachability!r}. Must be one of: {sorted(_VALID_REACHABILITY)}"
-        )
-    elif not (reachability_evidence or "").strip():
-        errors.append(
-            "reachability_evidence is required: cite the concrete proof (the call site "
-            "and its source-to-sink trace for 'reachable'; the complete search or the "
-            "condition that keeps the vulnerable path from running for 'not_reachable'; "
-            "the search scope for 'not_applicable'). Never claim a verdict without evidence."
-        )
-
-    errors.extend(_validate_contextual_cvss(contextual_cvss_breakdown, contextual_cvss_reasoning))
-
-    advisory_err = _validate_advisory_cvss(advisory_cvss)
-    if advisory_err:
-        errors.append(advisory_err)
-
-    if errors:
-        return {"success": False, "error": "Validation failed", "errors": errors}
-
-    try:
-        cvss_score, severity, contextual_score, contextual_vector = _resolve_dependency_rating(
-            advisory_cvss, contextual_cvss_breakdown
-        )
-    except ValueError as exc:
-        return {"success": False, "error": "Validation failed", "errors": [str(exc)]}
-    dependency_metadata = _build_dependency_metadata(
-        package_name=package_name,
-        installed_version=installed_version,
-        package_ecosystem=package_ecosystem,
-        fixed_version=fixed_version,
-        introduced_by=introduced_by,
-        dependency_path=dependency_path,
-        manifest_path=manifest_path,
-        reachability=reachability,
-        reachability_evidence=reachability_evidence,
-        advisory_cvss=advisory_cvss,
-        contextual_cvss_breakdown=contextual_cvss_breakdown,
-        contextual_cvss_score=contextual_score,
-        contextual_cvss_vector=contextual_vector,
-        contextual_cvss_reasoning=contextual_cvss_reasoning,
-    )
-    evidence = _build_dependency_evidence(
-        cve=parsed_cve,
-        package_name=package_name.strip(),
-        installed_version=installed_version.strip(),
-        fixed_version=fixed_version,
-        introduced_by=introduced_by,
-        dependency_path=dependency_path,
-        reachability=reachability,
-        reachability_evidence=reachability_evidence,
-    )
-
-    try:
-        from strix.report.state import get_global_report_state
-
-        report_state = get_global_report_state()
-        if report_state is None:
-            logger.warning("No global report state; dependency report not persisted")
-            return {
-                "success": True,
-                "message": f"Dependency finding '{title}' created (not persisted)",
-                "warning": "Report could not be persisted - report state unavailable",
-            }
-
-        candidate = {
-            "title": title,
-            "description": description,
-            "target": target,
-            "cve": parsed_cve,
-            "dependency_metadata": dependency_metadata,
-            "technical_analysis": technical_analysis,
-        }
-        dedupe, _ = await _check_duplicate_of_filed(report_state, candidate)
-        if dedupe.get("is_duplicate"):
-            duplicate_id = dedupe.get("duplicate_id", "")
-            return {
-                "success": False,
-                "error": (
-                    f"Potential duplicate (id={duplicate_id[:8]}...) — "
-                    "do not re-report the same dependency finding"
-                ),
-                "duplicate_of": duplicate_id,
-                "confidence": dedupe.get("confidence", 0.0),
-                "reason": dedupe.get("reason", ""),
-            }
-
-        report_id = report_state.add_vulnerability_report(
-            title=title,
-            description=description,
-            severity=severity,
-            impact=impact,
-            target=target,
-            technical_analysis=technical_analysis,
-            remediation_steps=remediation_steps,
-            evidence=evidence,
-            assumptions=assumptions,
-            fix_effort=fix_effort,
-            cvss=cvss_score if advisory_cvss is not None else None,
-            cve=parsed_cve,
-            cwe=cwe,
-            code_locations=parsed_locations,
-            fix_verification=fix_verification,
-            finding_class="dependency_cve",
-            dependency_metadata=dependency_metadata,
-            agent_id=agent_id if isinstance(agent_id, str) else None,
-            agent_name=agent_name if isinstance(agent_name, str) else None,
-        )
-    except Exception as e:
-        logger.exception("create_dependency_report persistence failed")
-        return {
-            "success": False,
-            "error": (
-                f"Failed to create dependency report: {e!s}. "
-                "The finding was not stored; file it again."
-            ),
-        }
-    else:
-        logger.info(
-            "Dependency report created: id=%s cve=%s package=%s severity=%s",
-            report_id,
-            parsed_cve,
-            package_name,
-            severity,
-        )
-        return {
-            "success": True,
-            "message": f"Dependency finding '{title}' created successfully",
-            "report_id": report_id,
-            "severity": severity,
-            "cve": parsed_cve,
-        }
+    return await _persist_finding(*metadata.prepare_dependency(locals()))
 
 
 @function_tool(timeout=180, strict_mode=False)
