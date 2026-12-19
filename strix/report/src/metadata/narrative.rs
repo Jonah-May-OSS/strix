@@ -69,3 +69,87 @@ fn empty_narrative_sections_are_reported_in_input_order() -> PyResult<()> {
         Ok(())
     })
 }
+
+#[pyfunction]
+pub(super) fn coverage_summary<'p>(agent_graph: &Dict<'p>) -> PyResult<Obj<'p>> {
+    let py = agent_graph.py();
+    let entries = py
+        .import("strix.tools.coverage.tools")?
+        .call_method0("get_coverage_entries")?;
+    module(py, "coverage")?.call_method1("coverage_summary", (agent_graph, entries))
+}
+
+#[pyfunction(signature=(*,parent_id,agent_graph,executive_summary,methodology,technical_analysis,recommendations))]
+pub(super) fn finish_report<'p>(
+    parent_id: &Obj<'p>,
+    agent_graph: &Dict<'p>,
+    executive_summary: &str,
+    methodology: &str,
+    technical_analysis: &str,
+    recommendations: &str,
+) -> PyResult<Dict<'p>> {
+    let py = agent_graph.py();
+    if !parent_id.is_none() {
+        return Ok(
+            dict!(py,"success"=>false,"error"=>"This tool can only be used by the root/main agent. If you are a subagent, use agent_finish instead"),
+        );
+    }
+    let log = py
+        .import("logging")?
+        .call_method1("getLogger", ("strix.tools.finish.tool",))?;
+    let coverage = wrap_pyfunction!(coverage_summary, py)?;
+    let result = match save_narrative(
+        executive_summary,
+        methodology,
+        technical_analysis,
+        recommendations,
+        agent_graph,
+        &coverage,
+    ) {
+        Ok(result) => result,
+        Err(err)
+            if err.is_instance_of::<pyo3::exceptions::PyImportError>(py)
+                || err.is_instance_of::<pyo3::exceptions::PyAttributeError>(py) =>
+        {
+            let options = dict!(py,"exc_info"=>err.value(py));
+            log.call_method(
+                "exception",
+                ("finish_scan persistence failed",),
+                Some(&options),
+            )?;
+            return Ok(
+                dict!(py,"success"=>false,"error"=>format!("Failed to complete scan: {}",err.value(py).str()?)),
+            );
+        }
+        Err(err) => return Err(err),
+    };
+    if result.contains("warning")? && !result.contains("vulnerabilities_found")? {
+        log.call_method1(
+            "warning",
+            ("No global report state; scan results not persisted",),
+        )?;
+    } else if field(&result, "success")?.is_truthy()? {
+        log.call_method1(
+            "info",
+            (
+                "finish_scan: completed scan with %d vulnerability report(s)",
+                field(&result, "vulnerabilities_found")?,
+            ),
+        )?;
+    }
+    Ok(result)
+}
+
+#[test]
+fn child_cannot_persist_a_final_narrative() -> PyResult<()> {
+    Python::attach(|py| {
+        let data = PyDict::new(py);
+        let result = finish_report(&data, &data, "Summary", "Method", "Analysis", "Steps")?;
+        assert!(!field(&result, "success")?.is_truthy()?);
+        assert!(field(&result, "error")?
+            .str()?
+            .to_string()
+            .contains("root/main"));
+        Ok(())
+    })
+}

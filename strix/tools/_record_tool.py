@@ -17,6 +17,9 @@ def record_tool(
     doc: str,
     fields: list[tuple[str, Any, Any]],
     dispatch: Callable[[str, Any, dict[str, Any]], str | Awaitable[str]],
+    *,
+    timeout: int = 30,
+    strict: bool = True,
 ) -> FunctionTool:
     """Keep validation, errors, schema generation and timeouts in the SDK."""
     parameters = [Parameter("ctx", Parameter.POSITIONAL_OR_KEYWORD, annotation=RunContextWrapper)]
@@ -38,4 +41,4 @@ def record_tool(
     invoke.__doc__ = doc
     invoke.__annotations__ = {p.name: p.annotation for p in parameters} | {"return": str}
     vars(invoke)["__signature__"] = signature
-    return function_tool(invoke, timeout=30)
+    return function_tool(invoke, timeout=timeout, strict_mode=strict)
