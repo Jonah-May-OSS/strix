@@ -408,6 +408,7 @@ pub(super) fn register(parent: &Module<'_>) -> PyResult<()> {
     let py = parent.py();
     let module = PyModule::new(py, "strix.interface.cloud_policy")?;
     functions(&module)?;
+    crate::source_privacy::register(&module)?;
     py.import("sys")?
         .getattr("modules")?
         .set_item(module.name()?, &module)?;
