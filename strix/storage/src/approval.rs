@@ -82,3 +82,136 @@ fn display_keeps_warnings_and_escapes_bidi_marks() -> PyResult<()> {
         Ok(())
     })
 }
+
+/// Treat model output as untrusted. No missing, extra or coerced fields.
+#[pyfunction]
+pub(super) fn parse_approval<'p>(
+    content: &Obj<'p>,
+    categories: &Obj<'p>,
+) -> PyResult<(bool, Obj<'p>, Obj<'p>)> {
+    use pyo3::exceptions::{PyTypeError, PyValueError};
+    let raw = content
+        .py()
+        .import("json")?
+        .call_method1("loads", (content,))?;
+    let data = raw
+        .cast::<PyDict>()
+        .map_err(|_| PyTypeError::new_err("Invalid approval JSON object"))?;
+    if data.len() != 3
+        || !data.contains("risky")?
+        || !data.contains("category")?
+        || !data.contains("reason")?
+    {
+        return Err(PyValueError::new_err("Invalid approval JSON object"));
+    }
+    let risky = raw.get_item("risky")?;
+    if !risky.is_instance_of::<pyo3::types::PyBool>() {
+        return Err(PyTypeError::new_err("Invalid risky decision"));
+    }
+    let category = raw.get_item("category")?;
+    if !category.is_instance_of::<PyString>() || !categories.contains(&category)? {
+        return Err(PyValueError::new_err("Invalid risk category"));
+    }
+    let reason = raw.get_item("reason")?;
+    if !reason.is_instance_of::<PyString>() {
+        return Err(PyValueError::new_err("Invalid approval reason"));
+    }
+    let text = reason.call_method0("strip")?;
+    if !text.is_truthy()? {
+        return Err(PyValueError::new_err("Invalid approval reason"));
+    }
+    Ok((risky.is_truthy()?, category, text))
+}
+
+#[pyfunction]
+pub(super) fn approval_text<'p>(response: &Obj<'p>) -> PyResult<Obj<'p>> {
+    let py = response.py();
+    let message = py
+        .import("openai.types.responses")?
+        .getattr("ResponseOutputMessage")?;
+    let parts = PyList::empty(py);
+    for item in response.getattr("output")?.try_iter()? {
+        let item = item?;
+        if !item.is_instance(&message)? {
+            continue;
+        }
+        for chunk in item.getattr("content")?.try_iter()? {
+            let chunk = chunk?;
+            if chunk.getattr("type")?.eq("output_text")? {
+                parts.append(chunk.getattr("text")?)?;
+            }
+        }
+    }
+    PyString::new(py, "").call_method1("join", (parts,))
+}
+
+/// Never expose a mutable pending request to a sink or UI.
+#[pyfunction]
+pub(super) fn pending_approvals<'p>(pending: &Dict<'p>) -> PyResult<Vec<Obj<'p>>> {
+    let copy = pending.py().import("copy")?.getattr("deepcopy")?;
+    pending
+        .values()
+        .iter()
+        .map(|item| copy.call1((item.getattr("event")?,)))
+        .collect()
+}
+
+#[pyfunction(signature=(sink,event,event_type,**fields))]
+pub(super) fn emit_approval(
+    sink: &Obj<'_>,
+    event: &Dict<'_>,
+    event_type: &str,
+    fields: Option<&Dict<'_>>,
+) -> PyResult<()> {
+    if sink.is_none() {
+        return Ok(());
+    }
+    let data = event.copy()?;
+    data.set_item("type", event_type)?;
+    if let Some(extra) = fields {
+        data.call_method1("update", (extra,))?;
+    }
+    let snapshot = sink
+        .py()
+        .import("copy")?
+        .call_method1("deepcopy", (data,))?;
+    sink.call1((snapshot,))?;
+    Ok(())
+}
+
+#[test]
+fn rejects_malformed_decisions_and_preserves_the_reason() -> PyResult<()> {
+    Python::attach(|py| {
+        let categories = PyList::new(py, ["safe"])?;
+        for json in [
+            r#"[]"#,
+            r#"{"risky":0,"category":"safe","reason":"ok"}"#,
+            r#"{"risky":false,"category":"safe","reason":" "}"#,
+            r#"{"risky":false,"category":"other","reason":"ok"}"#,
+            r#"{"risky":false,"category":"safe","reason":"ok","extra":true}"#,
+        ] {
+            assert!(parse_approval(&PyString::new(py, json), &categories).is_err());
+        }
+        let valid = PyString::new(
+            py,
+            r#"{"risky":false,"category":"safe","reason":" example "}"#,
+        );
+        let (risky, _, reason) = parse_approval(&valid, &categories)?;
+        assert!(!risky && reason.eq("example")?);
+        Ok(())
+    })
+}
+
+#[test]
+fn mutating_a_sink_snapshot_cannot_change_the_request() -> PyResult<()> {
+    Python::attach(|py| {
+        let out = PyList::empty(py);
+        let event = PyDict::new(py);
+        event.set_item("items", PyList::new(py, [1])?)?;
+        emit_approval(&out.getattr("append")?, &event, "pending", None)?;
+        out.get_item(0)?.get_item("items")?.call_method0("clear")?;
+        assert_eq!(event.as_any().get_item("items")?.len()?, 1);
+        assert!(!event.contains("type")?);
+        Ok(())
+    })
+}

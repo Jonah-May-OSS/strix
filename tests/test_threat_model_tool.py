@@ -69,7 +69,7 @@ def _make_repo(tmp_path: Path, name: str = "repo") -> Path:
 def _empty_store() -> None:
     """Each test is its own run, so it starts with an empty, unmirrored store."""
     threat_model_tools._MODELS.clear()
-    threat_model_tools._store_path = None
+    threat_model_tools._store.path = None
 
 
 def test_missing_model_reports_not_found(tmp_path: Path) -> None:

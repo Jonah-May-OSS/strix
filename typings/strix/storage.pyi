@@ -1,4 +1,5 @@
 import sqlite3
+import threading
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from pathlib import Path
@@ -7,6 +8,15 @@ from typing import Any
 TRUNCATION_NOTICE: str
 
 def session_connection(session: object) -> AbstractContextManager[sqlite3.Connection]: ...
+def parse_approval(content: str, categories: frozenset[str]) -> tuple[bool, str, str]: ...
+def approval_text(response: object) -> str: ...
+def pending_approvals(pending: dict[str, Any]) -> list[dict[str, Any]]: ...
+def emit_approval(
+    sink: Callable[[dict[str, Any]], None] | None,
+    event: dict[str, Any],
+    event_type: str,
+    **fields: Any,
+) -> None: ...
 def approval_summary(tool: str, args: dict[str, Any]) -> str: ...
 def run_snapshot(source: object) -> dict[str, Any]: ...
 def decode_snapshot(snap: dict[str, Any]) -> dict[str, Any]: ...
@@ -138,3 +148,75 @@ def revise_entry(
     agent_id: str | None,
     agent_name: str | None,
 ) -> dict[str, Any]: ...
+def source_roots(local_sources: list[dict[str, Any]] | None) -> list[str]: ...
+def validate_workspace_file(
+    entry: dict[str, Any], taken: list[str], root: str, logger: Any
+) -> tuple[str | None, bytes | None]: ...
+def render_record(
+    operation: Callable[..., dict[str, Any]], /, *args: Any, **kwargs: Any
+) -> str: ...
+
+class RecordMirror:
+    def __init__(self, name: str, logger: Any) -> None: ...
+    @property
+    def records(self) -> dict[str, dict[str, Any]]: ...
+    @property
+    def lock(self) -> threading.RLock: ...
+    path: Path | None
+    def hydrate(self, state_dir: Path) -> None: ...
+    def flush(self) -> None: ...
+    def todos(
+        self, ctx: object, operation: Callable[..., dict[str, Any]], value: Any = ..., **kwargs: Any
+    ) -> str: ...
+    def entries(self) -> list[dict[str, Any]]: ...
+    def outcome_counts(self) -> dict[str, int]: ...
+    def list_entries(
+        self, *, outcome: str | None, surface: str | None, caller_agent_id: str | None
+    ) -> dict[str, Any]: ...
+    def list_notes(
+        self,
+        category: str | None = None,
+        tags: list[str] | None = None,
+        search: str | None = None,
+        include_content: bool = False,
+        caller_agent_id: str | None = None,
+    ) -> dict[str, Any]: ...
+    def create_note(
+        self,
+        allocate: Callable[[], str | None],
+        title: str,
+        content: str,
+        category: str = "general",
+        tags: list[str] | None = None,
+        agent_id: str | None = None,
+        agent_name: str | None = None,
+    ) -> dict[str, Any]: ...
+    def update_note(
+        self,
+        note_id: str,
+        title: str | None = None,
+        content: str | None = None,
+        tags: list[str] | None = None,
+    ) -> dict[str, Any]: ...
+    def get_note(self, note_id: str, caller_agent_id: str | None = None) -> dict[str, Any]: ...
+    def delete_note(self, note_id: str) -> dict[str, Any]: ...
+    def record_entry(
+        self,
+        allocate: Callable[[], str | None],
+        *,
+        surface: str,
+        risk_area: str,
+        outcome: str,
+        evidence: str,
+        agent_id: str | None,
+        agent_name: str | None,
+    ) -> dict[str, Any]: ...
+    def update_entry(
+        self,
+        *,
+        entry_id: str,
+        outcome: str,
+        evidence: str,
+        agent_id: str | None,
+        agent_name: str | None,
+    ) -> dict[str, Any]: ...

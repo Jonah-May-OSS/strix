@@ -168,7 +168,7 @@ pub(super) fn sorted_todos<'p>(
 }
 
 #[pyfunction(signature=(records,*,category=None,tags=None,search=None,include_content=false,caller_agent_id=None))]
-fn note_listing<'p>(
+pub(super) fn note_listing<'p>(
     records: &Dict<'p>,
     category: Option<&str>,
     tags: Option<&Bound<'p, PyList>>,

@@ -59,7 +59,7 @@ fn text(row: &Dict<'_>, name: &str) -> PyResult<String> {
 }
 
 #[pyfunction]
-fn coverage_entries<'p>(records: &Dict<'p>) -> PyResult<Vec<Dict<'p>>> {
+pub(super) fn coverage_entries<'p>(records: &Dict<'p>) -> PyResult<Vec<Dict<'p>>> {
     let mut ordered = Vec::with_capacity(records.len());
     for (id, value) in records.iter() {
         let row = value.cast::<PyDict>()?.copy()?;
@@ -112,7 +112,7 @@ fn validate_coverage(
 }
 
 #[pyfunction]
-fn outcome_counts<'p>(entries: &Bound<'p, PyList>) -> PyResult<Dict<'p>> {
+pub(super) fn outcome_counts<'p>(entries: &Bound<'p, PyList>) -> PyResult<Dict<'p>> {
     let mut counts = [0; OUTCOMES.len()];
     for entry in entries.iter() {
         let outcome = text(entry.cast::<PyDict>()?, "outcome")?.to_lowercase();
@@ -130,7 +130,7 @@ fn outcome_counts<'p>(entries: &Bound<'p, PyList>) -> PyResult<Dict<'p>> {
 }
 
 #[pyfunction(signature=(entries,*,outcome,surface,caller_agent_id))]
-fn coverage_listing<'p>(
+pub(super) fn coverage_listing<'p>(
     entries: &Bound<'p, PyList>,
     outcome: Option<&str>,
     surface: Option<&str>,
@@ -270,7 +270,7 @@ fn validation<'p>(py: Python<'p>, errors: Vec<String>) -> PyResult<Dict<'p>> {
 
 #[pyfunction(signature=(records,allocate,*,surface,risk_area,outcome,evidence,agent_id,agent_name))]
 #[allow(clippy::too_many_arguments)]
-fn insert_entry<'p>(
+pub(super) fn insert_entry<'p>(
     records: &Dict<'p>,
     allocate: &Obj<'p>,
     surface: &str,
@@ -329,7 +329,7 @@ fn insert_entry<'p>(
 }
 
 #[pyfunction(signature=(records,*,entry_id,outcome,evidence,agent_id,agent_name))]
-fn revise_entry<'p>(
+pub(super) fn revise_entry<'p>(
     records: &Dict<'p>,
     entry_id: &Obj<'p>,
     outcome: &str,

@@ -24,8 +24,8 @@ from agents.retry import ModelRetryAdviceRequest
 from agents.run_internal.model_retry import _evaluate_retry
 from agents.tool import FunctionTool, invoke_function_tool
 from litellm.exceptions import BadRequestError
-from openai.types.responses import ResponseOutputMessage
 
+from strix import storage
 from strix.config import load_settings
 from strix.config.models import DEFAULT_MODEL_RETRY, StrixProvider, configure_sdk_model_defaults
 from strix.core.action_approval_files import command_files
@@ -212,33 +212,14 @@ class LlmJudge:
                 )
             except Exception as exc:
                 raise _JudgeModelError(exc, model) from exc
-            return "".join(
-                chunk.text
-                for item in response.output
-                if isinstance(item, ResponseOutputMessage)
-                for chunk in item.content
-                if chunk.type == "output_text"
-            )
+            return storage.approval_text(response)
 
         first_pass = {k: v for k, v in state.items() if k != "registered_test_objects"}
         word = (await ask(PREFILTER_INSTRUCTIONS, first_pass, "none")).strip().strip('".`').lower()
         if word == "safe":
             return False, "safe", "First pass found no risk."
         content = await ask(LLM_SYSTEM_PROMPT, state, "medium")
-        raw_result: object = json.loads(content)
-        if not isinstance(raw_result, dict):
-            raise TypeError("Invalid approval JSON object")
-        result = cast("dict[str, Any]", raw_result)
-        if set(result) != {"risky", "category", "reason"}:
-            raise ValueError("Invalid approval JSON object")
-        risky, category, reason = result["risky"], result["category"], result["reason"]
-        if not isinstance(risky, bool):
-            raise TypeError("Invalid risky decision")
-        if not isinstance(category, str) or category not in CATEGORIES:
-            raise ValueError("Invalid risk category")
-        if not isinstance(reason, str) or not reason.strip():
-            raise ValueError("Invalid approval reason")
-        return risky, category, reason.strip()
+        return storage.parse_approval(content, CATEGORIES)
 
 
 @dataclass
@@ -271,15 +252,14 @@ class ActionApprovalGuard:
         self._closed = False
 
     def _emit(self, event: dict[str, Any], event_type: str, **fields: Any) -> None:
-        if self.event_sink is not None:
-            try:
-                self.event_sink(copy.deepcopy({**event, "type": event_type, **fields}))
-            except Exception:
-                logger.exception("Action approval event sink failed")
+        try:
+            storage.emit_approval(self.event_sink, event, event_type, **fields)
+        except Exception:
+            logger.exception("Action approval event sink failed")
 
     def pending(self) -> list[dict[str, Any]]:
         """Return snapshots of unresolved approval requests."""
-        return [copy.deepcopy(item.event) for item in list(self._pending.values())]
+        return storage.pending_approvals(self._pending)
 
     def resolve(self, approval_id: str, approved: bool, decided_by: str | None = None) -> bool:
         """Settle an exact pending ID once; unknown or expired IDs return False."""

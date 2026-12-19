@@ -16,7 +16,7 @@ if TYPE_CHECKING:
 
 @pytest.fixture(autouse=True)
 def _reset_notes_storage(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    monkeypatch.setattr(notes_tools, "_notes_path", None)
+    monkeypatch.setattr(notes_tools._store, "path", None)
     with notes_tools._notes_lock:
         notes_tools._notes_storage.clear()
     yield

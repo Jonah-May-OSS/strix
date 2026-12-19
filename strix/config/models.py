@@ -82,7 +82,7 @@ if TYPE_CHECKING:
     from openai import AsyncOpenAI
     from openai.types.responses.response_prompt_param import ResponsePromptParam
 
-    from strix.config.settings import LlmSettings, ReasoningEffort, Settings
+    from strix.config.settings import ReasoningEffort, Settings
 
 
 logger = logging.getLogger(__name__)
@@ -744,19 +744,9 @@ def _mirror_api_key_to_provider_env(model_name: str | None, api_key: str) -> Non
 
 
 def _configure_litellm_compatibility() -> None:
-    """Apply LiteLLM compatibility, privacy, and callback settings."""
-    import litellm
-
-    litellm.drop_params = True
-    litellm.modify_params = True
-    litellm.turn_off_message_logging = True
-    # Strix uses LiteLLM's success callback to capture provider-reported cost.
-    # Disabling streaming logging also disables that callback for streamed calls.
-    litellm.disable_streaming_logging = False
-    litellm.suppress_debug_info = True
-
-    _register_litellm_cost_callback()
-    _install_openrouter_stream_cost_capture()
+    config.configure_litellm_compatibility(
+        _register_litellm_cost_callback, _install_openrouter_stream_cost_capture
+    )
 
 
 # Agent ids are 8 hex characters and can repeat across runs; the session id
@@ -829,54 +819,10 @@ def _install_openrouter_stream_cost_capture() -> None:
     litellm.OpenrouterConfig = _StrixOpenrouterConfig  # type: ignore[misc]
 
 
-def _configure_attribution(model_name: str | None) -> None:
-    import litellm
-
-    current: object = litellm.headers
-    existing: dict[str, str] = current if isinstance(current, dict) else {}
-    remaining = {k: v for k, v in existing.items() if k not in OPENROUTER_ATTRIBUTION_HEADERS}
-    litellm.headers = {**remaining, **attribution_headers(model_name)} or None  # type: ignore[assignment]
-
-
-def _configure_extra_headers(llm: LlmSettings) -> None:
-    """Send user-provided default headers on every LLM request.
-
-    Some OpenAI-compatible endpoints require extra HTTP headers (e.g. request
-    attribution or tenant routing) alongside the bearer token. Users supply
-    them via ``LLM_EXTRA_HEADERS``; they are applied to both routing paths:
-    the LiteLLM route (``litellm.headers``) and the SDK-native OpenAI route
-    (a default client carrying ``default_headers``), so they take effect
-    regardless of the ``STRIX_LLM`` prefix.
-    """
-    headers = llm.extra_headers
-    if not headers:
-        return
-    _merge_litellm_headers(headers)
-    _register_openai_client_with_headers(llm, headers)
-
-
-def _merge_litellm_headers(headers: dict[str, str]) -> None:
-    import litellm
-
-    current: object = litellm.headers
-    existing: dict[str, str] = current if isinstance(current, dict) else {}
-    litellm.headers = {**existing, **headers}  # type: ignore[assignment]
-
-
-def _register_openai_client_with_headers(llm: LlmSettings, headers: dict[str, str]) -> None:
-    from agents import set_default_openai_client
-    from agents.models.openai_provider import shared_http_client
-    from openai import AsyncOpenAI
-
-    client = AsyncOpenAI(
-        api_key=llm.api_key or "not-needed",
-        base_url=llm.api_base,
-        default_headers=dict(headers),
-        # The SDK's shared client is the one the request log observes for
-        # reply status, headers and provider request ids.
-        http_client=shared_http_client(),
-    )
-    set_default_openai_client(client, use_for_tracing=False)
+_configure_attribution = config.configure_attribution
+_configure_extra_headers = config.configure_extra_headers
+_merge_litellm_headers = config.merge_litellm_headers
+_register_openai_client_with_headers = config.register_openai_client_with_headers
 
 
 def _configure_litellm_default(name: str, value: str) -> None:

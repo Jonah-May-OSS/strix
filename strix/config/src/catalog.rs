@@ -138,7 +138,10 @@ fn _prompt_cache_name_candidates(model_name: Option<&str>) -> Vec<String> {
 }
 
 #[pyfunction(pass_module)]
-fn attribution_headers<'p>(m: &Bound<'p, PyModule>, model_name: Option<&str>) -> PyResult<Obj<'p>> {
+pub(super) fn attribution_headers<'p>(
+    m: &Bound<'p, PyModule>,
+    model_name: Option<&str>,
+) -> PyResult<Obj<'p>> {
     if is_openrouter_model(model_name) {
         m.getattr("OPENROUTER_ATTRIBUTION_HEADERS")
     } else if is_vercel_ai_gateway_model(model_name) {
@@ -149,7 +152,10 @@ fn attribution_headers<'p>(m: &Bound<'p, PyModule>, model_name: Option<&str>) ->
 }
 
 #[pyfunction]
-fn bedrock_route_supports_prompt_caching(py: Python<'_>, model_name: &str) -> PyResult<bool> {
+pub(super) fn bedrock_route_supports_prompt_caching(
+    py: Python<'_>,
+    model_name: &str,
+) -> PyResult<bool> {
     // SDK versions differ in which catalog aliases their checker accepts.
     let sdk = py.import("litellm")?;
     let getattr = py.import("builtins")?.getattr("getattr")?;
@@ -178,7 +184,7 @@ fn bedrock_route_supports_prompt_caching(py: Python<'_>, model_name: &str) -> Py
 }
 
 #[pyfunction]
-fn routes_through_litellm(model_name: Option<&str>) -> bool {
+pub(super) fn routes_through_litellm(model_name: Option<&str>) -> bool {
     let name = clean(model_name);
     if subscription_model(Some(name)).is_some() {
         return false;

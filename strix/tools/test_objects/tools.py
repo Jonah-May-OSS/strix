@@ -12,18 +12,13 @@ import asyncio
 import json
 import logging
 import re
-import threading
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from agents import RunContextWrapper, function_tool
 
 from strix import storage
 from strix.report.writer import append_object_csv, clean_object_details
-
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 
 logger = logging.getLogger(__name__)
@@ -43,26 +38,17 @@ _REGISTRATION_REMINDER = (
     "Ignore this if nothing was created or they are already registered."
 )
 
-_objects: dict[str, dict[str, Any]] = {}
-_lock = threading.RLock()
-_path: Path | None = None
-
-
-def hydrate_test_objects_from_disk(state_dir: Path) -> None:
-    global _path  # noqa: PLW0603
-    with _lock:
-        _path = state_dir / "test_objects.json"
-        storage.restore_inventory(_objects, _path, logger)
-
-
-def _persist() -> None:
-    storage.persist_records(_objects, _path, logger)
+_store = storage.RecordMirror("test_objects", logger)
+_objects = _store.records
+_lock = _store.lock
+hydrate_test_objects_from_disk = _store.hydrate
 
 
 def _append_csv_row(identifier: str, entry: dict[str, Any]) -> None:
-    if _path is None:
+    mirror = _store.path
+    if mirror is None:
         return
-    path = _path.parent.parent / "test_objects.csv"
+    path = mirror.parent.parent / "test_objects.csv"
     try:
         append_object_csv(path, identifier, entry)
     except OSError:
@@ -97,7 +83,7 @@ def register(
                 "created_at": datetime.now(UTC).isoformat(),
             }
             _objects[identifier] = entry
-            _persist()
+            _store.flush()
             _append_csv_row(identifier, entry)
     return True
 

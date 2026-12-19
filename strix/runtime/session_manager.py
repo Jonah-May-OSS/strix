@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 from agents.sandbox.entries import BaseEntry, LocalDir
 from agents.sandbox.manifest import Environment, Manifest
 
+from strix import storage
 from strix.config import load_settings
 from strix.runtime.backends import backend_supports_bind_mounts, get_backend
 from strix.runtime.caido_bootstrap import bootstrap_caido, start_proxy_fallback
@@ -108,62 +109,6 @@ def build_manifest_entries(local_sources: list[dict[str, Any]]) -> dict[str | Pa
     return entries
 
 
-def _extra_file_rel_path(workspace_path: str) -> str | None:
-    """Validate an extra-file target path and return it relative to /workspace.
-
-    Only absolute paths under the workspace root are accepted; anything else
-    (including ``..`` traversal segments) is rejected so callers cannot place
-    orchestrator-provided content outside the sandbox workspace.
-    """
-    prefix = f"{_WORKSPACE_ROOT}/"
-    if not workspace_path.startswith(prefix):
-        return None
-    rel = workspace_path[len(prefix) :].strip("/")
-    if not rel or any(part in ("", ".", "..") for part in rel.split("/")):
-        return None
-    # Control characters would let a path break out of the single line it is
-    # rendered on in the agent task, so the path is rejected rather than escaped.
-    if any(ord(char) < 0x20 or ord(char) == 0x7F for char in rel):
-        return None
-    return rel
-
-
-def _source_root_rels(local_sources: list[dict[str, Any]] | None) -> list[str]:
-    """Workspace-relative roots the local sources occupy (e.g. ``["repo"]``)."""
-    if not local_sources:
-        return []
-    return [
-        str(src.get("workspace_subdir") or "").strip("/")
-        for src in local_sources
-        if src.get("workspace_subdir") and src.get("source_path")
-    ]
-
-
-def _collides_with_source_root(rel: str, source_roots: list[str]) -> bool:
-    """True when an extra-file path would land on or inside a source tree.
-
-    An exact match would replace the whole source tree with one file (a
-    manifest ``entries`` key collision); a path nested under a source root
-    would race the source upload; a path that is an ancestor of a source root
-    would shadow the directory the source materializes into.
-    """
-    for root in source_roots:
-        if not root:
-            continue
-        if rel == root or rel.startswith(f"{root}/") or root.startswith(f"{rel}/"):
-            return True
-    return False
-
-
-def _extra_file_content(extra_file: dict[str, Any]) -> bytes | None:
-    content = extra_file.get("content")
-    if isinstance(content, bytes | bytearray):
-        return bytes(content)
-    if isinstance(content, str):
-        return content.encode("utf-8")
-    return None
-
-
 def build_extra_file_archive(
     extra_files: list[dict[str, Any]],
     local_sources: list[dict[str, Any]] | None = None,
@@ -178,13 +123,15 @@ def build_extra_file_archive(
     earlier extra file — are skipped with a warning. Returns ``None`` when no
     valid file remains.
     """
-    source_roots = _source_root_rels(local_sources)
+    source_roots = storage.source_roots(local_sources)
     placed: list[str] = [_EXTRA_FILE_ARCHIVE_REL]
     buffer = io.BytesIO()
     mtime = int(time.time())
     with tarfile.open(fileobj=buffer, mode="w", format=tarfile.PAX_FORMAT) as archive:
         for extra_file in extra_files:
-            rel, content = _validated_extra_file(extra_file, source_roots + placed)
+            rel, content = storage.validate_workspace_file(
+                extra_file, source_roots + placed, _WORKSPACE_ROOT, logger
+            )
             if rel is None or content is None:
                 continue
             placed.append(rel)
@@ -196,27 +143,6 @@ def build_extra_file_archive(
     if len(placed) == 1:
         return None
     return buffer.getvalue()
-
-
-def _validated_extra_file(
-    extra_file: dict[str, Any], taken: list[str]
-) -> tuple[str | None, bytes | None]:
-    rel = _extra_file_rel_path(str(extra_file.get("workspace_path") or ""))
-    content = _extra_file_content(extra_file)
-    if rel is None or content is None:
-        logger.warning(
-            "Skipping invalid extra file entry (workspace_path=%r)",
-            extra_file.get("workspace_path"),
-        )
-        return None, None
-    if _collides_with_source_root(rel, taken):
-        logger.warning(
-            "Skipping extra file colliding with a local source tree or an "
-            "earlier extra file (workspace_path=%r)",
-            extra_file.get("workspace_path"),
-        )
-        return None, None
-    return rel, content
 
 
 async def stage_extra_files(session: BaseSandboxSession, archive: bytes) -> None:

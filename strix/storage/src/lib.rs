@@ -17,7 +17,9 @@ mod notes;
 mod preview;
 mod snapshot;
 mod todos;
+mod transactions;
 mod views;
+mod workspace;
 
 type Obj<'p> = Bound<'p, PyAny>;
 type Dict<'p> = Bound<'p, PyDict>;
@@ -87,16 +89,32 @@ fn write_snapshot(path: &Path, data: &[u8]) -> io::Result<()> {
 
 #[pyfunction]
 fn save_records(path: PathBuf, records: &Dict<'_>) -> PyResult<()> {
+    let payload = json_text(records)?;
+    records
+        .py()
+        .detach(move || write_snapshot(&path, payload.as_bytes()))?;
+    Ok(())
+}
+
+/// The entire operation, including encoding large replies, runs on the
+/// caller's worker thread rather than on the async event loop.
+#[pyfunction(signature=(operation,/,*args,**kwargs))]
+fn render_record(
+    operation: &Obj<'_>,
+    args: &Bound<'_, pyo3::types::PyTuple>,
+    kwargs: Option<&Dict<'_>>,
+) -> PyResult<String> {
+    json_text(&operation.call(args, kwargs)?)
+}
+
+fn json_text(records: &Obj<'_>) -> PyResult<String> {
     let py = records.py();
     let options = PyDict::new(py);
     options.set_item("ensure_ascii", false)?;
     options.set_item("default", py.get_type::<PyString>())?;
-    let payload: String = py
-        .import("json")?
+    py.import("json")?
         .call_method("dumps", (records,), Some(&options))?
-        .extract()?;
-    py.detach(move || write_snapshot(&path, payload.as_bytes()))?;
-    Ok(())
+        .extract()
 }
 
 fn rows<'p>(data: &Dict<'p>) -> PyResult<Dict<'p>> {
@@ -146,9 +164,17 @@ fn storage(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(load_records, m)?)?;
     m.add_function(wrap_pyfunction!(save_records, m)?)?;
     m.add_function(wrap_pyfunction!(approval::approval_summary, m)?)?;
+    m.add_function(wrap_pyfunction!(approval::approval_text, m)?)?;
+    m.add_function(wrap_pyfunction!(approval::parse_approval, m)?)?;
+    m.add_function(wrap_pyfunction!(approval::emit_approval, m)?)?;
+    m.add_function(wrap_pyfunction!(approval::pending_approvals, m)?)?;
     m.add_function(wrap_pyfunction!(snapshot::run_snapshot, m)?)?;
     m.add_function(wrap_pyfunction!(snapshot::decode_snapshot, m)?)?;
     m.add_function(wrap_pyfunction!(session_connection, m)?)?;
+    m.add_function(wrap_pyfunction!(workspace::source_roots, m)?)?;
+    m.add_function(wrap_pyfunction!(workspace::validate_workspace_file, m)?)?;
+    m.add_class::<transactions::RecordMirror>()?;
+    m.add_function(wrap_pyfunction!(render_record, m)?)?;
     images::register(m)?;
     ledger::register(m)?;
     notes::register(m)?;
