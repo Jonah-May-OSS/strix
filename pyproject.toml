@@ -80,6 +80,7 @@ cache-keys = [
   { file = "strix/Cargo.toml" },
   { file = "strix/Cargo.lock" },
   { file = "strix/bindings.rs" },
+  { file = "strix/await_sdk.rs" },
   { file = "strix/tools/record_bindings.rs" },
   { file = "strix/tools/ledger_bindings.rs" },
   { file = "strix/report/src/metadata/contracts/*.md" },
@@ -304,10 +305,6 @@ ignore = [
 # Stdlib HTTP handler overrides (do_GET/do_POST) and lazy imports that avoid a
 # circular dependency with strix.telemetry.
 "strix/interface/viewer/server.py" = ["N802", "PLC0415"]
-# Lazy imports inside functions to avoid circular dependency with
-# strix.telemetry / strix.report.dedupe / cvss.
-"strix/tools/finish/tool.py" = ["PLC0415", "TC002"]
-"strix/tools/reporting/tool.py" = ["PLC0415", "TC002"]
 # Lazy imports of strix.tools.mcp.client avoid a circular import (client imports
 # the session module at module load).
 "strix/tools/mcp/session.py" = ["PLC0415"]

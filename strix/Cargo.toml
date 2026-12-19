@@ -23,6 +23,11 @@ resolver = "2"
 members = [
     ".",
     "storage",
+    "core/action_approval_files",
+    "tools/_record_tool",
+    "tools/reporting",
+    "tools/finish",
+    "core/sessions",
     "tools/notes",
     "tools/todo",
     "tools/coverage",
