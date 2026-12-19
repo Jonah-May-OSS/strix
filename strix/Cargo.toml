@@ -23,6 +23,9 @@ resolver = "2"
 members = [
     ".",
     "storage",
+    "tools/notes",
+    "tools/todo",
+    "tools/coverage",
     "config/settings",
     "runtime/status",
     "tools/mcp",
