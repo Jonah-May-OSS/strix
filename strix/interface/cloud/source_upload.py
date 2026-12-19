@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import fnmatch
 import hashlib
 import os
 import shutil
@@ -12,12 +11,12 @@ import tempfile
 import zipfile
 from collections import Counter
 from dataclasses import dataclass
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import strix.interface.cloud.http as http  # noqa: PLR0402
+from strix.interface import cloud_policy
 from strix.interface.cloud_policy import _check_file_identity, _selection_stat
-from strix.interface.display import _format_mib
 
 
 if TYPE_CHECKING:
@@ -37,96 +36,15 @@ MAX_IGNORE_BYTES = 64 * 1024
 MAX_IGNORE_PATTERNS = 1_000
 MAX_IGNORE_PATTERN_CHARS = 1_024
 
-_ALWAYS_EXCLUDED_DIRS = frozenset(
-    {
-        ".git",
-        ".hg",
-        ".svn",
-        "node_modules",
-        "vendor",
-        "venv",
-        ".venv",
-        "env",
-        "__pycache__",
-        ".tox",
-        ".pytest_cache",
-        ".mypy_cache",
-        ".ruff_cache",
-        "dist",
-        "build",
-        "coverage",
-        "target",
-        ".next",
-        ".nuxt",
-        ".gradle",
-    }
-)
-_SENSITIVE_NAMES = frozenset(
-    {
-        "id_rsa",
-        "id_dsa",
-        "id_ecdsa",
-        "id_ed25519",
-        "credentials.json",
-        "service-account.json",
-        "service_account.json",
-        ".env",
-        ".npmrc",
-        ".pypirc",
-        ".netrc",
-        ".git-credentials",
-        "application_default_credentials.json",
-    }
-)
-_SENSITIVE_PATTERNS = (
-    "*.pem",
-    "*.key",
-    "*.p12",
-    "*.pfx",
-    "*.keystore",
-    "*.jks",
-    "secrets.*",
-    "secret.*",
-    ".env.*",
-)
-_SENSITIVE_PATH_SUFFIXES = (
-    (".aws", "credentials"),
-    (".aws", "config"),
-    (".docker", "config.json"),
-    (".config", "gcloud", "credentials.db"),
-    (".azure", "accesstokens.json"),
-    (".azure", "azureprofile.json"),
-    (".kube", "config"),
-)
-_ARCHIVE_SUFFIXES = (
-    ".zip",
-    ".tar",
-    ".tgz",
-    ".tar.gz",
-    ".tar.bz2",
-    ".tar.xz",
-    ".7z",
-    ".rar",
-    ".gz",
-    ".bz2",
-    ".xz",
-    ".jar",
-    ".war",
-    ".whl",
-    ".nupkg",
-    ".apk",
-    ".ipa",
-)
-_ARCHIVE_MAGIC_PREFIXES = (
-    b"PK\x03\x04",
-    b"PK\x05\x06",
-    b"PK\x07\x08",
-    b"\x1f\x8b",
-    b"BZh",
-    b"\xfd7zXZ\x00",
-    b"7z\xbc\xaf\x27\x1c",
-    b"Rar!\x1a\x07",
-)
+_has_archive_magic = cloud_policy._has_archive_magic
+_exclusion_reason = cloud_policy._exclusion_reason
+_pruned_directory_reason = cloud_policy._pruned_directory_reason
+_git_relative_path = cloud_policy._git_relative_path
+_check_candidate_limit = cloud_policy._check_candidate_limit
+_validate_patterns = cloud_policy._validate_patterns
+_read_ignore_file = cloud_policy._read_ignore_file
+_load_ignore_patterns = cloud_policy._load_ignore_patterns
+_archive_too_large_error = cloud_policy._archive_too_large_error
 
 
 @dataclass(frozen=True)
@@ -160,23 +78,12 @@ class SourceManifest:
         archive_bytes: int | None = None,
         archive_sha256: str | None = None,
     ) -> dict[str, object]:
-        result: dict[str, object] = {
-            "source": str(self.source),
-            "file_count": len(self.files),
-            "uncompressed_bytes": self.total_bytes,
-            "excluded_count": sum(self.excluded.values()),
-            "excluded_by_reason": dict(sorted(self.excluded.items())),
-            "include_hidden": self.include_hidden,
-            "include_sensitive": self.include_sensitive,
-            "include_archives": self.include_archives,
-        }
-        if archive_bytes is not None:
-            result["archive_bytes"] = archive_bytes
-        if archive_sha256 is not None:
-            result["archive_sha256"] = archive_sha256
-        if show_files:
-            result["files"] = [item.archive_name for item in self.files]
-        return result
+        return cloud_policy._manifest_summary(
+            self,
+            show_files=show_files,
+            archive_bytes=archive_bytes,
+            archive_sha256=archive_sha256,
+        )
 
 
 @dataclass(frozen=True)
@@ -206,7 +113,7 @@ def prepare_source(
     source = Path(value).expanduser().resolve()
     if not source.is_dir():
         if source.is_file() and (
-            source.name.lower().endswith(_ARCHIVE_SUFFIXES) or _has_archive_magic(source)
+            cloud_policy._archive_name(source.name) or _has_archive_magic(source)
         ):
             raise http.CloudError(
                 f"--source must be a directory, not an archive: {source}",
@@ -243,22 +150,6 @@ def prepare_source(
 
 
 _LARGEST_FILES_SHOWN = 5
-
-
-def _archive_too_large_error(manifest: SourceManifest, archive_bytes: int) -> http.CloudError:
-    """Name the largest selected files so the user knows what to exclude."""
-    largest = sorted(manifest.files, key=lambda item: item.size, reverse=True)
-    listed = ", ".join(
-        f"{item.archive_name} ({_format_mib(item.size)})" for item in largest[:_LARGEST_FILES_SHOWN]
-    )
-    return http.CloudError(
-        f"the source archive is {_format_mib(archive_bytes)}, larger than the "
-        f"{_format_mib(MAX_ARCHIVE_BYTES)} upload limit. Largest files: {listed}.",
-        next_step=(
-            "Add --exclude patterns for large files or directories, or point --source at a "
-            "smaller directory. Run with --dry-run --show-files to review the selection."
-        ),
-    )
 
 
 def select_source(
@@ -422,17 +313,6 @@ def _git_candidate_paths(git: str, git_root: Path, source: Path) -> Iterator[Pat
                 process.wait()
 
 
-def _git_relative_path(raw: bytes, relative_source: Path) -> Path | None:
-    repo_relative = Path(os.fsdecode(raw))
-    try:
-        relative = repo_relative.relative_to(relative_source)
-    except ValueError:
-        return None
-    if relative.is_absolute() or ".." in relative.parts:
-        raise http.CloudError("Git returned an unsafe source path.")
-    return relative
-
-
 def _walk_candidate_paths(
     source: Path,
     *,
@@ -488,32 +368,6 @@ def _walk_candidate_paths(
             entries.close()
 
 
-def _pruned_directory_reason(
-    relative: Path,
-    *,
-    include_hidden: bool,
-    patterns: list[str],
-) -> str | None:
-    lower_parts = tuple(part.lower() for part in relative.parts)
-    if any(part == ".git" for part in lower_parts):
-        return "git_metadata"
-    if any(part in _ALWAYS_EXCLUDED_DIRS for part in lower_parts):
-        return "dependency_or_build_output"
-    if not include_hidden and any(part.startswith(".") for part in relative.parts):
-        return "hidden"
-    if any(_matches_user_pattern(relative, pattern) for pattern in patterns):
-        return "user_pattern"
-    return None
-
-
-def _check_candidate_limit(count: int) -> None:
-    if count > MAX_CANDIDATE_PATHS:
-        raise http.CloudError(
-            f"source enumeration exceeded {MAX_CANDIDATE_PATHS:,} paths before filtering; "
-            "narrow --source or add directory exclusions."
-        )
-
-
 def _git_root(source: Path) -> Path | None:
     git = shutil.which("git")
     if git is None:
@@ -530,61 +384,6 @@ def _git_root(source: Path) -> Path | None:
         return Path(result.stdout.strip()).resolve()
     except OSError:
         return None
-
-
-def _exclusion_reason(  # noqa: PLR0911
-    relative: Path,
-    *,
-    include_hidden: bool,
-    include_sensitive: bool,
-    include_archives: bool,
-    patterns: list[str],
-) -> str | None:
-    parts = relative.parts
-    lower_parts = tuple(part.lower() for part in parts)
-    if any(part == ".git" for part in lower_parts):
-        return "git_metadata"
-    if any(part in _ALWAYS_EXCLUDED_DIRS for part in lower_parts[:-1]):
-        return "dependency_or_build_output"
-    if not include_hidden and any(part.startswith(".") for part in parts):
-        return "hidden"
-    if any(_matches_user_pattern(relative, pattern) for pattern in patterns):
-        return "user_pattern"
-    name = relative.name.lower()
-    if not include_sensitive and (
-        name in _SENSITIVE_NAMES
-        or any(fnmatch.fnmatch(name, pattern) for pattern in _SENSITIVE_PATTERNS)
-        or any(
-            lower_parts[-len(suffix) :] == suffix
-            for suffix in _SENSITIVE_PATH_SUFFIXES
-            if len(lower_parts) >= len(suffix)
-        )
-    ):
-        return "sensitive_filename"
-    if not include_archives and name.endswith(_ARCHIVE_SUFFIXES):
-        return "nested_archive"
-    return None
-
-
-def _matches_user_pattern(relative: Path, pattern: str) -> bool:
-    """Match exclude globs, including intuitive trailing-slash directory rules."""
-    relative_posix = relative.as_posix()
-    posix = PurePosixPath(relative_posix)
-    if pattern.endswith("/"):
-        directory_pattern = pattern.rstrip("/")
-        if not directory_pattern:
-            return False
-        return (
-            posix.match(directory_pattern)
-            or fnmatch.fnmatch(relative_posix, directory_pattern)
-            or any(
-                PurePosixPath(parent.as_posix()).match(directory_pattern)
-                or fnmatch.fnmatch(parent.as_posix(), directory_pattern)
-                for parent in posix.parents
-                if parent != PurePosixPath(".")
-            )
-        )
-    return posix.match(pattern) or fnmatch.fnmatch(relative_posix, pattern)
 
 
 def _write_archive(destination: Path, files: tuple[SelectedFile, ...]) -> None:
@@ -627,90 +426,3 @@ def _sha256(path: Path) -> str:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
-
-
-def _has_archive_magic(path: Path) -> bool:
-    """Recognize common archive containers even when their suffix is disguised."""
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
-    try:
-        descriptor = os.open(path, flags)
-        with os.fdopen(descriptor, "rb") as stream:
-            header = stream.read(512)
-    except OSError:
-        return False
-    return header.startswith(_ARCHIVE_MAGIC_PREFIXES) or header[257:262] == b"ustar"
-
-
-def _load_ignore_patterns(source: Path) -> list[str]:
-    path = source / ".strixignore"
-    raw_text = _read_ignore_file(path)
-    if raw_text is None:
-        return []
-    if len(raw_text) > MAX_IGNORE_BYTES:
-        raise http.CloudError(f"{path} is larger than the {MAX_IGNORE_BYTES:,}-byte limit.")
-    try:
-        lines = raw_text.decode("utf-8").splitlines()
-    except UnicodeDecodeError as exc:
-        raise http.CloudError(f"{path} must be UTF-8 text.") from exc
-    patterns: list[str] = []
-    for line_number, raw in enumerate(lines, start=1):
-        value = raw.strip()
-        if not value or value.startswith("#"):
-            continue
-        if value.startswith("!"):
-            raise http.CloudError(
-                f"{path}:{line_number}: negated patterns are not supported; use exclude-only globs."
-            )
-        patterns.append(value)
-        if len(patterns) > MAX_IGNORE_PATTERNS:
-            raise http.CloudError(
-                f"{path} contains more than {MAX_IGNORE_PATTERNS:,} exclusion patterns."
-            )
-    return patterns
-
-
-def _read_ignore_file(path: Path) -> bytes | None:
-    """Read a bounded regular ignore file without blocking on a FIFO or device."""
-    try:
-        descriptor = os.open(
-            path,
-            os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0),
-        )
-    except FileNotFoundError:
-        return None
-    except OSError as exc:
-        raise http.CloudError(f"could not read {path}: {exc}") from exc
-    try:
-        info = os.fstat(descriptor)
-    except OSError as exc:
-        os.close(descriptor)
-        raise http.CloudError(f"could not inspect {path}: {exc}") from exc
-    if not stat.S_ISREG(info.st_mode):
-        os.close(descriptor)
-        raise http.CloudError(f"{path} must be a regular file.")
-    try:
-        stream = os.fdopen(descriptor, "rb")
-    except OSError as exc:
-        os.close(descriptor)
-        raise http.CloudError(f"could not read {path}: {exc}") from exc
-    try:
-        return stream.read(MAX_IGNORE_BYTES + 1)
-    except OSError as exc:
-        raise http.CloudError(f"could not read {path}: {exc}") from exc
-    finally:
-        stream.close()
-
-
-def _validate_patterns(patterns: list[str]) -> None:
-    if len(patterns) > MAX_IGNORE_PATTERNS:
-        raise http.CloudError(
-            f"source upload accepts at most {MAX_IGNORE_PATTERNS:,} exclusion patterns."
-        )
-    for pattern in patterns:
-        if len(pattern) > MAX_IGNORE_PATTERN_CHARS:
-            raise http.CloudError(
-                "source exclusion patterns must be at most "
-                f"{MAX_IGNORE_PATTERN_CHARS:,} characters each."
-            )
-        if "\x00" in pattern:
-            raise http.CloudError("source exclusion patterns cannot contain NUL bytes.")

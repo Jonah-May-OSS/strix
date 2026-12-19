@@ -16,6 +16,7 @@ mod cloud_policy;
 mod display;
 mod file_identity;
 mod panels;
+mod source_privacy;
 
 #[pyfunction(signature=(value, *, trusted_origin=None, require_trusted_origin=false))]
 fn is_safe_web_url(
