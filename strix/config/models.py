@@ -19,7 +19,6 @@ from agents import (
     set_tracing_disabled,
 )
 from agents.model_settings import ModelSettings
-from agents.models.fake_id import FAKE_RESPONSES_ID
 from agents.models.interface import Model, ModelProvider
 from agents.models.multi_provider import MultiProvider
 from agents.models.openai_responses import OpenAIResponsesModel
@@ -30,12 +29,10 @@ from agents.retry import (
     retry_policies,
 )
 from openai.types.responses import (
-    Response,
     ResponseCompletedEvent,
     ResponseOutputItemAddedEvent,
     ResponseOutputItemDoneEvent,
 )
-from openai.types.responses.response_usage import ResponseUsage
 from openai.types.shared import Reasoning
 
 from strix import config
@@ -45,7 +42,7 @@ from strix.config.loader import load_settings
 from strix.config.tool_call_arguments import repair_input
 from strix.config.tool_call_ids import TurnCallIdRewriter, dedupe_input
 from strix.config.tool_call_limits import TurnToolCallLimiter
-from strix.llm import request_log
+from strix.llm import context_budget, request_log
 from strix.llm.provider_errors import ProviderFailure, classify_provider_failure
 from strix.telemetry import diagnostics
 
@@ -82,7 +79,6 @@ if TYPE_CHECKING:
     from agents.models.interface import ModelTracing
     from agents.retry import ModelRetryAdvice, ModelRetryAdviceRequest
     from agents.tool import Tool
-    from agents.usage import Usage
     from openai import AsyncOpenAI
     from openai.types.responses.response_prompt_param import ResponsePromptParam
 
@@ -434,20 +430,9 @@ def _split_cached_prefix(
     model_input: str | list[Any],
     model_settings: ModelSettings,
 ) -> tuple[str | None, str | list[Any]]:
-    """Split the system prompt at each ``CACHE_POINT`` on cache-point routes.
-
-    LiteLLM puts a cache point at the end of each system message, so each part
-    gets its own. Other routes get the prompt with the markers removed.
-    """
-    if not system_instructions or CACHE_POINT not in system_instructions:
-        return system_instructions, model_input
-    extra_args = model_settings.extra_args or {}
-    if "cache_control_injection_points" not in extra_args:
-        return system_instructions.replace(CACHE_POINT, ""), model_input
-    if isinstance(model_input, str):
-        model_input = [{"role": "user", "content": model_input}]
-    parts = [part for part in system_instructions.split(CACHE_POINT) if part.strip()]
-    return None, [*({"role": "system", "content": part} for part in parts), *model_input]
+    return context_budget.split_cached_prefix(
+        system_instructions, model_input, model_settings, CACHE_POINT
+    )
 
 
 async def _aclose(stream: AsyncIterator[TResponseStreamEvent]) -> None:
@@ -538,43 +523,8 @@ def _guard_event(
     return event
 
 
-def _completed_stream_event(
-    model_response: ModelResponse, model_name: object | None
-) -> TResponseStreamEvent:
-    """Wrap a non-streamed ``ModelResponse`` as the terminal event of a stream.
-
-    The run loop builds its authoritative per-turn response solely from the
-    ``response.completed`` event, so a single event carrying the full output
-    and usage is all it needs.
-    """
-    response = Response(
-        id=model_response.response_id or FAKE_RESPONSES_ID,
-        created_at=time.time(),
-        model=str(model_name) if model_name else "",
-        object="response",
-        output=list(model_response.output),
-        tool_choice="auto",
-        tools=[],
-        parallel_tool_calls=False,
-        usage=_response_usage(model_response.usage),
-    )
-    return ResponseCompletedEvent(
-        response=response,
-        sequence_number=0,
-        type="response.completed",
-    )
-
-
-def _response_usage(usage: Usage | None) -> ResponseUsage | None:
-    if usage is None:
-        return None
-    return ResponseUsage(
-        input_tokens=usage.input_tokens,
-        output_tokens=usage.output_tokens,
-        total_tokens=usage.total_tokens,
-        input_tokens_details=usage.input_tokens_details,
-        output_tokens_details=usage.output_tokens_details,
-    )
+_completed_stream_event = diagnostics._completed_stream_event
+_response_usage = diagnostics._response_usage
 
 
 class _CredentialedLitellmProvider(ModelProvider):

@@ -385,6 +385,8 @@ fn finish_event<'p>(
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<attempt::Attempt>()?;
+    m.add_function(wrap_pyfunction!(sdk::_response_usage, m)?)?;
+    m.add_function(wrap_pyfunction!(sdk::_completed_stream_event, m)?)?;
     m.add_function(wrap_pyfunction!(attempt::_completed_metadata, m)?)?;
     cost::register(m)?;
     dispatch::register(m)?;

@@ -22,6 +22,52 @@ mod views;
 type Obj<'p> = Bound<'p, PyAny>;
 type Dict<'p> = Bound<'p, PyDict>;
 
+/// Called with the SDK lock held. A SQLite connection's own context
+/// manager ends transactions but does not close the handle.
+#[pyfunction]
+fn session_connection<'p>(session: &Obj<'p>) -> PyResult<Obj<'p>> {
+    if session.getattr("_closed")?.is_truthy()? {
+        return Err(pyo3::exceptions::PyRuntimeError::new_err(
+            "SQLiteSession is closed",
+        ));
+    }
+    let py = session.py();
+    let context = py.import("contextlib")?;
+    if session.getattr("_is_memory_db")?.is_truthy()? {
+        return context.call_method1("nullcontext", (session.getattr("_shared_connection")?,));
+    }
+    let options = PyDict::new(py);
+    options.set_item("check_same_thread", false)?;
+    let path = session.getattr("db_path")?.str()?;
+    let conn = py
+        .import("sqlite3")?
+        .call_method("connect", (path,), Some(&options))?;
+    context.call_method1("closing", (conn,))
+}
+
+#[test]
+fn borrowed_connections_survive_exit_and_closed_sessions_fail() -> PyResult<()> {
+    Python::attach(|py| {
+        let session = py.import("types")?.call_method0("SimpleNamespace")?;
+        session.setattr("_closed", false)?;
+        session.setattr("_is_memory_db", true)?;
+        let shared = py
+            .import("sqlite3")?
+            .call_method1("connect", (":memory:",))?;
+        session.setattr("_shared_connection", &shared)?;
+        let context = session_connection(&session)?;
+        assert!(context.call_method0("__enter__")?.is(&shared));
+        context.call_method1("__exit__", (py.None(), py.None(), py.None()))?;
+        shared.call_method1("execute", ("SELECT 1",))?;
+        shared.call_method0("close")?;
+        session.setattr("_closed", true)?;
+        assert!(session_connection(&session)
+            .unwrap_err()
+            .is_instance_of::<pyo3::exceptions::PyRuntimeError>(py));
+        Ok(())
+    })
+}
+
 fn write_snapshot(path: &Path, data: &[u8]) -> io::Result<()> {
     let parent = path
         .parent()
@@ -102,6 +148,7 @@ fn storage(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(approval::approval_summary, m)?)?;
     m.add_function(wrap_pyfunction!(snapshot::run_snapshot, m)?)?;
     m.add_function(wrap_pyfunction!(snapshot::decode_snapshot, m)?)?;
+    m.add_function(wrap_pyfunction!(session_connection, m)?)?;
     images::register(m)?;
     ledger::register(m)?;
     notes::register(m)?;
