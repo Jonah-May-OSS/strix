@@ -16,6 +16,7 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
 import strix.interface.cloud.http as http  # noqa: PLR0402
+from strix.interface.cloud_policy import _check_file_identity, _selection_stat
 from strix.interface.display import _format_mib
 
 
@@ -299,6 +300,10 @@ def select_source(
         if not stat.S_ISREG(info.st_mode):
             excluded["symlink_or_non_file"] += 1
             continue
+        try:
+            info = _selection_stat(path, info, archive_name)
+        except OSError as exc:
+            raise http.CloudError(f"could not inspect {archive_name}: {exc}") from exc
         if not include_archives and _has_archive_magic(path):
             excluded["nested_archive"] += 1
             continue
@@ -593,19 +598,7 @@ def _write_archive(destination: Path, files: tuple[SelectedFile, ...]) -> None:
             except OSError as exc:
                 raise http.CloudError(f"could not safely read {item.archive_name}: {exc}") from exc
             with os.fdopen(descriptor, "rb") as source_file:
-                current = os.fstat(source_file.fileno())
-                if (
-                    not stat.S_ISREG(current.st_mode)
-                    or current.st_size != item.size
-                    or current.st_dev != item.device
-                    or current.st_ino != item.inode
-                    or current.st_mtime_ns != item.mtime_ns
-                    or current.st_ctime_ns != item.ctime_ns
-                ):
-                    raise http.CloudError(
-                        f"{item.archive_name} changed while the source archive was being built; "
-                        "retry."
-                    )
+                _check_file_identity(item, source_file.fileno())
                 info = zipfile.ZipInfo(item.archive_name)
                 info.compress_type = zipfile.ZIP_DEFLATED
                 info.external_attr = 0o100644 << 16
@@ -620,16 +613,8 @@ def _write_archive(destination: Path, files: tuple[SelectedFile, ...]) -> None:
                             )
                         target.write(chunk)
                         remaining -= len(chunk)
-                    final = os.fstat(source_file.fileno())
-                    if (
-                        source_file.read(1)
-                        or not stat.S_ISREG(final.st_mode)
-                        or final.st_size != item.size
-                        or final.st_dev != item.device
-                        or final.st_ino != item.inode
-                        or final.st_mtime_ns != item.mtime_ns
-                        or final.st_ctime_ns != item.ctime_ns
-                    ):
+                    _check_file_identity(item, source_file.fileno())
+                    if source_file.read(1):
                         raise http.CloudError(
                             f"{item.archive_name} changed while the source archive was being "
                             "built; retry."

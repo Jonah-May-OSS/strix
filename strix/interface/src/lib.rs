@@ -12,7 +12,9 @@ mod notices;
 #[path = "../shared/api.rs"]
 mod api;
 mod cloud_display;
+mod cloud_policy;
 mod display;
+mod file_identity;
 mod panels;
 
 #[pyfunction(signature=(value, *, trusted_origin=None, require_trusted_origin=false))]
@@ -149,6 +151,7 @@ fn interface(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
     notices::register(m)?;
     display::register(m)?;
+    cloud_policy::register(m)?;
     m.add_function(wrap_pyfunction!(run_offline, m)?)?;
     m.add_function(wrap_pyfunction!(main, m)?)?;
     m.add("__all__", ["main"])?;
