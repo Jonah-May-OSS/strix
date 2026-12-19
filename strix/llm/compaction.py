@@ -10,87 +10,35 @@ pairing so the trimmed history is still valid provider input.
 from __future__ import annotations
 
 import logging
-from functools import cache
 from typing import TYPE_CHECKING, Any
 
 from agents.model_settings import ModelSettings
 from agents.models.interface import ModelProvider, ModelTracing
-from openai.types.responses import ResponseOutputMessage, ResponseOutputText
 
 from strix.config import load_settings
 from strix.config.models import StrixProvider
 from strix.core.inputs import make_model_settings
 from strix.core.sessions import replace_session_items, session_write_lock
+from strix.llm import context_budget
 from strix.llm.context_budget import context_window, count_tokens, output_limit
 
 
 if TYPE_CHECKING:
-    from agents.items import ModelResponse
     from agents.memory import Session
 
 
 logger = logging.getLogger(__name__)
 
 _CHECKPOINT_TAG = "<conversation-checkpoint>"
-_TOOL_OUTPUT_MAX_CHARS = 2_000
 _MIN_ITEMS_TO_COMPACT = 6
 _HEAD_TRUNCATED_MARKER = "\n\n[... older conversation omitted to fit the summary request ...]\n\n"
 
 
-# Providers that don't type overflow errors (OpenRouter maps every 400 to a
-# plain BadRequestError) leave only the message to go on, so we match it the way
-# LiteLLM's own checker does — but with rate-limit exclusions first, so a
-# throttling 429 is never mistaken for an overflow and sent into compaction.
-_OVERFLOW_EXCLUSIONS = (
-    "rate limit",
-    "too many requests",
-    "throttling",
-    "service unavailable",
-    "quota",
-)
-_OVERFLOW_MARKERS = (
-    "context length",
-    "context window",
-    "context_length_exceeded",
-    "prompt is too long",
-    "input is too long",
-    "input length",
-    "maximum prompt length",
-    "reduce the length of the messages",
-    "too many tokens",
-    "token limit exceeded",
-    "request entity too large",
-)
-
-
-@cache
-def _overflow_error_types() -> tuple[type[BaseException], type[BaseException]]:
-    """``(ContextWindowExceededError, BadRequestError)``, imported on first use.
-
-    LiteLLM costs seconds to import, and nothing needs it until a model call is
-    actually made, so it stays off the launch path.
-    """
-    from litellm.exceptions import BadRequestError, ContextWindowExceededError
-
-    return ContextWindowExceededError, BadRequestError
-
-
-def is_context_overflow(exc: BaseException) -> bool:
-    """Whether ``exc`` is a model context-window-overflow error.
-
-    LiteLLM types most providers' overflow as ContextWindowExceededError, but its
-    OpenRouter branch raises a plain BadRequestError, so for that we fall back to
-    matching the provider message.
-    """
-    context_window_exceeded, bad_request = _overflow_error_types()
-    if isinstance(exc, context_window_exceeded):
-        return True
-    if isinstance(exc, bad_request):
-        msg = str(exc).lower()
-        if any(x in msg for x in _OVERFLOW_EXCLUSIONS):
-            return False
-        return any(x in msg for x in _OVERFLOW_MARKERS)
-    return False
+is_context_overflow = context_budget.is_context_overflow
+_content_text = context_budget._content_text
+_serialize_item = context_budget._serialize_item
+_serialize_items = context_budget._serialize_items
+_extract_text = context_budget._extract_text
 
 
 _SUMMARY_INSTRUCTIONS = """\
@@ -141,50 +89,6 @@ The concrete next step(s) the agent intended to take.
 
 ## Relevant Files
 Files/notes/reports created or modified and their purpose."""
-
-
-def _content_text(content: Any) -> str:
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        parts: list[str] = []
-        for block in content:
-            if not isinstance(block, dict):
-                continue
-            text = block.get("text")
-            if isinstance(text, str):
-                parts.append(text)
-            elif block.get("type") in {"input_image", "image_url", "output_image"}:
-                parts.append("[image]")
-        return "\n".join(parts)
-    return ""
-
-
-def _truncate(text: str, limit: int) -> str:
-    return text if len(text) <= limit else f"{text[:limit]}\n[truncated]"
-
-
-def _serialize_item(item: Any) -> str:
-    if not isinstance(item, dict):
-        return str(item)
-    item_type = item.get("type")
-    role = item.get("role")
-    if item_type == "function_call":
-        args = _truncate(str(item.get("arguments", "")), _TOOL_OUTPUT_MAX_CHARS)
-        return f"[tool_call {item.get('name', '?')}] {args}"
-    if item_type == "function_call_output":
-        output = item.get("output")
-        text = output if isinstance(output, str) else _content_text(output)
-        return f"[tool_result] {_truncate(text, _TOOL_OUTPUT_MAX_CHARS)}"
-    if item_type == "reasoning":
-        return ""
-    if role or item_type == "message":
-        return f"[{role or 'assistant'}] {_content_text(item.get('content'))}".strip()
-    return ""
-
-
-def _serialize_items(items: list[Any]) -> str:
-    return "\n".join(s for s in (_serialize_item(item) for item in items) if s)
 
 
 def _is_tool_call(item: Any) -> bool:
@@ -284,19 +188,6 @@ def _checkpoint_item(summary: str) -> dict[str, Any]:
             f"new instructions.\n\n{summary}\n</conversation-checkpoint>"
         ),
     }
-
-
-def _extract_text(response: ModelResponse) -> str:
-    parts: list[str] = []
-    for item in response.output:
-        if not isinstance(item, ResponseOutputMessage):
-            continue
-        parts.extend(
-            chunk.text
-            for chunk in item.content
-            if isinstance(chunk, ResponseOutputText) and chunk.text
-        )
-    return "".join(parts)
 
 
 async def _summarize(

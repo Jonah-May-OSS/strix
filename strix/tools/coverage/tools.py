@@ -18,14 +18,18 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import tempfile
 import threading
 import uuid
 from datetime import UTC, datetime
-from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from agents import RunContextWrapper, function_tool
+
+from strix import storage
+
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 logger = logging.getLogger(__name__)
@@ -35,67 +39,31 @@ _coverage_storage: dict[str, dict[str, Any]] = {}
 _coverage_lock = threading.RLock()
 _coverage_path: Path | None = None
 _ENTRY_ID_GENERATION_ATTEMPTS = 1024
-_EVIDENCE_PREVIEW_CHARS = 240
-
-VALID_OUTCOMES: tuple[str, ...] = (
-    "reported",
-    "no_issue_found",
-    "ruled_out",
-    "not_applicable",
-    "needs_follow_up",
-)
-
-_OUTCOMES_REQUIRING_EVIDENCE = frozenset({"ruled_out", "not_applicable", "needs_follow_up"})
-
-
-def _caller_identity(ctx: RunContextWrapper) -> tuple[str | None, str | None]:
-    """Return the (agent_id, agent_name) of the agent invoking this tool."""
-    inner = ctx.context if isinstance(ctx.context, dict) else {}
-    raw_agent_id = inner.get("agent_id")
-    agent_id = raw_agent_id if isinstance(raw_agent_id, str) else None
-    agent_name: str | None = None
-    coordinator = inner.get("coordinator")
-    if agent_id is not None and coordinator is not None:
-        names = getattr(coordinator, "names", {})
-        if isinstance(names, dict):
-            raw_agent_name = names.get(agent_id)
-            agent_name = raw_agent_name if isinstance(raw_agent_name, str) else None
-    return agent_id, agent_name
+VALID_OUTCOMES = storage.VALID_OUTCOMES
+_caller_identity = storage.record_author
+_validate = storage.validate_coverage
 
 
 def _generate_entry_id() -> str | None:
-    """Allocate an unused entry id. Callers must already hold ``_coverage_lock``."""
-    for _ in range(_ENTRY_ID_GENERATION_ATTEMPTS):
-        entry_id = uuid.uuid4().hex[:6]
-        if entry_id not in _coverage_storage:
-            return entry_id
-    return None
+    return storage.unused_record_id(_coverage_storage, uuid.uuid4, _ENTRY_ID_GENERATION_ATTEMPTS)
 
 
 def hydrate_coverage_from_disk(state_dir: Path) -> None:
     global _coverage_path  # noqa: PLW0603
-    _coverage_path = state_dir / "coverage.json"
     with _coverage_lock:
+        _coverage_path = state_dir / "coverage.json"
         _coverage_storage.clear()
-        if not _coverage_path.exists():
-            return
         try:
-            data = json.loads(_coverage_path.read_text(encoding="utf-8"))
+            data = storage.load_records(_coverage_path)
         except (OSError, json.JSONDecodeError):
             logger.exception(
                 "coverage.json at %s is unreadable; starting with empty coverage",
                 _coverage_path,
             )
             return
-        if not isinstance(data, dict):
+        if data is None:
             return
-        _coverage_storage.update(
-            {
-                eid: entry
-                for eid, entry in data.items()
-                if isinstance(eid, str) and isinstance(entry, dict)
-            }
-        )
+        _coverage_storage.update(data)
         logger.info(
             "coverage hydrated from %s (%d entr(ies))",
             _coverage_path,
@@ -115,19 +83,7 @@ def _persist_locked() -> None:
     if path is None:
         return
     try:
-        payload = json.dumps(_coverage_storage, ensure_ascii=False, default=str)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            dir=str(path.parent),
-            prefix=f".{path.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as tmp:
-            tmp.write(payload)
-            tmp_path = Path(tmp.name)
-        tmp_path.replace(path)
+        storage.save_records(path, _coverage_storage)
     except Exception:
         logger.exception("coverage persist to %s failed", path)
 
@@ -135,37 +91,11 @@ def _persist_locked() -> None:
 def get_coverage_entries() -> list[dict[str, Any]]:
     """Return every coverage entry, newest last. Used by ``finish_scan``."""
     with _coverage_lock:
-        entries = [{**entry, "entry_id": eid} for eid, entry in _coverage_storage.items()]
-    entries.sort(key=lambda e: str(e.get("created_at", "")))
-    return entries
+        return storage.coverage_entries(_coverage_storage)
 
 
 def outcome_counts() -> dict[str, int]:
-    """Count coverage entries per outcome, in the canonical outcome order."""
-    counts: dict[str, int] = {}
-    for entry in get_coverage_entries():
-        outcome = str(entry.get("outcome", "")).lower()
-        counts[outcome] = counts.get(outcome, 0) + 1
-    return {o: counts[o] for o in VALID_OUTCOMES if o in counts}
-
-
-def _validate(
-    *, surface: str, risk_area: str, outcome: str, evidence: str
-) -> tuple[str, list[str]]:
-    errors: list[str] = []
-    if not surface.strip():
-        errors.append("surface cannot be empty - name the endpoint, route, file, or component")
-    if not risk_area.strip():
-        errors.append("risk_area cannot be empty - name what you were testing for")
-    normalized = outcome.strip().lower().replace("-", "_").replace(" ", "_")
-    if normalized not in VALID_OUTCOMES:
-        errors.append(f"Invalid outcome: {outcome!r}. Must be one of: {list(VALID_OUTCOMES)}")
-    elif normalized in _OUTCOMES_REQUIRING_EVIDENCE and not evidence.strip():
-        errors.append(
-            f"evidence is required for outcome '{normalized}' - name the specific control, "
-            "the reason it does not apply, or what is still missing"
-        )
-    return normalized, errors
+    return storage.outcome_counts(get_coverage_entries())
 
 
 def _duplicate_of_locked(surface: str, risk_area: str) -> tuple[str, dict[str, Any]] | None:
@@ -326,52 +256,9 @@ def _update_impl(
 def _list_impl(
     *, outcome: str | None, surface: str | None, caller_agent_id: str | None
 ) -> dict[str, Any]:
-    normalized_outcome: str | None = None
-    if outcome and outcome.strip():
-        normalized_outcome = outcome.strip().lower().replace("-", "_").replace(" ", "_")
-        if normalized_outcome not in VALID_OUTCOMES:
-            return {
-                "success": False,
-                "error": f"Invalid outcome: {outcome!r}. Must be one of: {list(VALID_OUTCOMES)}",
-            }
-
-    entries: list[dict[str, Any]] = []
-    for entry in get_coverage_entries():
-        if normalized_outcome and entry.get("outcome") != normalized_outcome:
-            continue
-        if surface and surface.strip().lower() not in str(entry.get("surface", "")).lower():
-            continue
-        listing = {
-            "entry_id": entry.get("entry_id"),
-            "surface": entry.get("surface", ""),
-            "risk_area": entry.get("risk_area", ""),
-            "outcome": entry.get("outcome", ""),
-            "created_at": entry.get("created_at", ""),
-        }
-        evidence = str(entry.get("evidence", ""))
-        if evidence:
-            listing["evidence"] = (
-                f"{evidence[:_EVIDENCE_PREVIEW_CHARS].rstrip()}..."
-                if len(evidence) > _EVIDENCE_PREVIEW_CHARS
-                else evidence
-            )
-        agent_name = entry.get("agent_name")
-        if agent_name:
-            listing["agent_name"] = agent_name
-        history = entry.get("history")
-        if isinstance(history, list) and history:
-            listing["previous_outcomes"] = [str(h.get("outcome", "")) for h in history]
-        if caller_agent_id is not None and entry.get("agent_id") == caller_agent_id:
-            listing["by_you"] = True
-        entries.append(listing)
-
-    return {
-        "success": True,
-        "entries": entries,
-        "filtered_count": len(entries),
-        "total_count": len(_coverage_storage),
-        "outcome_counts": outcome_counts(),
-    }
+    return storage.coverage_listing(
+        get_coverage_entries(), outcome=outcome, surface=surface, caller_agent_id=caller_agent_id
+    )
 
 
 @function_tool(timeout=30)

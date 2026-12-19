@@ -10,7 +10,9 @@ use std::{
 };
 
 mod images;
+mod ledger;
 mod preview;
+mod todos;
 mod views;
 
 type Obj<'p> = Bound<'p, PyAny>;
@@ -87,6 +89,8 @@ fn storage(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(load_records, m)?)?;
     m.add_function(wrap_pyfunction!(save_records, m)?)?;
     images::register(m)?;
+    ledger::register(m)?;
+    todos::register(m)?;
     views::register(m)?;
     preview::register(m)
 }

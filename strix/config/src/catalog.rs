@@ -190,6 +190,48 @@ fn routes_through_litellm(model_name: Option<&str>) -> bool {
     })
 }
 
+// Accept the same four paste formats as the CLI. This only parses local
+// text; state verification and token exchange stay with the login caller.
+type Redirect = (Option<String>, Option<String>);
+
+fn redirect_fields(py: Python<'_>, text: &str) -> PyResult<Redirect> {
+    let query = py
+        .import("urllib.parse")?
+        .call_method1("parse_qs", (text,))?;
+    let first = |key: &str| -> PyResult<Option<String>> {
+        let values = query.call_method1("get", (key,))?;
+        if values.is_truthy()? {
+            values.get_item(0)?.extract()
+        } else {
+            Ok(None)
+        }
+    };
+    Ok((first("code")?, first("state")?))
+}
+
+#[pyfunction]
+fn parse_redirect_input(py: Python<'_>, value: Option<&str>) -> PyResult<Redirect> {
+    let text = clean(value);
+    if text.is_empty() {
+        return Ok((None, None));
+    }
+    match py.import("urllib.parse")?.call_method1("urlparse", (text,)) {
+        Ok(url) if url.getattr("scheme")?.is_truthy()? && url.getattr("query")?.is_truthy()? => {
+            return redirect_fields(py, &url.getattr("query")?.extract::<String>()?);
+        }
+        Err(err) if !err.is_instance_of::<PyValueError>(py) => return Err(err),
+        _ => {}
+    }
+    if let Some((code, state)) = text.split_once('#') {
+        let nonempty = |s: &str| (!s.is_empty()).then(|| s.to_owned());
+        return Ok((nonempty(code), nonempty(state)));
+    }
+    if text.contains("code=") {
+        return redirect_fields(py, text);
+    }
+    Ok((Some(text.to_owned()), None))
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let app = PyDict::new(m.py());
     app.set_item("HTTP-Referer", "https://strix.ai")?;
@@ -199,6 +241,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("APP_ATTRIBUTION_HEADERS", app)?;
     m.add("OPENROUTER_ATTRIBUTION_HEADERS", router)?;
     m.add("SUBSCRIPTION_PREFIX", PREFIX)?;
+    m.add_function(wrap_pyfunction!(parse_redirect_input, m)?)?;
     m.add_function(wrap_pyfunction!(subscription_model, m)?)?;
     m.add_function(wrap_pyfunction!(auth_mode, m)?)?;
     m.add_function(wrap_pyfunction!(resolve_effort_models, m)?)?;
