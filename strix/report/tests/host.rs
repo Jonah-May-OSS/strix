@@ -165,3 +165,6 @@ mod usage;
 
 #[path = "host/writer.rs"]
 mod writer;
+
+#[path = "host/terminal.rs"]
+mod terminal;

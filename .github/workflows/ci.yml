@@ -146,7 +146,7 @@ jobs:
               assert f"strix/{package}/__init__.abi3.so" in names
               assert f"strix/{package}/__init__.py" not in names
               assert f"strix/{package}.py" not in names
-          assert not any(n.startswith("strix/") and n.endswith((".rs", "Cargo.lock", "Cargo.toml")) for n in names)
+          assert not any(n.startswith("strix/") and n.endswith((".rs", "Cargo.lock", "Cargo.toml", "/.gitignore")) for n in names)
           for module in ("protocol", "projection", "live_view"):
               assert f"strix/interface/tui/backend/{module}.py" not in names
           assert "strix/bin/DEJAVU-LICENSE.txt" in names, names

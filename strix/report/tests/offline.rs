@@ -182,3 +182,6 @@ fn implementation_and_package_tests_have_no_python_sources() {
         }
     }
 }
+
+#[path = "host/startup.rs"]
+mod startup;

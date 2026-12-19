@@ -4,6 +4,13 @@ use super::*;
 use pyo3::exceptions::{PyException, PyOSError, PyOverflowError, PyRecursionError, PyValueError};
 use pyo3::types::{PyBool, PyFloat, PyInt, PyString, PyTuple, PyType};
 mod details;
+mod provider;
+mod response;
+use provider::classify_provider_failure;
+use response::{
+    _litellm_cost, _litellm_finish_reason, _litellm_hidden_details, _litellm_response_details,
+    _openai_finish_reason,
+};
 
 const MESSAGE_LIMIT: usize = 2000;
 const FINISH_LIMIT: usize = 128;
@@ -351,6 +358,12 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("FINISH_REASON_MAX_CHARS", FINISH_LIMIT)?;
     macro_rules! add{($($f:ident),+)=>{$(m.add_function(wrap_pyfunction!($f,m)?)?;)+}}
     add!(
+        classify_provider_failure,
+        _litellm_cost,
+        _litellm_response_details,
+        _litellm_hidden_details,
+        _litellm_finish_reason,
+        _openai_finish_reason,
         clean_error_message,
         request_id_from_headers,
         request_id_from_text,

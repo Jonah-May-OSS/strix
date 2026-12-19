@@ -78,9 +78,12 @@ json_text = diagnostics.json_text
 json_size = diagnostics.json_size
 api_host = diagnostics.api_host
 _int_or_none = diagnostics._int_or_none
-_float_or_none = diagnostics._float_or_none
 _str_or_none = diagnostics._str_or_none
-_finish_reason = diagnostics._finish_reason
+_litellm_cost = diagnostics._litellm_cost
+_litellm_response_details = diagnostics._litellm_response_details
+_litellm_hidden_details = diagnostics._litellm_hidden_details
+_litellm_finish_reason = diagnostics._litellm_finish_reason
+_openai_finish_reason = diagnostics._openai_finish_reason
 _litellm_usage = diagnostics._litellm_usage
 _openai_usage = diagnostics._openai_usage
 _log_line_sink = diagnostics._log_line_sink
@@ -297,14 +300,6 @@ def _to_datetime(value: object, fallback: datetime) -> datetime:
 # --------------------------------------------------------------------------- #
 # LiteLLM route                                                                #
 # --------------------------------------------------------------------------- #
-
-
-def _litellm_finish_reason(response: object) -> str | None:
-    choices = getattr(response, "choices", None)
-    if not isinstance(choices, list) or not choices:
-        return None
-    first: object = cast("list[object]", choices)[0]
-    return _finish_reason(getattr(first, "finish_reason", None))
 
 
 def _litellm_request_body(kwargs: Mapping[str, Any]) -> object:
@@ -526,42 +521,6 @@ def event_from_litellm(
     return _litellm_failure(base, kwargs, exc, error_info, slo, reply_headers)
 
 
-def _litellm_response_details(response: object) -> dict[str, Any] | None:
-    """Everything LiteLLM's normalized response says about the call except the choices."""
-    if isinstance(response, BaseModel):
-        summary: dict[str, Any] = response.model_dump(exclude={"choices"}, exclude_none=True)
-    else:
-        summary = {}
-        for name in ("id", "created", "model", "object", "system_fingerprint", "service_tier"):
-            value = getattr(response, name, None)
-            if value is not None:
-                summary[name] = value
-        usage = getattr(response, "usage", None)
-        if usage is not None:
-            summary["usage"] = usage
-    choices = getattr(response, "choices", None)
-    if isinstance(choices, list) and choices:
-        first: object = cast("list[object]", choices)[0]
-        summary["choice"] = {
-            "finish_reason": getattr(first, "finish_reason", None),
-            "provider_specific_fields": getattr(first, "provider_specific_fields", None),
-        }
-        summary["choice_count"] = len(cast("list[object]", choices))
-    return summary or None
-
-
-def _litellm_hidden_details(hidden: Mapping[str, Any], slo: Mapping[str, Any]) -> dict[str, Any]:
-    """LiteLLM's own bookkeeping for the call (model id, cache hit, overhead, cost basis)."""
-    litellm_info: dict[str, Any] = {
-        k: v for k, v in hidden.items() if k not in {"additional_headers", "api_base"}
-    }
-    for name in ("cache_hit", "saved_cache_cost", "model_group", "model_id"):
-        value = slo.get(name)
-        if value is not None:
-            litellm_info.setdefault(name, value)
-    return litellm_info
-
-
 def _litellm_success(
     base: LlmRequestEvent,
     kwargs: Mapping[str, Any],
@@ -570,9 +529,7 @@ def _litellm_success(
     slo: Mapping[str, Any],
 ) -> LlmRequestEvent:
     usage = _litellm_usage(response)
-    cost = _float_or_none(kwargs.get("response_cost"))
-    if cost is None:
-        cost = _float_or_none(hidden.get("response_cost"))
+    cost = _litellm_cost(kwargs, hidden)
     return replace(
         base,
         status_code=200,
@@ -1146,16 +1103,6 @@ def _openai_response_details(
     if response is None:
         return None
     return {"usage": response.usage, "output_items": len(response.output)}
-
-
-def _openai_finish_reason(event: ResponseCompletedEvent) -> str | None:
-    """``completed`` / ``incomplete:<reason>`` from a Responses API terminal event."""
-    status = _str_or_none(event.response.status)
-    details = event.response.incomplete_details
-    reason = details.reason if details is not None else None
-    if status == "incomplete" and reason:
-        return _finish_reason(f"incomplete:{reason}")
-    return _finish_reason(status)
 
 
 def failure_text(exc: BaseException) -> str:

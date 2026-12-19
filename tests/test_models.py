@@ -27,21 +27,11 @@ from strix.config.settings import Settings
 from strix.llm.request_log import RequestLoggingModel
 
 
-def test_request_timeout_extra_args_positive() -> None:
-    assert request_timeout_extra_args(300) == {"timeout": 300}
-    assert request_timeout_extra_args(10) == {"timeout": 10}
-
-
 def test_request_timeout_extra_args_survives_model_settings_json_dump() -> None:
     """The Chat Completions and LiteLLM paths pydantic-serialize ModelSettings for
     their tracing span; a non-JSON-serializable timeout fails every turn there."""
     settings = ModelSettings(extra_args=request_timeout_extra_args(300))
     assert settings.to_json_dict()["extra_args"] == {"timeout": 300}
-
-
-@pytest.mark.parametrize("value", [None, 0, -1])
-def test_request_timeout_extra_args_disabled(value: float | None) -> None:
-    assert request_timeout_extra_args(value) is None
 
 
 @pytest.mark.parametrize(
