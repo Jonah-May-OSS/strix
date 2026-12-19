@@ -22,6 +22,7 @@ import urllib.parse
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from strix import config
 from strix.utils.local_policy import profile
 
 
@@ -372,16 +373,6 @@ def get_subscription_client() -> AsyncOpenAI:
     return _subscription_client
 
 
-SUBSCRIPTION_PREFIX = "chatgpt/"
-
-
-def subscription_model(model_name: str | None) -> str | None:
-    """The model slug behind a ``chatgpt/<model>`` STRIX_LLM, or None."""
-    name = (model_name or "").strip()
-    if not name.lower().startswith(SUBSCRIPTION_PREFIX):
-        return None
-    return name[len(SUBSCRIPTION_PREFIX) :] or None
-
-
-def auth_mode(model_name: str | None) -> str:
-    return "subscription" if subscription_model(model_name) else "api_key"
+SUBSCRIPTION_PREFIX = config.SUBSCRIPTION_PREFIX
+subscription_model = config.subscription_model
+auth_mode = config.auth_mode

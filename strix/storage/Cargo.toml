@@ -1,0 +1,20 @@
+[package]
+name = "strix-storage"
+version = "0.1.0"
+edition = "2021"
+publish = false
+build = "../bindings.rs"
+
+[lib]
+name = "storage"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+tempfile = "3"
+pyo3.workspace = true
+
+[dev-dependencies]
+pyo3 = { workspace = true, features = ["auto-initialize"] }
+
+[build-dependencies]
+pyo3-build-config.workspace = true

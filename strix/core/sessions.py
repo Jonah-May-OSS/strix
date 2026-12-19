@@ -12,6 +12,11 @@ from weakref import WeakKeyDictionary
 from agents.items import ItemHelpers
 from agents.memory import SQLiteSession
 
+from strix import storage
+
+
+scrub_images_from_items = storage.scrub_images_from_items
+
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -55,35 +60,6 @@ async def seed_initial_input(session: Session, initial_input: Any) -> bool:
             return False
         await session.add_items(items)
     return True
-
-
-_IMAGE_REJECTED_TEXT = "[image rejected by the model]"
-_IMAGE_ELIDED_TEXT = "[older screenshot elided to bound context memory]"
-_INHERITED_IMAGE_TEXT = "[screenshot omitted from inherited context]"
-
-
-def _output_has_image(item_dict: dict[str, Any]) -> bool:
-    return (
-        item_dict.get("type") == "function_call_output"
-        and isinstance(item_dict.get("output"), list)
-        and any(isinstance(b, dict) and b.get("type") == "input_image" for b in item_dict["output"])
-    )
-
-
-def _elided_output(item_dict: dict[str, Any], text: str) -> dict[str, Any]:
-    # Replace only image blocks; sibling text blocks are preserved.
-    output = item_dict.get("output")
-    blocks = output if isinstance(output, list) else []
-    return {
-        "type": "function_call_output",
-        "call_id": item_dict.get("call_id"),
-        "output": [
-            {"type": "input_text", "text": text}
-            if isinstance(block, dict) and block.get("type") == "input_image"
-            else block
-            for block in blocks
-        ],
-    }
 
 
 _session_write_locks: WeakKeyDictionary[Session, asyncio.Lock] = WeakKeyDictionary()
@@ -159,56 +135,11 @@ async def replace_session_items(
 async def strip_all_images_from_session(session: Session) -> bool:
     """Replace every image tool output with a text placeholder (rejection recovery)."""
 
-    def _transform(items: list[Any]) -> tuple[list[Any], bool]:
-        rebuilt: list[Any] = []
-        changed = False
-        for item in items:
-            item_dict = cast("dict[str, Any]", item) if isinstance(item, dict) else None
-            if item_dict is not None and _output_has_image(item_dict):
-                rebuilt.append(_elided_output(item_dict, _IMAGE_REJECTED_TEXT))
-                changed = True
-            else:
-                rebuilt.append(item)
-        return rebuilt, changed
-
-    return await _rewrite_session(session, _transform)
+    return await _rewrite_session(session, storage.redact_images)
 
 
 async def enforce_image_budget(session: Session, max_images: int) -> bool:
-    """Keep only the most recent ``max_images`` image outputs; elide older ones."""
+    """Keep only the most recent image outputs under the session write lock."""
     if max_images < 0:
         return False
-
-    def _transform(items: list[Any]) -> tuple[list[Any], bool]:
-        image_indices = [
-            i
-            for i, item in enumerate(items)
-            if isinstance(item, dict) and _output_has_image(cast("dict[str, Any]", item))
-        ]
-        if len(image_indices) <= max_images:
-            return items, False
-        to_elide = set(image_indices[: len(image_indices) - max_images])
-        rebuilt = [
-            _elided_output(cast("dict[str, Any]", item), _IMAGE_ELIDED_TEXT)
-            if i in to_elide
-            else item
-            for i, item in enumerate(items)
-        ]
-        return rebuilt, True
-
-    return await _rewrite_session(session, _transform)
-
-
-def scrub_images_from_items(items: list[Any], *, text: str = _INHERITED_IMAGE_TEXT) -> list[Any]:
-    """Return a copy of ``items`` with every image block replaced by text."""
-
-    def _scrub(obj: Any) -> Any:
-        if isinstance(obj, dict):
-            if obj.get("type") == "input_image":
-                return {"type": "input_text", "text": text}
-            return {k: _scrub(v) for k, v in obj.items()}
-        if isinstance(obj, list):
-            return [_scrub(v) for v in obj]
-        return obj
-
-    return [_scrub(item) for item in items]
+    return await _rewrite_session(session, lambda items: storage.redact_images(items, max_images))

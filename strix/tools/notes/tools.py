@@ -5,17 +5,20 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import tempfile
 import threading
 import uuid
 from datetime import UTC, datetime
-from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from agents import RunContextWrapper, function_tool
 
+from strix import storage
+from strix.storage import load_records, save_records
 from strix.tools.nullish import clean_optional
 
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
@@ -23,7 +26,6 @@ logger = logging.getLogger(__name__)
 _notes_storage: dict[str, dict[str, Any]] = {}
 _VALID_NOTE_CATEGORIES = ["general", "findings", "methodology", "questions", "plan", "wiki"]
 _notes_lock = threading.RLock()
-_DEFAULT_CONTENT_PREVIEW_CHARS = 280
 _NOTE_ID_GENERATION_ATTEMPTS = 1024
 
 _notes_path: Path | None = None
@@ -54,28 +56,20 @@ def _generate_note_id() -> str | None:
 
 def hydrate_notes_from_disk(state_dir: Path) -> None:
     global _notes_path  # noqa: PLW0603
-    _notes_path = state_dir / "notes.json"
     with _notes_lock:
+        _notes_path = state_dir / "notes.json"
         _notes_storage.clear()
-        if not _notes_path.exists():
-            return
         try:
-            data = json.loads(_notes_path.read_text(encoding="utf-8"))
+            data = load_records(_notes_path)
         except (OSError, json.JSONDecodeError):
             logger.exception(
                 "notes.json at %s is unreadable; starting with empty notes",
                 _notes_path,
             )
             return
-        if not isinstance(data, dict):
+        if data is None:
             return
-        _notes_storage.update(
-            {
-                nid: note
-                for nid, note in data.items()
-                if isinstance(nid, str) and isinstance(note, dict)
-            }
-        )
+        _notes_storage.update(data)
         logger.info(
             "notes hydrated from %s (%d note(s))",
             _notes_path,
@@ -84,97 +78,13 @@ def hydrate_notes_from_disk(state_dir: Path) -> None:
 
 
 def _persist() -> None:
-    path = _notes_path
-    if path is None:
-        return
-    try:
-        payload = json.dumps(_notes_storage, ensure_ascii=False, default=str)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with (
-            _notes_lock,
-            tempfile.NamedTemporaryFile(
-                mode="w",
-                encoding="utf-8",
-                dir=str(path.parent),
-                prefix=f".{path.name}.",
-                suffix=".tmp",
-                delete=False,
-            ) as tmp,
-        ):
-            tmp.write(payload)
-            tmp_path = Path(tmp.name)
-        tmp_path.replace(path)
-    except Exception:
-        logger.exception("notes persist to %s failed", path)
-
-
-def _filter_notes(
-    category: str | None = None,
-    tags: list[str] | None = None,
-    search_query: str | None = None,
-) -> list[dict[str, Any]]:
-    category = clean_optional(category)
-    search_query = clean_optional(search_query)
-
-    filtered: list[dict[str, Any]] = []
-    for note_id, note in _notes_storage.items():
-        if category and note.get("category") != category:
-            continue
-        if tags:
-            note_tags = note.get("tags", [])
-            if not any(tag in note_tags for tag in tags):
-                continue
-        if search_query:
-            search_lower = search_query.lower()
-            title_match = search_lower in note.get("title", "").lower()
-            content_match = search_lower in note.get("content", "").lower()
-            if not (title_match or content_match):
-                continue
-        entry = note.copy()
-        entry["note_id"] = note_id
-        filtered.append(entry)
-    filtered.sort(key=lambda x: x.get("created_at", ""), reverse=True)
-    return filtered
-
-
-def _mark_authorship(
-    entry: dict[str, Any], note: dict[str, Any], caller_agent_id: str | None
-) -> dict[str, Any]:
-    """Attach the note's author and flag whether the caller wrote it."""
-    agent_name = note.get("agent_name")
-    if agent_name:
-        entry["agent_name"] = agent_name
-    agent_id = note.get("agent_id")
-    if agent_id:
-        entry["agent_id"] = agent_id
-    if caller_agent_id is not None and agent_id == caller_agent_id:
-        entry["by_you"] = True
-    return entry
-
-
-def _to_note_listing_entry(
-    note: dict[str, Any],
-    *,
-    include_content: bool = False,
-    caller_agent_id: str | None = None,
-) -> dict[str, Any]:
-    entry = {
-        "note_id": note.get("note_id"),
-        "title": note.get("title", ""),
-        "category": note.get("category", "general"),
-        "tags": note.get("tags", []),
-        "created_at": note.get("created_at", ""),
-        "updated_at": note.get("updated_at", ""),
-    }
-    content = str(note.get("content", ""))
-    if include_content:
-        entry["content"] = content
-    elif content:
-        if len(content) > _DEFAULT_CONTENT_PREVIEW_CHARS:
-            entry["content_preview"] = f"{content[:_DEFAULT_CONTENT_PREVIEW_CHARS].rstrip()}..."
-        else:
-            entry["content_preview"] = content
-    return _mark_authorship(entry, note, caller_agent_id)
+    with _notes_lock:
+        if _notes_path is None:
+            return
+        try:
+            save_records(_notes_path, _notes_storage)
+        except Exception:
+            logger.exception("notes persist to %s failed", _notes_path)
 
 
 def _create_note_impl(
@@ -243,13 +153,14 @@ def _list_notes_impl(
 ) -> dict[str, Any]:
     with _notes_lock:
         try:
-            filtered = _filter_notes(category=category, tags=tags, search_query=search)
-            notes = [
-                _to_note_listing_entry(
-                    n, include_content=include_content, caller_agent_id=caller_agent_id
-                )
-                for n in filtered
-            ]
+            notes = storage.list_notes(
+                _notes_storage,
+                category=clean_optional(category),
+                tags=tags,
+                search=clean_optional(search),
+                include_content=include_content,
+                caller_agent_id=caller_agent_id,
+            )
         except (ValueError, TypeError) as e:
             return {
                 "success": False,
@@ -280,7 +191,7 @@ def _get_note_impl(note_id: str, caller_agent_id: str | None = None) -> dict[str
                 }
             note_with_id = note.copy()
             note_with_id["note_id"] = note_id
-            _mark_authorship(note_with_id, note, caller_agent_id)
+            storage.mark_authorship(note_with_id, note, caller_agent_id)
         except (ValueError, TypeError) as e:
             return {"success": False, "error": f"Failed to get note: {e}", "note": None}
         else:

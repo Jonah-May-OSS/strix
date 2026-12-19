@@ -1,6 +1,7 @@
 //! Resolve the public settings API only after the package has its import path.
 use pyo3::{exceptions::PyAttributeError, prelude::*, types::PyList};
 
+mod catalog;
 mod history;
 mod model_names;
 mod validation;
@@ -48,6 +49,7 @@ fn config(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(validation::split_effort_models, m)?)?;
     model_names::register(m)?;
     history::register(m)?;
+    catalog::register(m)?;
     let mut names = MODELS.to_vec();
     names.extend(FUNCTIONS);
     m.setattr("__all__", PyList::new(m.py(), names)?)

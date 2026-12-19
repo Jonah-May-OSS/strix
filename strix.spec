@@ -128,6 +128,7 @@ hiddenimports = [
     'strix.agents',
     'strix.agents.factory',
     'strix.agents.prompt',
+    'strix.storage',
     'strix.config',
     'strix.runtime.status',
     'strix.tools.wait_for_user',
