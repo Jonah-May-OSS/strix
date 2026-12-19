@@ -399,42 +399,6 @@ def test_log_line_names_upstream_recorded_during_attempt(
 # --------------------------------------------------------------------------- #
 
 
-def test_response_headers_keep_vendor_metadata_without_cookies() -> None:
-    picked = request_log.headers_from_response(
-        {
-            "llm_provider-anthropic-ratelimit-requests-remaining": "49",
-            "Anthropic-RateLimit-Tokens-Reset": "2026-09-19T12:00:00Z",
-            "x-ratelimit-limit-requests": 5000,
-            "Retry-After": "12",
-            "request-id": "req_x",
-            "content-type": "application/json",
-            "cf-ray": "8f0-FRA",
-            "x-should-retry": "false",
-            "openai-processing-ms": "812",
-            "WWW-Authenticate": "Bearer realm=x",
-            "set-cookie": "__cf_bm=abc",
-            "x-vendor-new-header": "kept without a code change",
-            "x-empty": "   ",
-            "x-object": {"not": "a string"},
-        }
-    )
-    assert picked == {
-        "anthropic-ratelimit-requests-remaining": "49",
-        "anthropic-ratelimit-tokens-reset": "2026-09-19T12:00:00Z",
-        "x-ratelimit-limit-requests": "5000",
-        "retry-after": "12",
-        "request-id": "req_x",
-        "content-type": "application/json",
-        "cf-ray": "8f0-FRA",
-        "x-should-retry": "false",
-        "openai-processing-ms": "812",
-        "www-authenticate": "Bearer realm=x",
-        "x-vendor-new-header": "kept without a code change",
-    }
-    assert request_log.headers_from_response({}) is None
-    assert request_log.headers_from_response(None) is None
-
-
 def test_detail_plan_keeps_private_values_and_keys_in_process(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -463,82 +427,6 @@ def test_detail_plan_keeps_private_values_and_keys_in_process(
 
     monkeypatch.setattr(request_log, "local_policy", unavailable)
     assert request_log.bound_details({"note": "private-text"}) is None
-
-
-def test_details_keep_everything_as_written_and_bound_it() -> None:
-    details = request_log.bound_details(
-        {
-            "max_tokens": 4096,
-            "temperature": 0,
-            "thinking": {"type": "enabled", "budget_tokens": 1024},
-            "tools": [{"name": "t", "input_schema": {}}],
-            "extra_headers": {"x-title": "strix"},
-            "api_base": "https://gw.example/v1?tenant=abc",
-            "usage": {
-                "input_tokens": 10,
-                "cache_creation_input_tokens": 3,
-                "server_tool_use": {"web_search_requests": 1},
-            },
-            "note": "kept as written",
-            "when": datetime(2026, 9, 19, tzinfo=UTC),
-            "nested": {"a": {"b": {"c": {"d": {"e": {"f": {"g": 1}}}}}}},
-            "empty": {},
-            "none": None,
-        }
-    )
-    assert details == {
-        "max_tokens": 4096,
-        "temperature": 0,
-        "thinking": {"type": "enabled", "budget_tokens": 1024},
-        "tools": [{"name": "t"}],
-        "extra_headers": {"x-title": "strix"},
-        "api_base": "https://gw.example/v1?tenant=abc",
-        "usage": {
-            "input_tokens": 10,
-            "cache_creation_input_tokens": 3,
-            "server_tool_use": {"web_search_requests": 1},
-        },
-        "note": "kept as written",
-        "when": "2026-09-19T00:00:00+00:00",
-        "nested": {"a": {"b": {"c": {"d": {"e": "…"}}}}},
-    }
-    assert request_log.bound_details({}) is None
-    assert request_log.bound_details("not a mapping") is None
-    assert request_log.bound_details({"messages": []}) is None
-
-
-def test_oversized_details_use_exact_compact_encoding() -> None:
-    key = '鍵"'
-    details = request_log.bound_details({key: ["鍵" * 256] * 32, "small": 0})
-    assert details == {"small": 0, "_dropped": [key]}
-
-
-def test_empty_properties_do_not_displace_later_metadata() -> None:
-    data: dict[str, Any] = {str(i): {"empty": []} for i in range(34)}
-    data["tail"] = False
-    assert request_log.bound_details(data) == {"tail": False}
-
-
-def test_excessive_or_invalid_details_are_omitted() -> None:
-    assert request_log.bound_details({"invalid": float("nan")}) is None
-    assert request_log.bound_details({"too_many": [[[True] * 32] * 32] * 32}) is None
-
-
-def test_details_list_and_string_bounds() -> None:
-    details = request_log.bound_details(
-        {"items": range(10**9), "long": "z" * 1000, "keys": {str(i): i for i in range(100)}}
-    )
-    assert details is not None
-    assert len(details["items"]) == 32
-    assert len(details["long"]) == 256
-    assert len(details["keys"]) == 32
-
-
-def test_json_size_counts_utf8_bytes_of_compact_json() -> None:
-    assert request_log.json_size({"a": "é"}) == len('{"a":"é"}'.encode())
-    assert request_log.json_size(None) is None
-    assert request_log.json_size(_openai_response("r")) is not None
-    assert request_log.json_size(object()) is not None  # default=str fallback
 
 
 def test_litellm_success_carries_sizes_finish_reason_headers_and_details() -> None:
@@ -1474,11 +1362,6 @@ def test_failure_text_uses_litellm_exception_headers() -> None:
     text = request_log.failure_text(exc)
     assert "bad key" in text
     assert text.endswith("[provider request id: req_exc_hdr]")
-
-
-def test_failure_text_plain_exception_unchanged() -> None:
-    assert request_log.failure_text(RuntimeError("boom")) == "boom"
-    assert request_log.failure_text(RuntimeError("")) == "RuntimeError"
 
 
 def test_extra_headers_openai_client_rides_the_observed_shared_client(

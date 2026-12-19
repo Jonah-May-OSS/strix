@@ -24,25 +24,17 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 import logging
 import time
-import uuid
-from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping
 from contextvars import ContextVar, Token
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from functools import lru_cache
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal
 
-from agents.items import ModelResponse
-from agents.models.fake_id import FAKE_RESPONSES_ID
 from agents.models.interface import Model
-from agents.tool import FunctionTool
-from agents.usage import Usage
-from openai import APIError, APIStatusError
 from openai.types.responses import ResponseCompletedEvent
-from pydantic import BaseModel
 
 from strix.telemetry import diagnostics
 from strix.utils.local_policy import local_policy
@@ -51,7 +43,7 @@ from strix.utils.local_policy import local_policy
 if TYPE_CHECKING:
     from agents.agent_output import AgentOutputSchemaBase
     from agents.handoffs import Handoff
-    from agents.items import TResponseInputItem, TResponseStreamEvent
+    from agents.items import ModelResponse, TResponseInputItem, TResponseStreamEvent
     from agents.model_settings import ModelSettings
     from agents.models.interface import ModelTracing
     from agents.retry import ModelRetryAdvice, ModelRetryAdviceRequest
@@ -77,15 +69,7 @@ merge_details = diagnostics.merge_details
 json_text = diagnostics.json_text
 json_size = diagnostics.json_size
 api_host = diagnostics.api_host
-_int_or_none = diagnostics._int_or_none
-_str_or_none = diagnostics._str_or_none
-_litellm_cost = diagnostics._litellm_cost
-_litellm_response_details = diagnostics._litellm_response_details
-_litellm_hidden_details = diagnostics._litellm_hidden_details
-_litellm_finish_reason = diagnostics._litellm_finish_reason
 _openai_finish_reason = diagnostics._openai_finish_reason
-_litellm_usage = diagnostics._litellm_usage
-_openai_usage = diagnostics._openai_usage
 _log_line_sink = diagnostics._log_line_sink
 
 
@@ -199,15 +183,6 @@ def record_upstream_provider(provider: object, error_type: object = None) -> Non
         reply.upstream_error_type = error_type
 
 
-def _upstream_details(reply: HttpReply | None) -> list[tuple[str, object]]:
-    if reply is None:
-        return []
-    return [
-        ("upstream_provider", reply.upstream_provider),
-        ("upstream_error_type", reply.upstream_error_type),
-    ]
-
-
 async def record_http_reply(response: Response) -> None:
     """httpx ``response`` event hook: remember the reply for the attempt in flight.
 
@@ -278,326 +253,10 @@ def _detail_policy() -> dict[str, Any]:
     return dict(local_policy("diagnostic_policy"))
 
 
-def _real_response_id(response: ModelResponse | None) -> str | None:
-    """The provider's response id; the SDK's chat-completions placeholder is not one."""
-    if response is None or response.response_id == FAKE_RESPONSES_ID:
-        return None
-    return _str_or_none(response.response_id)
-
-
-def _mapping(value: object) -> Mapping[str, Any] | None:
-    return cast("Mapping[str, Any]", value) if isinstance(value, Mapping) else None
-
-
-def _to_datetime(value: object, fallback: datetime) -> datetime:
-    if isinstance(value, datetime):
-        return value if value.tzinfo else value.replace(tzinfo=UTC)
-    if isinstance(value, int | float):
-        return datetime.fromtimestamp(value, tz=UTC)
-    return fallback
-
-
-# --------------------------------------------------------------------------- #
-# LiteLLM route                                                                #
-# --------------------------------------------------------------------------- #
-
-
-def _litellm_request_body(kwargs: Mapping[str, Any]) -> object:
-    """The request as LiteLLM sent it, for its size only.
-
-    The provider payload LiteLLM built (``additional_args.complete_input_dict``)
-    when the adapter recorded it; otherwise model, messages and the provider
-    params, which is the same information before translation.
-    """
-    additional = _mapping(kwargs.get("additional_args"))
-    payload = additional.get("complete_input_dict") if additional else None
-    if isinstance(payload, str | bytes) and payload:
-        return payload
-    if _mapping(payload):
-        return payload
-    body: dict[str, Any] = {"model": kwargs.get("model")}
-    messages = kwargs.get("messages")
-    if messages is not None:
-        body["messages"] = messages
-    optional = _mapping(kwargs.get("optional_params"))
-    if optional:
-        body.update(optional)
-    return body
-
-
-def _count(value: object) -> int | None:
-    return len(cast("Sequence[object]", value)) if isinstance(value, Sequence | Mapping) else None
-
-
-def _litellm_request_details(kwargs: Mapping[str, Any]) -> dict[str, Any]:
-    optional = _mapping(kwargs.get("optional_params")) or {}
-    request: dict[str, Any] = dict(optional)
-    counts = {
-        "message_count": _count(kwargs.get("messages")),
-        "tool_count": _count(optional.get("tools") or optional.get("functions")),
-    }
-    request.update({k: v for k, v in counts.items() if v is not None})
-    return request
-
-
-def _exception_details(exc: BaseException | None) -> dict[str, Any] | None:
-    """What the SDK exception says beyond its message: the error body and its typed fields."""
-    if exc is None:
-        return None
-    error: dict[str, Any] = {}
-    body = _error_body(exc)
-    if body is not None:
-        error["body"] = body
-    for name in ("code", "param", "type", "llm_provider", "max_retries", "num_retries"):
-        value = getattr(exc, name, None)
-        if isinstance(value, str | int) and not isinstance(value, bool):
-            error[name] = value
-    return error or None
-
-
-def _error_body(exc: BaseException) -> object:
-    """The provider's error reply as the SDK kept it.
-
-    The OpenAI SDK parses it onto ``body``. LiteLLM's mapped exceptions keep
-    only their message, which ends in the reply text (``AnthropicException -
-    {...}``); the JSON object in that text is the body.
-    """
-    body = getattr(exc, "body", None)
-    if body is not None:
-        return body
-    text = getattr(exc, "message", None)
-    return _json_object_in(text if isinstance(text, str) else str(exc))
-
-
-def _json_object_in(text: str) -> Mapping[str, Any] | None:
-    start, end = text.find("{"), text.rfind("}")
-    if start < 0 or end <= start:
-        return None
-    try:
-        return _mapping(json.loads(text[start : end + 1]))
-    except ValueError:
-        return None
-
-
-def _exception_headers(exc: BaseException | None) -> Mapping[str, Any] | None:
-    """Provider response headers LiteLLM keeps on a mapped exception.
-
-    Where they live depends on the provider adapter: ``litellm_response_headers``
-    for the HTTP-handler adapters (Anthropic), ``headers`` for the OpenAI SDK
-    adapters, and the wrapped ``response`` otherwise. The first block that
-    names a request id wins; failing that, the first non-empty block.
-    """
-    if exc is None:
-        return None
-    candidates = (
-        getattr(exc, "litellm_response_headers", None),
-        getattr(exc, "headers", None),
-        getattr(getattr(exc, "response", None), "headers", None),
-    )
-    first: Mapping[str, Any] | None = None
-    for raw in candidates:
-        headers = _headers_mapping(raw)
-        if not headers:
-            continue
-        if request_id_from_headers(headers):
-            return headers
-        first = first or headers
-    return first
-
-
-def _exception_body_size(exc: BaseException, status_code: int | None) -> int | None:
-    """Size of the error reply's body: the bytes the OpenAI SDK read, else the
-    body LiteLLM kept. Unknown when no reply arrived or the SDK kept none of it.
-    """
-    if status_code is None:
-        return None
-    if isinstance(exc, APIStatusError):
-        # LiteLLM's mapped exceptions subclass this with an empty stand-in response.
-        with contextlib.suppress(Exception):
-            content = exc.response.content
-            if content:
-                return len(content)
-    return json_size(_error_body(exc))
-
-
-def _litellm_reply_status(exc: BaseException, headers: Mapping[str, Any] | None) -> int | None:
-    """The status of the provider's reply, or None when no reply arrived.
-
-    LiteLLM stamps a status on every exception, including 408 on timeouts and
-    500 on connection failures that never reached the provider. Those are the
-    non-status ``APIError`` family and carry no response headers; a reply that
-    was received always does.
-    """
-    if isinstance(exc, APIError) and not isinstance(exc, APIStatusError) and not headers:
-        return None
-    return _int_or_none(getattr(exc, "status_code", None))
-
-
-def _headers_mapping(headers: object) -> Mapping[str, Any] | None:
-    return cast("Mapping[str, Any]", headers) if isinstance(headers, Mapping) else None
-
-
-def event_from_litellm(
-    kwargs: Mapping[str, Any],
-    response: object,
-    start_time: object,
-    end_time: object,
-    *,
-    outcome: Outcome,
-) -> LlmRequestEvent:
-    """Build the event from a LiteLLM success/failure callback payload."""
-    now = datetime.now(UTC)
-    started = _to_datetime(start_time, now)
-    finished = _to_datetime(end_time, now)
-    slo = _mapping(kwargs.get("standard_logging_object")) or {}
-    hidden = _mapping(slo.get("hidden_params")) or {}
-    litellm_params = _mapping(kwargs.get("litellm_params")) or {}
-    error_info = _mapping(slo.get("error_information")) or {}
-    exc = kwargs.get("exception")
-    exc = exc if isinstance(exc, BaseException) else None
-
-    provider = (
-        _str_or_none(kwargs.get("custom_llm_provider"))
-        or _str_or_none(slo.get("custom_llm_provider"))
-        or _str_or_none(error_info.get("llm_provider"))
-        or _str_or_none(litellm_params.get("custom_llm_provider"))
-    )
-    model = _str_or_none(kwargs.get("model")) or _str_or_none(slo.get("model")) or "unknown"
-    # The endpoint the call was configured with. LiteLLM's hidden ``api_base``
-    # can be the provider default (``api.openai.com``) on a non-streamed call
-    # that actually went to a gateway.
-    host = api_host(
-        _str_or_none(litellm_params.get("api_base"))
-        or _str_or_none(slo.get("api_base"))
-        or _str_or_none(hidden.get("api_base"))
-    )
-    streaming = bool(kwargs.get("stream")) or bool(slo.get("stream"))
-    call_id = (
-        _str_or_none(kwargs.get("litellm_call_id"))
-        or _str_or_none(slo.get("litellm_call_id"))
-        or str(uuid.uuid4())
-    )
-
-    # LiteLLM stores the reply's headers on the logging object or on the
-    # response, depending on the adapter; the first non-empty block is the reply.
-    response_hidden = _mapping(getattr(response, "_hidden_params", None)) or {}
-    reply_headers = _mapping(hidden.get("additional_headers")) or _mapping(
-        response_hidden.get("additional_headers")
-    )
-
-    ttft_ms: int | None = None
-    if streaming:
-        first = kwargs.get("completion_start_time")
-        if first is not None:
-            first_at = _to_datetime(first, started)
-            ttft_ms = max(0, int((first_at - started).total_seconds() * 1000))
-
-    context = current_call_context()
-    base = LlmRequestEvent(
-        call_id=call_id,
-        route="litellm",
-        provider=provider,
-        model=model,
-        api_host=host,
-        streaming=streaming,
-        outcome=outcome,
-        status_code=None,
-        provider_request_id=request_id_from_reply(reply_headers),
-        response_id=None,
-        error_type=None,
-        error_message=None,
-        started_at=started,
-        finished_at=finished,
-        duration_ms=max(0, int((finished - started).total_seconds() * 1000)),
-        agent_id=context.agent_id,
-        agent_name=context.agent_name,
-        retry_attempt=context.retry_attempt,
-        request_bytes=json_size(_litellm_request_body(kwargs)),
-        time_to_first_token_ms=ttft_ms,
-        response_headers=headers_from_response(reply_headers),
-    )
-    if outcome == "success":
-        return _litellm_success(base, kwargs, response, hidden, slo)
-    return _litellm_failure(base, kwargs, exc, error_info, slo, reply_headers)
-
-
-def _litellm_success(
-    base: LlmRequestEvent,
-    kwargs: Mapping[str, Any],
-    response: object,
-    hidden: Mapping[str, Any],
-    slo: Mapping[str, Any],
-) -> LlmRequestEvent:
-    usage = _litellm_usage(response)
-    cost = _litellm_cost(kwargs, hidden)
-    return replace(
-        base,
-        status_code=200,
-        response_id=_str_or_none(getattr(response, "id", None)),
-        input_tokens=usage.get("input_tokens"),
-        output_tokens=usage.get("output_tokens"),
-        cached_input_tokens=usage.get("cached_input_tokens"),
-        total_tokens=usage.get("total_tokens"),
-        cost_usd=cost,
-        response_bytes=json_size(response),
-        finish_reason=_litellm_finish_reason(response),
-        details=merge_details(
-            ("request", _litellm_request_details(kwargs)),
-            ("response", _litellm_response_details(response)),
-            ("litellm", _litellm_hidden_details(hidden, slo)),
-            *_upstream_details(_http_reply.get()),
-        ),
-    )
-
-
-def _litellm_failure(
-    base: LlmRequestEvent,
-    kwargs: Mapping[str, Any],
-    exc: BaseException | None,
-    error_info: Mapping[str, Any],
-    slo: Mapping[str, Any],
-    reply_headers: Mapping[str, Any] | None,
-) -> LlmRequestEvent:
-    status_code: int | None = None
-    error_type: str | None = None
-    error_message: str | None = None
-    response_bytes: int | None = None
-    error: dict[str, Any] = {}
-    if exc is not None:
-        reply_headers = reply_headers or _exception_headers(exc)
-        status_code = _litellm_reply_status(exc, reply_headers)
-        error_type = type(exc).__name__
-        error_message = clean_error_message(exc)
-        response_bytes = _exception_body_size(exc, status_code)
-        error = _exception_details(exc) or {}
-    else:
-        code = error_info.get("error_code")
-        status_code = _int_or_none(code)
-        if status_code is None and isinstance(code, str) and code.isdigit():
-            status_code = int(code)
-    error_type = error_type or _str_or_none(error_info.get("error_class")) or "Exception"
-    if error_message is None:
-        raw = _str_or_none(error_info.get("error_message")) or _str_or_none(slo.get("error_str"))
-        error_message = raw[:ERROR_MESSAGE_MAX_CHARS] if raw else error_type
-    provider = _str_or_none(error_info.get("llm_provider"))
-    if provider:
-        error.setdefault("llm_provider", provider)
-    hidden = _mapping(slo.get("hidden_params")) or {}
-    return replace(
-        base,
-        status_code=status_code,
-        provider_request_id=request_id_from_reply(reply_headers, error_message),
-        error_type=error_type,
-        error_message=error_message,
-        response_bytes=response_bytes,
-        response_headers=headers_from_response(reply_headers),
-        details=merge_details(
-            ("request", _litellm_request_details(kwargs)),
-            ("error", error or None),
-            ("litellm", _litellm_hidden_details(hidden, slo)),
-            *_upstream_details(_http_reply.get()),
-        ),
-    )
+# Keep SDK callbacks and task-local context here. The native event builder
+# measures the request and returns only bounded metadata to the sinks.
+event_from_litellm = diagnostics.event_from_litellm
+failure_text = diagnostics.failure_text
 
 
 def _build_litellm_logger() -> Any:
@@ -673,26 +332,6 @@ def _observe_sdk_shared_http_client() -> None:
 # --------------------------------------------------------------------------- #
 
 
-def _openai_error_fields(exc: BaseException) -> tuple[int | None, str | None]:
-    """(status_code, provider_request_id) from an OpenAI SDK exception."""
-    status: int | None = None
-    request_id: str | None = None
-    if isinstance(exc, APIStatusError):
-        status = _int_or_none(exc.status_code)
-        request_id = _str_or_none(exc.request_id)
-    return status, request_id or request_id_from_reply(_openai_error_headers(exc), str(exc))
-
-
-def _openai_error_headers(exc: BaseException) -> Mapping[str, Any] | None:
-    if not isinstance(exc, APIStatusError):
-        return None
-    headers = exc.response.headers
-    try:
-        return dict(headers.items())
-    except Exception:  # noqa: BLE001 - httpx.Headers, or a test double without items()
-        return _headers_mapping(headers)
-
-
 class RequestLoggingModel(Model):
     """Record one event per attempt around a Model's ``get_response`` and
     ``stream_response``.
@@ -758,111 +397,24 @@ class RequestLoggingModel(Model):
             if streaming and first_event_mono is not None
             else None
         )
-        context = current_call_context()
-        base = LlmRequestEvent(
-            call_id=str(uuid.uuid4()),
-            route=self._route,
-            provider=self._provider,
-            model=self._model_name,
-            api_host=self._host,
-            streaming=streaming,
-            outcome="success",
-            status_code=reply.status_code or 200,
-            provider_request_id=request_id_from_reply(reply.headers),
-            response_id=None,
-            error_type=None,
-            error_message=None,
-            started_at=started,
-            finished_at=finished,
-            duration_ms=duration_ms,
-            agent_id=context.agent_id,
-            agent_name=context.agent_name,
-            retry_attempt=context.retry_attempt,
-            request_bytes=request.size,
-            time_to_first_token_ms=ttft_ms,
-            finish_reason=finish_reason,
-            response_headers=headers_from_response(reply.headers),
-        )
-        if exc is None:
-            usage = _openai_usage(response) if response is not None else {}
-            response_id = _real_response_id(response)
-            body_source = (
-                raw_response
-                if raw_response is not None
-                else (response.output if response is not None else None)
-            )
-            return replace(
-                base,
-                response_id=response_id,
-                input_tokens=usage.get("input_tokens"),
-                output_tokens=usage.get("output_tokens"),
-                cached_input_tokens=usage.get("cached_input_tokens"),
-                total_tokens=usage.get("total_tokens"),
-                response_bytes=json_size(body_source),
-                details=merge_details(
-                    ("request", request.details),
-                    ("response", _openai_response_details(response, raw_response)),
-                    *_upstream_details(reply),
-                ),
-            )
-        status, request_id = _openai_error_fields(exc)
-        error_headers = _openai_error_headers(exc)
-        # A reply the hook saw but the SDK turned into an exception (a
-        # cancel mid-stream, an unparsable 200) keeps its wire status.
-        status = status if status is not None else reply.status_code
-        return replace(
-            base,
-            outcome="error",
-            status_code=status,
-            provider_request_id=request_id or base.provider_request_id,
-            error_type=_cancel_reason(exc) or type(exc).__name__,
-            error_message=_abandonment_message(exc) or clean_error_message(exc),
-            response_bytes=_exception_body_size(exc, status),
-            response_headers=headers_from_response(error_headers) or base.response_headers,
-            details=merge_details(
-                ("request", request.details),
-                ("error", _exception_details(exc)),
-                *_upstream_details(reply),
-            ),
+        return diagnostics._openai_event(
+            self,
+            {
+                "started_at": started,
+                "finished_at": finished,
+                "duration_ms": duration_ms,
+                "streaming": streaming,
+                "time_to_first_token_ms": ttft_ms,
+                "finish_reason": finish_reason,
+            },
+            request,
+            reply,
+            response,
+            raw_response,
+            exc,
         )
 
-    @staticmethod
-    def _request(
-        system_instructions: str | None,
-        input: object,  # noqa: A002
-        model_settings: ModelSettings,
-        tools: list[Tool],
-        *,
-        previous_response_id: str | None,
-        conversation_id: str | None,
-    ) -> _OpenAiRequest:
-        serialized_tools = [
-            {
-                "name": tool.name,
-                "description": tool.description,
-                "parameters": tool.params_json_schema,
-            }
-            if isinstance(tool, FunctionTool)
-            else {"name": tool.name}
-            for tool in tools
-        ]
-        body: dict[str, Any] = {
-            "instructions": system_instructions,
-            "input": input,
-            "tools": serialized_tools,
-        }
-        settings = _model_settings_dict(model_settings)
-        body.update({k: v for k, v in settings.items() if v is not None})
-        if previous_response_id:
-            body["previous_response_id"] = previous_response_id
-        if conversation_id:
-            body["conversation_id"] = conversation_id
-        details: dict[str, Any] = dict(settings)
-        details["input_items"] = _count(input) if not isinstance(input, str) else 1
-        details["tool_count"] = len(tools)
-        details["previous_response_id"] = previous_response_id
-        details["conversation_id"] = conversation_id
-        return _OpenAiRequest(size=json_size(body), details=details)
+    _request = staticmethod(diagnostics._openai_request)
 
     def _should_emit(self, exc: BaseException | None) -> bool:
         return not self._abandoned_only or _is_abandonment(exc)
@@ -991,18 +543,7 @@ class RequestLoggingModel(Model):
                     first_event_mono = time.monotonic()
                 if isinstance(event, ResponseCompletedEvent):
                     finish_reason = _openai_finish_reason(event)
-                    raw_usage = event.response.usage
-                    usage = Usage()
-                    if raw_usage is not None:
-                        usage = Usage(
-                            requests=1,
-                            input_tokens=raw_usage.input_tokens,
-                            output_tokens=raw_usage.output_tokens,
-                            total_tokens=raw_usage.total_tokens,
-                            input_tokens_details=raw_usage.input_tokens_details,
-                            output_tokens_details=raw_usage.output_tokens_details,
-                        )
-                    completed = ModelResponse(output=[], usage=usage, response_id=event.response.id)
+                    completed = diagnostics._stream_response(event.response)
                     raw_response = event.response
                 yield event
         except BaseException as exc:
@@ -1056,70 +597,12 @@ def _is_abandonment(exc: BaseException | None) -> bool:
 CANCEL_REASON_PREFIX = "strix:"
 
 
-def _cancel_reason(exc: BaseException) -> str | None:
-    """The stream timeout that cancelled the attempt, e.g. ``stream_idle_timeout``."""
-    if isinstance(exc, asyncio.CancelledError) and exc.args:
-        message = str(exc.args[0])
-        if message.startswith(CANCEL_REASON_PREFIX):
-            return message.removeprefix(CANCEL_REASON_PREFIX)
-    return None
-
-
-def _abandonment_message(exc: BaseException) -> str | None:
-    if isinstance(exc, asyncio.CancelledError):
-        reason = f": {exc.args[0]}" if exc.args else ""
-        return f"attempt cancelled before the reply was consumed{reason}"
-    if isinstance(exc, GeneratorExit):
-        return "stream closed by the caller before it finished"
-    return None
-
-
 @dataclass(frozen=True)
 class _OpenAiRequest:
     """What the wrapper knows about one native request before it is sent."""
 
     size: int | None
     details: dict[str, Any]
-
-
-def _model_settings_dict(model_settings: ModelSettings) -> dict[str, Any]:
-    try:
-        return dict(model_settings.to_json_dict())
-    except Exception:  # noqa: BLE001 - settings are telemetry here, never required
-        return {}
-
-
-def _openai_response_details(
-    response: ModelResponse | None, raw_response: object
-) -> dict[str, Any] | None:
-    """The Responses API object minus its output, or the SDK usage when that is all there is."""
-    if isinstance(raw_response, BaseModel):
-        dumped = raw_response.model_dump(
-            exclude={"output", "instructions", "tools", "text"}, exclude_none=True
-        )
-        if dumped.get("id") == FAKE_RESPONSES_ID:
-            del dumped["id"]
-        return dumped
-    if response is None:
-        return None
-    return {"usage": response.usage, "output_items": len(response.output)}
-
-
-def failure_text(exc: BaseException) -> str:
-    """The message stored as an agent's failure reason, with the provider request id appended.
-
-    LiteLLM's Anthropic mapping keeps the error body (which carries
-    ``request_id``) but drops the ``request-id`` header; OpenAI errors carry
-    only the header. Either way the id lands in the text an operator reads.
-    """
-    text = str(exc) or type(exc).__name__
-    request_id: str | None = None
-    if isinstance(exc, APIError):
-        _, request_id = _openai_error_fields(exc)
-    request_id = request_id or request_id_from_reply(_exception_headers(exc), text)
-    if request_id and request_id not in text:
-        text = f"{text} [provider request id: {request_id}]"
-    return text
 
 
 __all__ = [

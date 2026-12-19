@@ -3,14 +3,20 @@
 use super::*;
 use pyo3::exceptions::{PyException, PyOSError, PyOverflowError, PyRecursionError, PyValueError};
 use pyo3::types::{PyBool, PyFloat, PyInt, PyString, PyTuple, PyType};
+mod callback;
 mod details;
+mod errors;
 mod provider;
 mod response;
+mod sdk;
+use callback::{_count, event_from_litellm};
+use errors::{_exception_headers, _openai_error_fields, _openai_error_headers};
 use provider::classify_provider_failure;
 use response::{
     _litellm_cost, _litellm_finish_reason, _litellm_hidden_details, _litellm_response_details,
     _openai_finish_reason,
 };
+use sdk::{_openai_event, _openai_request, _stream_response, failure_text};
 
 const MESSAGE_LIMIT: usize = 2000;
 const FINISH_LIMIT: usize = 128;
@@ -353,11 +359,36 @@ fn _log_line_sink(event: &Obj<'_>) -> PyResult<()> {
     Ok(())
 }
 
+// Both providers share task attribution and the same privacy boundary.
+fn finish_event<'p>(
+    event: &Dict<'p>,
+    parts: &Bound<'p, PyList>,
+    reply: &Obj<'p>,
+) -> PyResult<Obj<'p>> {
+    let module = log_module(event.py())?;
+    let context = module.call_method0("current_call_context")?;
+    for key in ["agent_id", "agent_name", "retry_attempt"] {
+        event.set_item(key, context.getattr(key)?)?;
+    }
+    if !reply.is_none() {
+        for key in ["upstream_provider", "upstream_error_type"] {
+            parts.append((key, reply.getattr(key)?))?;
+        }
+    }
+    event.set_item("details", details::merge_details(&parts.to_tuple())?)?;
+    module.getattr("LlmRequestEvent")?.call((), Some(event))
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("ERROR_MESSAGE_MAX_CHARS", MESSAGE_LIMIT)?;
     m.add("FINISH_REASON_MAX_CHARS", FINISH_LIMIT)?;
     macro_rules! add{($($f:ident),+)=>{$(m.add_function(wrap_pyfunction!($f,m)?)?;)+}}
     add!(
+        event_from_litellm,
+        _stream_response,
+        _openai_request,
+        _openai_event,
+        failure_text,
         classify_provider_failure,
         _litellm_cost,
         _litellm_response_details,

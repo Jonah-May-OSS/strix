@@ -3,7 +3,7 @@ from typing import Any, Literal
 
 from agents.items import ModelResponse
 
-from strix.llm.request_log import LlmRequestEvent
+from strix.llm.request_log import HttpReply, LlmRequestEvent, Outcome, _OpenAiRequest
 
 def clean_error_message(exc: BaseException) -> str: ...
 def request_id_from_headers(headers: Mapping[str, Any] | None) -> str | None: ...
@@ -36,3 +36,31 @@ def _litellm_hidden_details(
 ) -> dict[str, Any]: ...
 def _litellm_finish_reason(response: object) -> str | None: ...
 def _openai_finish_reason(event: object) -> str | None: ...
+def event_from_litellm(
+    kwargs: Mapping[str, Any],
+    response: object,
+    start_time: object,
+    end_time: object,
+    *,
+    outcome: Outcome,
+) -> LlmRequestEvent: ...
+def failure_text(exc: BaseException) -> str: ...
+def _openai_request(
+    system_instructions: str | None,
+    input: object,  # noqa: A002
+    model_settings: object,
+    tools: list[Any],
+    *,
+    previous_response_id: str | None,
+    conversation_id: str | None,
+) -> _OpenAiRequest: ...
+def _stream_response(response: object) -> ModelResponse: ...
+def _openai_event(
+    source: object,
+    timing: dict[str, object],
+    request: _OpenAiRequest,
+    reply: HttpReply,
+    response: ModelResponse | None,
+    raw: object,
+    exc: BaseException | None,
+) -> LlmRequestEvent: ...
