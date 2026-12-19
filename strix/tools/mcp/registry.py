@@ -28,6 +28,7 @@ import dataclasses
 import time
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
+from strix.tools.mcp.naming import connection_views
 from strix.tools.mcp.session import McpConnectionUnavailableError, SupervisedMcpSession
 
 
@@ -401,16 +402,7 @@ class McpRegistry:
 
     def summaries(self) -> list[McpConnectionSummary]:
         """One inventory summary per connection, in insertion order."""
-        return [
-            McpConnectionSummary(
-                name=entry.name,
-                purpose=entry.purpose,
-                tool_count=entry.tool_count,
-                provider=entry.provider,
-                state=entry.state,
-            )
-            for entry in self._entries.values()
-        ]
+        return connection_views(self._entries, McpConnectionSummary, status=False)
 
     def statuses(self) -> list[McpConnectionStatus]:
         """One live status per connection, in insertion order.
@@ -419,17 +411,7 @@ class McpRegistry:
         interfaces (the TUI panel via the Python backend projection, and the
         roster signal the app consumes) get the current health each time they
         rebuild. Non-secret: name, provider, tool_count, dead only."""
-        return [
-            McpConnectionStatus(
-                name=entry.name,
-                provider=entry.provider,
-                tool_count=entry.tool_count,
-                dead=entry.state == "unavailable"
-                or (entry.session is not None and entry.session.is_dead),
-                state=entry.state,
-            )
-            for entry in self._entries.values()
-        ]
+        return connection_views(self._entries, McpConnectionStatus, status=True)
 
     def clear(self) -> None:
         """Drop every connection (the sessions themselves are closed by the

@@ -1,20 +1,17 @@
 import logging
-import os
-import re
-from collections import Counter
-from collections.abc import Iterator, Mapping
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, TypeGuard
+from typing import Any
 
-import yaml
 from jinja2 import Environment, StrictUndefined
 
+from strix.config import documents
 from strix.utils.resource_paths import get_strix_resource_path
 
 
 logger = logging.getLogger(__name__)
 
-_FRONTMATTER_PATTERN = re.compile(r"^---\s*\n(?P<body>.*?)\n---\s*\n", re.DOTALL)
+_parse_skill_content = documents.parse_frontmatter
 # Only skills with `template: jinja` in their frontmatter are rendered; the rest hold
 # literal `{{ }}` payloads.
 _SKILL_TEMPLATES = Environment(
@@ -35,10 +32,6 @@ SKILLS_DIR_ENV = "STRIX_SKILLS_DIR"
 _EXTRA_SKILL_DIRS: list[Path] = []
 _PRIORITY_SKILL_DIRS: set[Path] = set()
 _SKILL_METADATA_CACHE: dict[tuple[Path, int, int], dict[str, str]] = {}
-
-
-def _is_frontmatter_mapping(value: object) -> TypeGuard[dict[object, object]]:
-    return isinstance(value, dict)
 
 
 def register_skill_dir(path: str | Path, *, priority: bool = False) -> None:
@@ -70,15 +63,7 @@ def registered_skill_dirs() -> tuple[Path, ...]:
 
 def env_skill_dirs() -> tuple[Path, ...]:
     """Skill roots named by ``STRIX_SKILLS_DIR``, in the order given."""
-    raw = os.environ.get(SKILLS_DIR_ENV, "")
-    dirs: list[Path] = []
-    for entry in raw.split(os.pathsep):
-        if not entry.strip():
-            continue
-        path = Path(entry.strip()).expanduser()
-        if path not in dirs:
-            dirs.append(path)
-    return tuple(dirs)
+    return documents.configured_dirs(SKILLS_DIR_ENV)
 
 
 def skill_search_dirs() -> tuple[Path, ...]:
@@ -95,30 +80,8 @@ def skill_search_dirs() -> tuple[Path, ...]:
     return tuple(roots)
 
 
-def _iter_user_skill_files() -> Iterator[tuple[str, str]]:
-    """Yield ``(category_name, skill_name)`` for every user-selectable skill."""
-    seen: set[tuple[str, str]] = set()
-    for skills_dir in skill_search_dirs():
-        for file_path in sorted(skills_dir.glob("*.md")):
-            if file_path.name.startswith("__") or file_path.name == "README.md":
-                continue
-            key = (_ROOT_SKILL_CATEGORY, file_path.stem)
-            if key in seen:
-                continue
-            seen.add(key)
-            yield key
-
-        for category_dir in sorted(skills_dir.iterdir()):
-            if not category_dir.is_dir() or category_dir.name.startswith("__"):
-                continue
-            if category_dir.name in _INTERNAL_SKILL_CATEGORIES:
-                continue
-            for file_path in sorted(category_dir.glob("*.md")):
-                key = (category_dir.name, file_path.stem)
-                if key in seen:
-                    continue
-                seen.add(key)
-                yield key
+def _document_index() -> dict[tuple[str, str], Path | None]:
+    return documents.index_documents(skill_search_dirs(), _INTERNAL_SKILL_CATEGORIES)
 
 
 def _is_selectable_root_skill_file(file_path: Path) -> bool:
@@ -140,19 +103,7 @@ def _qualified_skill_file(skills_dir: Path, category: str, name: str) -> Path | 
 
 def get_all_skill_names() -> set[str]:
     """Return every user-selectable skill name (bare, no category prefix)."""
-    return {name for _, name in _iter_user_skill_files()}
-
-
-def _get_all_skill_keys() -> set[str]:
-    keys: set[str] = set()
-    for category, name in _iter_user_skill_files():
-        keys.add(f"{category}/{name}")
-    return keys
-
-
-def _get_ambiguous_skill_names() -> set[str]:
-    counts = Counter(name for _, name in _iter_user_skill_files())
-    return {name for name, count in counts.items() if count > 1}
+    return documents.document_names(_document_index())
 
 
 def _qualified_skill_file_for_name(skill_name: str) -> Path | None:
@@ -196,72 +147,9 @@ def _bare_skill_files(skill_name: str) -> list[Path]:
     return candidates
 
 
-def _parse_skill_content(content: str, source: Path | None = None) -> tuple[dict[str, str], str]:
-    """Parse skill frontmatter once and return metadata plus markdown body."""
-    frontmatter = _FRONTMATTER_PATTERN.match(content)
-    if frontmatter is None:
-        return {}, content.lstrip()
-
-    try:
-        parsed: object = yaml.safe_load(frontmatter.group("body"))
-    except yaml.YAMLError as error:
-        logger.warning("Failed to parse skill frontmatter %s: %s", source or "<content>", error)
-        parsed = None
-    if not _is_frontmatter_mapping(parsed):
-        logger.warning("Skill frontmatter is not a mapping: %s", source or "<content>")
-        return {}, content[frontmatter.end() :].lstrip()
-
-    metadata = {str(key): "" if value is None else str(value) for key, value in parsed.items()}
-    return metadata, content[frontmatter.end() :].lstrip()
-
-
-def _read_skill_metadata(file_path: Path) -> dict[str, str]:
-    try:
-        stat = file_path.stat()
-    except OSError:
-        logger.warning("Skill file disappeared while reading metadata: %s", file_path)
-        return {}
-    cache_key = (file_path, stat.st_mtime_ns, stat.st_size)
-    cached = _SKILL_METADATA_CACHE.get(cache_key)
-    if cached is not None:
-        return cached
-    try:
-        content = file_path.read_text(encoding="utf-8")
-    except (OSError, ValueError):
-        logger.warning("Failed to read skill metadata: %s", file_path)
-        return {}
-    metadata, _ = _parse_skill_content(content, file_path)
-    _SKILL_METADATA_CACHE[cache_key] = metadata
-    return metadata
-
-
-def _is_priority_skill_file(file_path: Path) -> bool:
-    """Whether the skill comes from the operator: ``STRIX_SKILLS_DIR`` or a priority dir."""
-    roots = {*env_skill_dirs(), *_PRIORITY_SKILL_DIRS}
-    return any(file_path.is_relative_to(root) for root in roots)
-
-
 def get_available_skills() -> dict[str, list[dict[str, Any]]]:
-    grouped: dict[str, list[dict[str, Any]]] = {}
-    for category, name in _iter_user_skill_files():
-        file_path = _qualified_skill_file_for_name(f"{category}/{name}")
-        if file_path is None:
-            logger.warning(
-                "Skill disappeared while gathering available skills: %s/%s",
-                category,
-                name,
-            )
-            continue
-        metadata = _read_skill_metadata(file_path)
-        description = " ".join(metadata.get("description", "").split())
-        grouped.setdefault(category, []).append(
-            {
-                "name": name,
-                "description": description,
-                "priority": _is_priority_skill_file(file_path),
-            }
-        )
-    return grouped
+    priority = {*env_skill_dirs(), *_PRIORITY_SKILL_DIRS}
+    return documents.catalog_rows(_document_index(), priority, _SKILL_METADATA_CACHE)
 
 
 def validate_requested_skills(skill_list: list[str], max_skills: int | None = 5) -> str | None:
@@ -278,18 +166,7 @@ def validate_requested_skills(skill_list: list[str], max_skills: int | None = 5)
         )
     if not skill_list:
         return None
-    available = get_all_skill_names()
-    available_keys = _get_all_skill_keys()
-    invalid = sorted({s for s in skill_list if s not in available and s not in available_keys})
-    if invalid:
-        return f"Invalid skill name(s): {invalid}. Available skills: {sorted(available)}"
-    ambiguous = sorted({s for s in skill_list if "/" not in s} & _get_ambiguous_skill_names())
-    if ambiguous:
-        return (
-            f"Ambiguous skill name(s): {ambiguous}. Use category-qualified names from: "
-            f"{sorted(available_keys)}"
-        )
-    return None
+    return documents.validate_names(_document_index(), skill_list)
 
 
 _LOADED_SKILLS: set[str] = set()

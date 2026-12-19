@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import inspect
-import json
 import logging
 import os
 import time
@@ -51,7 +50,8 @@ from strix.llm.provider_errors import ProviderFailure, classify_provider_failure
 from strix.telemetry import diagnostics
 
 
-_openrouter_error_type = diagnostics._openrouter_error_type
+_litellm_provider = diagnostics.litellm_provider
+_register_litellm_cost_callback = diagnostics.register_cost_callback
 routes_through_litellm = config.routes_through_litellm
 bedrock_route_supports_prompt_caching = config.bedrock_route_supports_prompt_caching
 APP_ATTRIBUTION_HEADERS = config.APP_ATTRIBUTION_HEADERS
@@ -719,16 +719,6 @@ def _routes_via_litellm(model: Model) -> bool:
     return isinstance(model, LitellmModel)
 
 
-def _litellm_provider(model_name: str) -> str | None:
-    """The provider LiteLLM will route ``model_name`` to, if it can tell."""
-    try:
-        import litellm
-
-        return str(litellm.get_llm_provider(model_name)[1])
-    except Exception:  # noqa: BLE001 - unknown model ids are the provider's problem, not the log's
-        return None
-
-
 DEFAULT_MODEL_RETRY = ModelRetrySettings(
     max_retries=5,
     backoff=ModelRetryBackoffSettings(
@@ -842,20 +832,13 @@ def _install_openrouter_stream_cost_capture() -> None:
         OpenrouterConfig,
     )
 
-    from strix.report.state import record_openrouter_provider
-
     class _StrixOpenRouterStreamingHandler(OpenRouterChatCompletionStreamingHandler):
         def chunk_parser(self, chunk: dict[str, Any]) -> Any:
             # Before parsing: LiteLLM raises on an error chunk and drops its
             # top-level ``provider``.
-            request_log.record_upstream_provider(
-                chunk.get("provider"), _openrouter_error_type(chunk.get("error"))
-            )
+            diagnostics.openrouter_chunk(chunk)
             stream = super().chunk_parser(chunk)
-            usage = chunk.get("usage")
-            response_id = chunk.get("id") or getattr(stream, "id", None)
-            if usage:
-                record_openrouter_provider(chunk.get("provider"), usage, response_id)
+            diagnostics.stream_charge(chunk, stream)
             return stream
 
     class _StrixOpenrouterConfig(OpenrouterConfig):
@@ -870,22 +853,14 @@ def _install_openrouter_stream_cost_capture() -> None:
 
         def get_error_class(self, error_message: str, status_code: int, headers: Any) -> Any:
             # A non-2xx reply names the provider in ``error.metadata``.
-            with contextlib.suppress(Exception):
-                error = json.loads(error_message)["error"]
-                request_log.record_upstream_provider(
-                    error["metadata"].get("provider_name"), _openrouter_error_type(error)
-                )
+            diagnostics.openrouter_failure(error_message)
             return super().get_error_class(error_message, status_code, headers)
 
         def transform_response(self, *args: Any, **kwargs: Any) -> Any:
             # Non-streamed replies (LLM_DISABLE_STREAMING) skip the chunk parser.
             response = super().transform_response(*args, **kwargs)
             raw_response = kwargs.get("raw_response", args[1] if len(args) > 1 else None)
-            with contextlib.suppress(Exception):
-                body = raw_response.json()  # type: ignore[union-attr]
-                request_log.record_upstream_provider(body.get("provider"))
-                if body.get("usage"):
-                    record_openrouter_provider(body.get("provider"), body["usage"])
+            diagnostics.response_charge(raw_response)
             return response
 
         def transform_request(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
@@ -952,20 +927,6 @@ def _register_openai_client_with_headers(llm: LlmSettings, headers: dict[str, st
         http_client=shared_http_client(),
     )
     set_default_openai_client(client, use_for_tracing=False)
-
-
-def _register_litellm_cost_callback() -> None:
-    import litellm
-
-    from strix.report.state import litellm_cost_callback
-
-    for bucket_name in ("success_callback", "_async_success_callback"):
-        bucket = getattr(litellm, bucket_name, None)
-        if not isinstance(bucket, list):
-            continue
-        if litellm_cost_callback in bucket:
-            continue
-        bucket.append(litellm_cost_callback)
 
 
 def _configure_litellm_default(name: str, value: str) -> None:

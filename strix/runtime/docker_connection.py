@@ -11,6 +11,8 @@ from docker.context.config import (  # type: ignore[import-untyped, unused-ignor
 )
 from docker.errors import DockerException  # type: ignore[import-untyped, unused-ignore]
 
+from strix.runtime.status import error_detail, root_cause
+
 
 DEFAULT_CONTEXT = "default"
 
@@ -38,9 +40,7 @@ class DockerConnectionError(RuntimeError):
 
     @property
     def detail(self) -> str:
-        text = str(self.cause).strip()
-        name = type(self.cause).__name__
-        return text if name in text else f"{name}: {text}" if text else name
+        return error_detail(self.cause)
 
 
 def resolve_docker_endpoint(environ: dict[str, str] | None = None) -> DockerEndpoint:
@@ -74,17 +74,3 @@ def connect_docker() -> Any:
         return docker.DockerClient(base_url=endpoint.host, tls=endpoint.tls or False)
     except DockerException as exc:
         raise DockerConnectionError(endpoint, exc) from exc
-
-
-def root_cause(exc: BaseException) -> BaseException:
-    """The innermost exception: the SDK wraps the OSError in requests/urllib3 errors."""
-    current = exc
-    seen: list[BaseException] = []
-    while not any(current is s for s in seen):
-        seen.append(current)
-        nested = [arg for arg in current.args if isinstance(arg, BaseException)]
-        following = current.__cause__ or current.__context__ or (nested[-1] if nested else None)
-        if following is None:
-            break
-        current = following
-    return current

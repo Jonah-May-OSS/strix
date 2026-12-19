@@ -3,18 +3,18 @@
 from __future__ import annotations
 
 import logging
-import time
-from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from agents.lifecycle import RunHooks
 
 from strix import config
 from strix.core.agents import BudgetPolicy, coordinator_from_context
-from strix.report.state import get_global_report_state, record_tool_call
+from strix.report.state import begin_timing, finish_timing, get_global_report_state, usage_identity
 
 
 if TYPE_CHECKING:
+    from datetime import datetime
+
     from agents import RunContextWrapper
     from agents.agent import Agent
     from agents.items import ModelResponse, TResponseInputItem
@@ -360,9 +360,8 @@ class ReportUsageHooks(RunHooks[dict[str, Any]]):
         agent: Agent[dict[str, Any]],  # noqa: ARG002
         tool: Tool,  # noqa: ARG002
     ) -> None:
-        call_id = getattr(context, "tool_call_id", None)
-        if self._record_tool_timings and isinstance(call_id, str):
-            self._tool_starts[call_id] = (datetime.now(UTC), time.monotonic())
+        if self._record_tool_timings:
+            begin_timing(self._tool_starts, context)
 
     async def on_tool_end(
         self,
@@ -371,19 +370,7 @@ class ReportUsageHooks(RunHooks[dict[str, Any]]):
         tool: Tool,
         result: object,  # noqa: ARG002
     ) -> None:
-        call_id = getattr(context, "tool_call_id", None)
-        start = self._tool_starts.pop(call_id, None) if isinstance(call_id, str) else None
-        if start is None:
-            return
-        started_at, started = start
-        ctx = context.context if isinstance(context.context, dict) else {}
-        agent_id = ctx.get("agent_id")
-        record_tool_call(
-            started_at=started_at,
-            agent_id=agent_id if isinstance(agent_id, str) else None,
-            tool=tool.name,
-            duration_ms=round((time.monotonic() - started) * 1000),
-        )
+        finish_timing(self._tool_starts, context, tool)
 
     async def on_llm_end(
         self,
@@ -396,22 +383,11 @@ class ReportUsageHooks(RunHooks[dict[str, Any]]):
             return
 
         ctx = context.context if isinstance(context.context, dict) else {}
-        agent_name = getattr(agent, "name", None)
-        if not isinstance(agent_name, str):
-            agent_name = None
-        agent_id = ctx.get("agent_id")
-        if not isinstance(agent_id, str) or not agent_id:
-            agent_id = agent_name or "unknown"
-
+        identity = usage_identity(ctx, agent, self._model, LLM_MODEL_KEY)
         try:
-            report_state.record_sdk_usage(
-                agent_id=agent_id,
-                agent_name=agent_name,
-                model=ctx.get(LLM_MODEL_KEY) or self._model,
-                usage=response.usage,
-            )
+            report_state.record_sdk_usage(**identity, usage=response.usage)
         except Exception:
-            logger.exception("failed to record SDK usage for agent %s", agent_id)
+            logger.exception("failed to record SDK usage for agent %s", identity["agent_id"])
 
         if self._budget_policy == "pause":
             # The finished call is paid for and its tool calls still run for free;

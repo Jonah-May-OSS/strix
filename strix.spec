@@ -103,6 +103,8 @@ hiddenimports = [
 
     # CVSS scoring
     'cvss',
+    # Markdown frontmatter is parsed through the native configuration module.
+    'yaml',
 
     # Strix modules
     'strix',
@@ -119,7 +121,6 @@ hiddenimports = [
     'strix.tools.mcp',
     'strix.tools.mcp.agent_tools',
     'strix.tools.mcp.client',
-    'strix.tools.mcp.loader',
     'strix.tools.mcp.registry',
     'strix.tools.mcp.session',
     'mcp.shared.exceptions',

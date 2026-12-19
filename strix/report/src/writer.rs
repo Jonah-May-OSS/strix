@@ -18,6 +18,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(finding_record, m)?)?;
     m.add_function(wrap_pyfunction!(finish_withdrawal, m)?)?;
     m.add_function(wrap_pyfunction!(findings_fail_build, m)?)?;
+    objects::register(m)?;
     m.add_function(wrap_pyfunction!(object_csv_row, m)?)?;
     Ok(())
 }
@@ -175,7 +176,7 @@ fn findings_fail_build(reports: &Obj<'_>, fail_on: Option<&str>) -> PyResult<boo
     .extract()
 }
 #[pyfunction]
-fn object_csv_row(fields: &Obj<'_>) -> PyResult<String> {
+pub(super) fn object_csv_row(fields: &Obj<'_>) -> PyResult<String> {
     exchange(fields.py(), "csv", &[fields])?.extract()
 }
 

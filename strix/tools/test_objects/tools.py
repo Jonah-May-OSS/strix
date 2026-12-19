@@ -18,7 +18,8 @@ from typing import TYPE_CHECKING, Any
 
 from agents import RunContextWrapper, function_tool
 
-from strix.report.writer import object_csv_row
+from strix import storage
+from strix.report.writer import append_object_csv, clean_object_details
 
 
 if TYPE_CHECKING:
@@ -31,12 +32,7 @@ _MIN_IDENTIFIER_CHARS = 3
 _MAX_IDENTIFIER_CHARS = 200
 _MAX_MATCHES = 20
 _ISSUED_IDENTIFIER_RE = re.compile(r"[0-9@]")
-_MAX_DETAILS = 20
-_MAX_DETAIL_CHARS = 300
-# The export is downloadable, so a credential an agent passes as a detail is dropped.
-_SECRET_DETAIL_RE = re.compile(
-    r"pass|pwd|secret|token|key|credential|cookie|session|auth|otp|signature", re.IGNORECASE
-)
+_clean_details = clean_object_details
 
 # A bare 201 status in tool output, not one inside an address, version or id.
 _CREATED_RE = re.compile(r"(?<![\w.,:/-])201(?![\w.,:/-])")
@@ -54,81 +50,23 @@ _path: Path | None = None
 
 def hydrate_test_objects_from_disk(state_dir: Path) -> None:
     global _path  # noqa: PLW0603
-    _path = state_dir / "test_objects.json"
     with _lock:
-        _objects.clear()
-        if not _path.exists():
-            return
-        try:
-            data = json.loads(_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            logger.exception("test_objects.json at %s is unreadable; starting empty", _path)
-            return
-        # The file can sit where the agent writes, so nothing in it is taken as provisioned;
-        # the scan seeds its provisioned accounts again on every start.
-        for identifier, entry in data.items() if isinstance(data, dict) else ():
-            if isinstance(entry, dict) and _ISSUED_IDENTIFIER_RE.search(str(identifier)):
-                _objects[str(identifier)] = {**entry, "source": "agent"}
+        _path = state_dir / "test_objects.json"
+        storage.restore_inventory(_objects, _path, logger)
 
 
 def _persist() -> None:
-    if _path is None:
-        return
-    try:
-        _path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = _path.with_name(f".{_path.name}.tmp")
-        tmp.write_text(json.dumps(_objects, ensure_ascii=False), encoding="utf-8")
-        tmp.replace(_path)
-    except OSError:
-        logger.exception("test objects persist to %s failed", _path)
+    storage.persist_records(_objects, _path, logger)
 
 
 def _append_csv_row(identifier: str, entry: dict[str, Any]) -> None:
-    """Add the object to test_objects.csv beside the report: what the test left on the target."""
     if _path is None:
         return
     path = _path.parent.parent / "test_objects.csv"
     try:
-        details = entry.get("details") or {}
-        row = object_csv_row(
-            (
-                identifier,
-                entry["kind"],
-                entry["source"],
-                entry["created_at"],
-                entry.get("agent_name") or "",
-                json.dumps(details, ensure_ascii=False) if details else "",
-            )
-        )
-        new_file = not path.exists()
-        with path.open("a", encoding="utf-8", newline="") as file:
-            if new_file:
-                file.write("identifier,kind,source,created_at,agent,details\r\n")
-            file.write(row)
+        append_object_csv(path, identifier, entry)
     except OSError:
         logger.exception("test objects export to %s failed", path)
-
-
-def _clean_details(details: Any) -> dict[str, str]:
-    """Keep the object's plain attributes; drop anything named like a credential."""
-    if not isinstance(details, dict):
-        return {}
-    clean: dict[str, str] = {}
-    for name, value in details.items():
-        if len(clean) >= _MAX_DETAILS:
-            break
-        if not isinstance(name, str) or _SECRET_DETAIL_RE.search(name):
-            continue
-        text = (
-            json.dumps(value, ensure_ascii=False)
-            if isinstance(value, dict | list)
-            else ""
-            if value is None
-            else str(value)
-        )
-        if text.strip():
-            clean[name.strip()[:_MAX_DETAIL_CHARS]] = text[:_MAX_DETAIL_CHARS]
-    return clean
 
 
 def register(
