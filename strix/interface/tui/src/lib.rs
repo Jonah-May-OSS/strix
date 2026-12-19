@@ -4,6 +4,7 @@ mod api;
 use api::*;
 #[path = "../../../await_sdk.rs"]
 mod await_sdk;
+mod output;
 mod transport;
 
 #[pyfunction]
@@ -21,6 +22,7 @@ fn tui(m: &Module<'_>) -> PyResult<()> {
     let name = "strix.interface.tui.sidecar";
     let sidecar = PyModule::new(py, name)?;
     transport::register(&sidecar)?;
+    output::register(&sidecar)?;
     py.import("sys")?
         .getattr("modules")?
         .set_item(name, &sidecar)?;

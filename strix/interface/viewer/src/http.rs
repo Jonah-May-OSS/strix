@@ -356,6 +356,49 @@ impl ReportHandler {
         Self
     }
 
+    fn end_headers(slf: &Bound<'_, Self>) -> PyResult<()> {
+        let py = slf.py();
+        let policy = slf.getattr("_viewer_state")?.getattr("policy")?;
+        for pair in policy.get_item("headers")?.try_iter()? {
+            let pair = pair?;
+            slf.call_method1("send_header", (pair.get_item(0)?, pair.get_item(1)?))?;
+        }
+        py.import("http.server")?
+            .getattr("BaseHTTPRequestHandler")?
+            .call_method1("end_headers", (slf,))?;
+        Ok(())
+    }
+
+    // The default access and error logs can expose the bootstrap token.
+    #[pyo3(signature=(format,*args))]
+    fn log_message(&self, format: &Obj<'_>, args: &Bound<'_, PyTuple>) {
+        let _ = (format, args);
+    }
+
+    // Handle report-only POSTs here. Live callbacks stay in the application.
+    fn _report_post(slf: &Bound<'_, Self>, path: &str) -> PyResult<bool> {
+        if !Self::_receive_body(slf)? {
+            return Ok(true);
+        }
+        if !Self::_has_session(slf)? {
+            error(slf, 403, "forbidden")?;
+            return Ok(true);
+        }
+        let forms = slf
+            .getattr("_viewer_state")?
+            .getattr("policy")?
+            .get_item("relay")?
+            .get_item("forms")?;
+        match path {
+            "/api/event" => Self::_handle_event(slf)?,
+            key if forms.contains(key)? => Self::_handle_form(slf, &forms.get_item(key)?)?,
+            "/api/auth/forget" => Self::_handle_forget(slf)?,
+            "/api/report/send" => Self::_handle_report_send(slf)?,
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
     fn _handle_forget(slf: &Bound<'_, Self>) -> PyResult<()> {
         relay::forget(slf)
     }

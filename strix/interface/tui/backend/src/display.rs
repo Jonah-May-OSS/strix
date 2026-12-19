@@ -103,6 +103,90 @@ impl DisplayState {
         Self
     }
 
+    #[pyo3(signature=(*,report_state=None,scan_loop=None))]
+    fn set_runtime(
+        slf: &Bound<'_, Self>,
+        report_state: Option<&Obj<'_>>,
+        scan_loop: Option<&Obj<'_>>,
+    ) -> PyResult<()> {
+        if let Some(value) = report_state {
+            slf.setattr("report_state", value)?;
+        }
+        if let Some(value) = scan_loop {
+            slf.setattr("scan_loop", value)?;
+        }
+        Ok(())
+    }
+
+    #[staticmethod]
+    fn _required_string<'p>(payload: &Obj<'p>, name: &str) -> PyResult<Obj<'p>> {
+        let value = get(payload, name)?;
+        if value.is_instance_of::<PyString>() {
+            let stripped = value.call_method0("strip")?;
+            if stripped.is_truthy()? {
+                return Ok(stripped);
+            }
+        }
+        Err(PyValueError::new_err(format!(
+            "{name} must be a non-empty string"
+        )))
+    }
+
+    fn _require_setup_mutable(slf: &Bound<'_, Self>) -> PyResult<()> {
+        if !slf.getattr("setup_mode")?.is_truthy()?
+            || slf.getattr("scan_started")?.is_truthy()?
+            || slf.getattr("_start_in_progress")?.is_truthy()?
+        {
+            return Err(pyo3::exceptions::PyRuntimeError::new_err(
+                "Setup can no longer be changed after the scan starts",
+            ));
+        }
+        Ok(())
+    }
+
+    fn close_viewer(slf: &Bound<'_, Self>) -> PyResult<()> {
+        let py = slf.py();
+        let httpd = slf.getattr("_viewer_httpd")?;
+        if !httpd.is_none() {
+            slf.setattr("_viewer_httpd", py.None())?;
+            if let Err(e) = httpd
+                .call_method0("shutdown")
+                .and_then(|_| httpd.call_method0("server_close"))
+            {
+                if !e.is_instance_of::<PyException>(py) {
+                    return Err(e);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn _viewer_started<'p>(slf: &Bound<'p, Self>, httpd: &Obj<'p>, url: &Obj<'p>) -> PyResult<()> {
+        let py = slf.py();
+        slf.setattr("_viewer_httpd", httpd)?;
+        slf.setattr("viewer_url", url)?;
+        slf.setattr("viewer_status", "running")?;
+        let record = || -> PyResult<()> {
+            let state = slf.getattr("report_state")?.getattr("run_record")?;
+            let status = field(&state, "status")?;
+            let live = !matches!(
+                status.as_str(),
+                "completed" | "stopped" | "failed" | "interrupted"
+            );
+            let opts = kw!(py,"source"=>"tui","live"=>live);
+            py.import("strix.telemetry")?
+                .getattr("posthog")?
+                .call_method("viewer_opened", (), Some(&opts))?;
+            Ok(())
+        };
+        if let Err(e) = record() {
+            if !e.is_instance_of::<PyException>(py) {
+                return Err(e);
+            }
+        }
+        Ok(())
+    }
+
     fn set_change_callback(slf: &Bound<'_, Self>, callback: &Obj<'_>) -> PyResult<()> {
         slf.setattr("_on_change", callback)
     }

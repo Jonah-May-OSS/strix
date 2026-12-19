@@ -11,11 +11,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import unicodedata
 from typing import TYPE_CHECKING, Any
 
-from strix.config import Settings, codex, load_settings
-from strix.core.paths import run_dir_for
+from strix.config import Settings, load_settings
+from strix.core.paths import run_dir_for  # noqa: F401 - native run record location
+from strix.interface import display
 from strix.interface.utils import (
     assign_workspace_subdirs,
     clone_repository,
@@ -24,14 +24,12 @@ from strix.interface.utils import (
     derive_local_base_name,
     generate_run_name,
     infer_target_type,
-    is_whitebox_scan,
     read_target_list_file,
     resolve_diff_scope_context,
     rewrite_localhost_targets,
     stage_api_specs,
     write_fetched_collection,
 )
-from strix.telemetry import posthog, scarf
 from strix.utils.api_spec import (
     SpecParseError,
     fetch_postman_collection,
@@ -60,43 +58,9 @@ class ModelConnectionError(RuntimeError):
         self.model_name = model_name
 
 
-def _first_non_ascii(value: str) -> tuple[int, str] | None:
-    for position, char in enumerate(value):
-        if ord(char) > 0x7F:
-            return position, char
-    return None
-
-
-def _header_candidates(
-    prefix: str, model: str | None, api_key: str | None, extra_headers: dict[str, str] | None
-) -> list[tuple[str, str]]:
-    candidates: list[tuple[str, str]] = []
-    if api_key and not codex.subscription_model(model):
-        candidates.append((f"{prefix}LLM_API_KEY", api_key))
-    for header, value in (extra_headers or {}).items():
-        candidates.append((f"{prefix}LLM_EXTRA_HEADERS header name {header!r}", header))
-        candidates.append((f"{prefix}LLM_EXTRA_HEADERS value for {header!r}", value))
-    return candidates
-
-
-def check_header_safe_credentials(settings: Settings) -> None:
-    llm = settings.llm
-    dedupe = settings.dedupe
-    candidates = _header_candidates("", llm.model, llm.api_key, llm.extra_headers)
-    if dedupe.model:
-        candidates += _header_candidates(
-            "DEDUPE_", dedupe.model, (dedupe.api_key or "").strip(), dedupe.extra_headers
-        )
-    for setting, value in candidates:
-        found = _first_non_ascii(value)
-        if found is None:
-            continue
-        position, char = found
-        raise ValueError(
-            f"{setting} contains a character that cannot be sent in an HTTP header: "
-            f"U+{ord(char):04X} ({unicodedata.name(char, 'unnamed character')}) "
-            f"at position {position + 1} of {len(value)}. Re-enter the value without it."
-        )
+check_header_safe_credentials = display.check_header_safe_credentials
+telemetry_start = display.telemetry_start
+_persist_run_record = display._persist_run_record
 
 
 async def preflight_model_connection(
@@ -313,42 +277,3 @@ def attach_workspace_mount(args: argparse.Namespace) -> None:
         }
     )
     args.local_sources = local_sources
-
-
-def telemetry_start(args: argparse.Namespace) -> None:
-    model = load_settings().llm.model
-    kwargs = {
-        "model": model,
-        "auth_mode": codex.auth_mode(model),
-        "scan_mode": args.scan_mode,
-        "is_whitebox": is_whitebox_scan(args.targets_info),
-        "interactive": not args.non_interactive,
-        "has_instructions": bool(args.instruction),
-    }
-    posthog.start(**kwargs)
-    scarf.start(**kwargs)
-
-
-def _persist_run_record(args: argparse.Namespace) -> None:
-    from strix.report.writer import prepare_run_record
-
-    # Keep credentials and unrelated CLI options outside the report process.
-    keys = (
-        "targets_info",
-        "scan_mode",
-        "instruction",
-        "user_instruction",
-        "non_interactive",
-        "local_sources",
-        "workspace_files",
-        "workspace_mount",
-        "diff_scope",
-        "scope_mode",
-        "diff_base",
-    )
-    prepare_run_record(
-        run_dir_for(args.run_name),
-        args.run_name,
-        codex.auth_mode(load_settings().llm.model),
-        {key: getattr(args, key) for key in keys if hasattr(args, key)},
-    )

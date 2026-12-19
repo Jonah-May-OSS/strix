@@ -113,17 +113,6 @@ class TuiController(_DisplayState):
         self._on_quit = on_quit
         self._on_change = on_change
 
-    def set_runtime(
-        self,
-        *,
-        report_state: ReportState | None = None,
-        scan_loop: asyncio.AbstractEventLoop | None = None,
-    ) -> None:
-        if report_state is not None:
-            self.report_state = report_state
-        if scan_loop is not None:
-            self.scan_loop = scan_loop
-
     async def handle(self, command: str, payload: dict[str, Any]) -> dict[str, Any]:
         handlers = {
             "setup.add_target": self._add_target,
@@ -368,33 +357,12 @@ class TuiController(_DisplayState):
                 approval_state=approval_state,
                 approval_decide=approval_decide,
             )
-            self._viewer_httpd = httpd
-            self.viewer_url = authorized_url(url, token)
-            self.viewer_status = "running"
-            with contextlib.suppress(Exception):
-                from strix.telemetry import posthog
-
-                live = self.report_state.run_record.get("status") not in {
-                    "completed",
-                    "stopped",
-                    "failed",
-                    "interrupted",
-                }
-                posthog.viewer_opened(source="tui", live=live)
+            self._viewer_started(httpd, authorized_url(url, token))
         except Exception:  # noqa: BLE001 - viewer startup failures must not crash the TUI
             self.viewer_status = "failed"
             return {"status": self.viewer_status, "error": "Viewer failed to start"}
         else:
             return {"status": self.viewer_status, "url": self.viewer_url}
-
-    def close_viewer(self) -> None:
-        httpd = self._viewer_httpd
-        if httpd is None:
-            return
-        self._viewer_httpd = None
-        with contextlib.suppress(Exception):
-            httpd.shutdown()
-            httpd.server_close()
 
     async def _quit(self, _payload: dict[str, Any]) -> dict[str, Any]:
         self.close_viewer()
@@ -402,14 +370,3 @@ class TuiController(_DisplayState):
             await self._on_quit()
         self.scan_state = "stopped"
         return {"quitting": True}
-
-    @staticmethod
-    def _required_string(payload: dict[str, Any], name: str) -> str:
-        value = payload.get(name)
-        if not isinstance(value, str) or not value.strip():
-            raise ValueError(f"{name} must be a non-empty string")
-        return value.strip()
-
-    def _require_setup_mutable(self) -> None:
-        if not self.setup_mode or self.scan_started or self._start_in_progress:
-            raise RuntimeError("Setup can no longer be changed after the scan starts")

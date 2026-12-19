@@ -15,15 +15,21 @@ mod notices;
 #[path = "../shared/api.rs"]
 mod api;
 mod cloud_display;
+mod cloud_errors;
 mod cloud_output;
 mod cloud_policy;
+mod cloud_status;
+mod consent;
 mod display;
 mod environment;
 mod file_identity;
 mod git_metadata;
 mod options;
 mod panels;
+mod records;
 mod source_privacy;
+mod startup;
+mod workspace;
 
 #[pyfunction(signature=(value, *, trusted_origin=None, require_trusted_origin=false))]
 fn is_safe_web_url(

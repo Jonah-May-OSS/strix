@@ -6,13 +6,12 @@ import asyncio
 import contextlib
 import json
 import logging
-from collections import deque
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from strix.interface.tui.backend import _DisplayFrames
 from strix.interface.tui.backend.protocol import (
-    MAX_COLLECTION_FRAME_BYTES,
+    MAX_COLLECTION_FRAME_BYTES,  # noqa: F401 - native frame limit
     MAX_COMMAND_BYTES,
     PROTOCOL_CAPABILITIES,
     ProtocolHandshakeError,
@@ -62,8 +61,6 @@ class TuiBackendServer(_DisplayFrames):
         self._state_revision = 0
         self._state_fingerprint: bytes | None = None
         self._collections = {name: _CollectionState() for name in _COLLECTIONS}
-        self._seen_request_ids: set[str] = set()
-        self._request_id_order: deque[str] = deque()
         self.activated = False
         controller.set_change_callback(self.notify_changed)
 
@@ -104,19 +101,8 @@ class TuiBackendServer(_DisplayFrames):
         self._broadcast_task = None
         self._close_socket()
 
-    def _close_socket(self) -> None:
-        if self._socket is not None:
-            self._socket.close()
-            self._socket = None
-
-    def notify_changed(self) -> None:
-        if self.activated:
-            self._broadcast_event.set()
-
     async def _read_exactly(self, size: int) -> bytes:
-        connection = self._socket
-        if connection is None:
-            raise ConnectionError("TUI IPC connection is closed")
+        connection = self._connected_socket()
         loop = asyncio.get_running_loop()
         chunks: list[bytes] = []
         remaining = size
@@ -159,12 +145,7 @@ class TuiBackendServer(_DisplayFrames):
         resync: str | None = None
         try:
             request_id, command, payload = self._decode_message(raw)
-            if request_id in self._seen_request_ids:
-                raise ValueError(f"duplicate request_id: {request_id}")  # noqa: TRY301
-            self._seen_request_ids.add(request_id)
-            self._request_id_order.append(request_id)
-            if len(self._request_id_order) > 10_000:
-                self._seen_request_ids.discard(self._request_id_order.popleft())
+            self._remember_request(request_id)
             if command == "collection.resync":
                 collection = payload.get("collection")
                 if not isinstance(collection, str) or collection not in _COLLECTIONS:
@@ -202,9 +183,7 @@ class TuiBackendServer(_DisplayFrames):
         await self._send_raw(self._encode(message))
 
     async def _send_raw(self, raw: bytes) -> None:
-        connection = self._socket
-        if connection is None:
-            raise ConnectionError("TUI IPC connection is closed")
+        connection = self._connected_socket()
         framed = frame(raw)
         async with self._write_lock:
             await asyncio.get_running_loop().sock_sendall(connection, framed)
@@ -224,18 +203,13 @@ class TuiBackendServer(_DisplayFrames):
         self._state_revision = revision
         self._state_fingerprint = fingerprint
 
-    async def _send_collection_frame(self, raw: bytes) -> None:
-        if not raw or len(raw) > MAX_COLLECTION_FRAME_BYTES:
-            raise _MessageTooLargeError("Invalid terminal collection frame size")
-        await self._send_raw(raw)
-
     async def _send_collection_if_changed(self, name: str, *, resync: bool = False) -> None:
         update = self._collection_update(name, resync)
         if update is None:
             return
         revision, index, cursor, frames = update
         for raw in frames:
-            await self._send_collection_frame(raw)
+            await self._collection_frame(raw)
         state = self._collections[name]
         state.revision, state.index, state.source_cursor = revision, index, cursor
 

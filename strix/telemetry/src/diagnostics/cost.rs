@@ -41,7 +41,7 @@ fn litellm_provider(py: Python<'_>, model_name: &str) -> PyResult<Option<String>
 }
 
 #[pyfunction]
-fn openrouter_chunk(chunk: &Dict<'_>) -> PyResult<()> {
+pub(super) fn openrouter_chunk(chunk: &Dict<'_>) -> PyResult<()> {
     let provider = chunk.call_method1("get", ("provider",))?;
     let error = chunk.call_method1("get", ("error",))?;
     log_module(chunk.py())?.call_method1(
@@ -52,7 +52,7 @@ fn openrouter_chunk(chunk: &Dict<'_>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn stream_charge(chunk: &Dict<'_>, stream: &Obj<'_>) -> PyResult<()> {
+pub(super) fn stream_charge(chunk: &Dict<'_>, stream: &Obj<'_>) -> PyResult<()> {
     let usage = chunk.call_method1("get", ("usage",))?;
     if usage.is_truthy()? {
         let mut id = chunk.call_method1("get", ("id",))?;
@@ -69,7 +69,7 @@ fn stream_charge(chunk: &Dict<'_>, stream: &Obj<'_>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn openrouter_failure(message: &Obj<'_>) -> PyResult<()> {
+pub(super) fn openrouter_failure(message: &Obj<'_>) -> PyResult<()> {
     let py = message.py();
     let record = || -> PyResult<()> {
         let error = py
@@ -89,7 +89,7 @@ fn openrouter_failure(message: &Obj<'_>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn response_charge(response: &Obj<'_>) -> PyResult<()> {
+pub(super) fn response_charge(response: &Obj<'_>) -> PyResult<()> {
     let py = response.py();
     let record = || -> PyResult<()> {
         let body = response.call_method0("json")?;

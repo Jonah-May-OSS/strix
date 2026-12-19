@@ -1,6 +1,7 @@
 import asyncio
 import socket
 import subprocess
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
@@ -43,3 +44,8 @@ async def _launch_windows_tui_process(
 async def _launch_posix_tui_process(
     command: list[str], env: dict[str, str], cwd: str | None
 ) -> tuple[asyncio.subprocess.Process, socket.socket]: ...
+def terminal_output() -> ExitStack: ...
+def binary_command() -> list[str]: ...
+def launch_options(
+    owner: Any, stdout: Any
+) -> tuple[list[str], dict[str, str], str | None, float | None]: ...
