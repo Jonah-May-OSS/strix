@@ -9,8 +9,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod approval;
 mod images;
 mod ledger;
+mod mirror;
+mod notes;
 mod preview;
 mod todos;
 mod views;
@@ -84,12 +87,23 @@ fn load_records(py: Python<'_>, path: PathBuf, grouped: bool) -> PyResult<Option
     Ok(Some(groups))
 }
 
+fn failure_result<'p>(py: Python<'p>, message: &str) -> PyResult<Dict<'p>> {
+    let out = PyDict::new(py);
+    out.set_item("success", false)?;
+    out.set_item("error", message)?;
+    Ok(out)
+}
+
 #[pymodule(gil_used = true)]
 fn storage(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(load_records, m)?)?;
     m.add_function(wrap_pyfunction!(save_records, m)?)?;
+    m.add_function(wrap_pyfunction!(approval::approval_summary, m)?)?;
     images::register(m)?;
     ledger::register(m)?;
+    notes::register(m)?;
+    m.add_function(wrap_pyfunction!(mirror::restore_records, m)?)?;
+    m.add_function(wrap_pyfunction!(mirror::persist_records, m)?)?;
     todos::register(m)?;
     views::register(m)?;
     preview::register(m)

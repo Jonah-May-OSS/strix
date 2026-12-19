@@ -215,21 +215,7 @@ def hydrate_threat_models_from_disk(state_dir: Path) -> None:
     global _store_path  # noqa: PLW0603
     with _store_lock:
         _store_path = state_dir / "threat_models.json"
-        _MODELS.clear()
-        if not _store_path.is_file():
-            return
-        try:
-            data = storage.load_records(_store_path)
-        except (OSError, json.JSONDecodeError):
-            logger.exception(
-                "threat_models.json at %s is unreadable; starting with no models",
-                _store_path,
-            )
-            return
-        if data is None:
-            return
-        _MODELS.update(data)
-        logger.info("threat models hydrated from %s (%d)", _store_path, len(_MODELS))
+        storage.restore_records(_MODELS, _store_path, logger)
 
 
 def _persist_locked() -> None:
@@ -239,13 +225,7 @@ def _persist_locked() -> None:
     older serialization from winning the rename and dropping a concurrent
     agent's model or amendment.
     """
-    path = _store_path
-    if path is None:
-        return
-    try:
-        storage.save_records(path, _MODELS)
-    except OSError:
-        logger.exception("threat model mirror to %s failed", path)
+    storage.persist_records(_MODELS, _store_path, logger)
 
 
 def _missing_sections(content: str) -> list[str]:

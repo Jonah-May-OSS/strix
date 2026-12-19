@@ -181,7 +181,7 @@ fn _normalize_bulk_todos<'p>(raw_todos: &Obj<'p>) -> PyResult<Vec<Dict<'p>>> {
     Ok(normalized)
 }
 
-fn timestamp(py: Python<'_>) -> PyResult<Obj<'_>> {
+pub(super) fn timestamp(py: Python<'_>) -> PyResult<Obj<'_>> {
     let dt = py.import("datetime")?;
     dt.getattr("datetime")?
         .call_method1("now", (dt.getattr("UTC")?,))?
@@ -258,6 +258,10 @@ fn _apply_single_update<'p>(
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(create_todos, m)?)?;
+    m.add_function(wrap_pyfunction!(todo_listing, m)?)?;
+    m.add_function(wrap_pyfunction!(update_todos, m)?)?;
+    m.add_function(wrap_pyfunction!(change_todos, m)?)?;
     m.add("VALID_PRIORITIES", PyList::new(m.py(), PRIORITIES)?)?;
     m.add("VALID_STATUSES", PyList::new(m.py(), STATUSES)?)?;
     m.add_function(wrap_pyfunction!(_normalize_priority, m)?)?;
@@ -276,6 +280,221 @@ fn bulk_input_accepts_bullets_and_requires_update_ids() -> PyResult<()> {
         assert!(rows[1].get_item("title")?.unwrap().eq("Second")?);
         let err = _normalize_bulk_updates(&PyString::new(py, "[{}]")).unwrap_err();
         assert!(err.is_instance_of::<PyValueError>(py));
+        Ok(())
+    })
+}
+
+fn with_tasks<'p>(records: &Dict<'p>, result: Dict<'p>) -> PyResult<Dict<'p>> {
+    result.set_item("todos", views::sorted_todos(records, None, None)?)?;
+    result.set_item("total_count", records.len())?;
+    Ok(result)
+}
+
+#[pyfunction]
+fn create_todos<'p>(records: &Dict<'p>, todos: &Obj<'p>, new_uuid: &Obj<'p>) -> PyResult<Dict<'p>> {
+    use std::collections::HashSet;
+    let py = records.py();
+    let tasks = _normalize_bulk_todos(todos)?;
+    if tasks.is_empty() {
+        return failure_result(py, "Provide a non-empty 'todos' list to create");
+    }
+    let mut seen = HashSet::new();
+    for (_, row) in records.iter() {
+        seen.insert(
+            row.get_item("title")?
+                .call_method0("strip")?
+                .call_method0("lower")?
+                .extract::<String>()?,
+        );
+    }
+    let staged = records.copy()?;
+    let created = PyList::empty(py);
+    let skipped = PyList::empty(py);
+    for task in tasks {
+        let title = task.as_any().get_item("title")?;
+        let item = PyDict::new(py);
+        item.set_item("title", &title)?;
+        if !seen.insert(title.call_method0("lower")?.extract::<String>()?) {
+            item.set_item("reason", "duplicate title")?;
+            skipped.append(item)?;
+            continue;
+        }
+        let priority = _coerce_priority(&task.call_method1("get", ("priority",))?, "normal")?;
+        let Some(id) = ledger::unused_record_id(&staged, new_uuid, 1024)? else {
+            return Err(PyValueError::new_err("Failed to generate a unique todo ID"));
+        };
+        let time = timestamp(py)?;
+        let row = PyDict::new(py);
+        row.set_item("title", title)?;
+        row.set_item("description", task.call_method1("get", ("description",))?)?;
+        row.set_item("priority", &priority)?;
+        row.set_item("status", "pending")?;
+        row.set_item("created_at", &time)?;
+        row.set_item("updated_at", time)?;
+        row.set_item("completed_at", py.None())?;
+        staged.set_item(&id, row)?;
+        item.set_item("todo_id", id)?;
+        item.set_item("priority", priority)?;
+        created.append(item)?;
+    }
+    let out = PyDict::new(py);
+    out.set_item("success", true)?;
+    out.set_item("created_count", created.len())?;
+    out.set_item("created", created)?;
+    out.set_item("skipped", skipped)?;
+    let result = with_tasks(&staged, out)?;
+    records.call_method1("update", (staged,))?;
+    Ok(result)
+}
+
+#[pyfunction(signature=(records,status=None,priority=None))]
+fn todo_listing<'p>(
+    records: &Dict<'p>,
+    status: Option<&str>,
+    priority: Option<&str>,
+) -> PyResult<Dict<'p>> {
+    let py = records.py();
+    let rows = views::sorted_todos(
+        records,
+        status.map(str::to_lowercase).as_deref(),
+        priority.map(str::to_lowercase).as_deref(),
+    )?;
+    let counts = PyDict::new(py);
+    for name in STATUSES {
+        counts.set_item(name, 0)?;
+    }
+    for row in &rows {
+        let key = row.call_method1("get", ("status", "pending"))?;
+        let n = counts.call_method1("get", (&key, 0))?.extract::<usize>()?;
+        counts.set_item(key, n + 1)?;
+    }
+    let out = PyDict::new(py);
+    out.set_item("success", true)?;
+    out.set_item("filtered_count", rows.len())?;
+    out.set_item("total_count", records.len())?;
+    out.set_item("summary", counts)?;
+    out.set_item("todos", rows)?;
+    Ok(out)
+}
+
+fn batch_result<'p>(
+    records: &Dict<'p>,
+    key: &str,
+    ids: Vec<String>,
+    errors: Vec<Dict<'p>>,
+) -> PyResult<Dict<'p>> {
+    let out = PyDict::new(records.py());
+    out.set_item("success", errors.is_empty())?;
+    out.set_item(format!("{key}_count"), ids.len())?;
+    out.set_item(key, ids)?;
+    if !errors.is_empty() {
+        out.set_item("errors", errors)?;
+    }
+    with_tasks(records, out)
+}
+
+#[pyfunction]
+fn update_todos<'p>(records: &Dict<'p>, updates: &Obj<'p>) -> PyResult<Dict<'p>> {
+    let tasks = _normalize_bulk_updates(updates)?;
+    if tasks.is_empty() {
+        return failure_result(records.py(), "Provide a non-empty 'updates' list");
+    }
+    let mut updated = vec![];
+    let mut errors = vec![];
+    for task in tasks {
+        let field = |name: &str| -> PyResult<Option<Obj<'p>>> {
+            Ok(task.get_item(name)?.filter(|v| !v.is_none()))
+        };
+        let id = task.as_any().get_item("todo_id")?.extract::<String>()?;
+        if let Some(err) = _apply_single_update(
+            records,
+            &id,
+            field("title")?.as_ref(),
+            field("description")?.as_ref(),
+            field("priority")?.as_ref(),
+            field("status")?.as_ref(),
+        )? {
+            errors.push(err);
+        } else {
+            updated.push(id);
+        }
+    }
+    batch_result(records, "updated", updated, errors)
+}
+
+#[pyfunction(signature=(records,todo_ids,*,new_status))]
+fn change_todos<'p>(
+    records: &Dict<'p>,
+    todo_ids: &Obj<'p>,
+    new_status: Option<&str>,
+) -> PyResult<Dict<'p>> {
+    let py = records.py();
+    let ids = _normalize_todo_ids(todo_ids)?;
+    if ids.is_empty() {
+        let action = new_status.map_or_else(|| "delete".to_owned(), |s| format!("mark as {s}"));
+        return failure_result(
+            py,
+            &format!("Provide a non-empty 'todo_ids' list to {action}"),
+        );
+    }
+    let mut changed = vec![];
+    let mut errors = vec![];
+    let time = timestamp(py)?;
+    for id in ids {
+        let Some(row) = records.get_item(&id)? else {
+            let err = PyDict::new(py);
+            err.set_item("todo_id", &id)?;
+            err.set_item("error", format!("Todo with ID '{id}' not found"))?;
+            errors.push(err);
+            continue;
+        };
+        if let Some(status) = new_status {
+            row.set_item("status", status)?;
+            row.set_item("completed_at", (status == "done").then_some(&time))?;
+            row.set_item("updated_at", &time)?;
+        } else {
+            records.del_item(&id)?;
+        }
+        changed.push(id);
+    }
+    let key = if new_status.is_some() {
+        "marked"
+    } else {
+        "deleted"
+    };
+    let out = batch_result(records, key, changed, errors)?;
+    if let Some(status) = new_status {
+        out.set_item("new_status", status)?;
+    }
+    Ok(out)
+}
+
+#[test]
+fn partial_deletion_returns_remaining_snapshot() -> PyResult<()> {
+    Python::attach(|py| {
+        let records = PyDict::new(py);
+        records.set_item("a", PyDict::new(py))?;
+        let out = change_todos(&records, PyList::new(py, ["missing", "a"])?.as_any(), None)?;
+        assert!(out.get_item("deleted_count")?.unwrap().eq(1)?);
+        assert!(!out.get_item("success")?.unwrap().is_truthy()?);
+        assert!(records.is_empty());
+        Ok(())
+    })
+}
+
+#[test]
+fn duplicate_short_ids_cannot_overwrite_a_batch() -> PyResult<()> {
+    Python::attach(|py| {
+        let records = PyDict::new(py);
+        let uuid = py.import("uuid")?.call_method0("uuid4")?;
+        let constant = py
+            .import("itertools")?
+            .call_method1("repeat", (uuid,))?
+            .getattr("__next__")?;
+        let items = PyString::new(py, "first\nsecond");
+        let error = create_todos(&records, &items, &constant).unwrap_err();
+        assert!(error.is_instance_of::<PyValueError>(py));
+        assert!(records.is_empty());
         Ok(())
     })
 }

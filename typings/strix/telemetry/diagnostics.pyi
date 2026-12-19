@@ -152,3 +152,19 @@ def _dispatch(
     kwargs: Mapping[str, Any], response: object, start: object, end: object, *, outcome: Outcome
 ) -> None: ...
 def _openrouter_error_type(error: object) -> object: ...
+def _completed_metadata(event: object) -> dict[str, Any]: ...
+
+class _RequestAttempt:
+    def __init__(
+        self, measure: Callable[[], _OpenAiRequest], streaming: bool, abandoned_only: bool
+    ) -> None: ...
+    def observe(self) -> None: ...
+    def finish(
+        self,
+        source: object,
+        reply: HttpReply,
+        *,
+        response: ModelResponse | None = None,
+        completed: object = None,
+        exc: BaseException | None = None,
+    ) -> None: ...

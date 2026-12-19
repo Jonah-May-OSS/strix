@@ -3,6 +3,7 @@
 use super::*;
 use pyo3::exceptions::{PyException, PyOSError, PyOverflowError, PyRecursionError, PyValueError};
 use pyo3::types::{PyBool, PyFloat, PyInt, PyString, PyTuple, PyType};
+mod attempt;
 mod callback;
 mod details;
 mod dispatch;
@@ -382,6 +383,8 @@ fn finish_event<'p>(
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<attempt::Attempt>()?;
+    m.add_function(wrap_pyfunction!(attempt::_completed_metadata, m)?)?;
     dispatch::register(m)?;
     records::register(m)?;
     m.add("ERROR_MESSAGE_MAX_CHARS", MESSAGE_LIMIT)?;

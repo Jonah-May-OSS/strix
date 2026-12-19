@@ -79,3 +79,18 @@ def _validate_identifiers(
 ) -> tuple[str | None, str | None, list[str]]: ...
 def _validate_manifest_path(manifest_path: str | None) -> str | None: ...
 def _with_warning(result: dict[str, Any], warning: str | None) -> dict[str, Any]: ...
+def _do_update(
+    *,
+    report_id: str,
+    update_reason: str,
+    fields: dict[str, Any],
+    agent_id: str | None = None,
+    agent_name: str | None = None,
+) -> dict[str, Any]: ...
+def _do_delete(
+    *,
+    report_id: str,
+    delete_reason: str,
+    agent_id: str | None = None,
+    agent_name: str | None = None,
+) -> dict[str, Any]: ...

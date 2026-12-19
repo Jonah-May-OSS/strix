@@ -6,13 +6,11 @@ import json
 import logging
 import threading
 import uuid
-from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from agents import RunContextWrapper, function_tool
 
 from strix import storage
-from strix.storage import load_records, save_records, sorted_todos
 
 
 if TYPE_CHECKING:
@@ -40,34 +38,12 @@ def hydrate_todos_from_disk(state_dir: Path) -> None:
     global _todos_path  # noqa: PLW0603
     with _todos_io_lock:
         _todos_path = state_dir / "todos.json"
-        _todos_storage.clear()
-        try:
-            data = load_records(_todos_path, grouped=True)
-        except (OSError, json.JSONDecodeError):
-            logger.exception(
-                "todos.json at %s is unreadable; starting with empty todos",
-                _todos_path,
-            )
-            return
-        if data is None:
-            return
-        _todos_storage.update(data)
-        logger.info(
-            "todos hydrated from %s (%d agent(s), %d todo(s))",
-            _todos_path,
-            len(_todos_storage),
-            sum(len(bucket) for bucket in data.values()),
-        )
+        storage.restore_records(_todos_storage, _todos_path, logger, grouped=True)
 
 
 def _persist() -> None:
     with _todos_io_lock:
-        if _todos_path is None:
-            return
-        try:
-            save_records(_todos_path, _todos_storage)
-        except Exception:
-            logger.exception("todos persist to %s failed", _todos_path)
+        storage.persist_records(_todos_storage, _todos_path, logger)
 
 
 def _agent_id_from(ctx: RunContextWrapper) -> str:
@@ -79,8 +55,16 @@ def _get_agent_todos(agent_id: str) -> dict[str, dict[str, Any]]:
     return _todos_storage.setdefault(agent_id, {})
 
 
-def _sorted_todos(agent_id: str) -> list[dict[str, Any]]:
-    return sorted_todos(_get_agent_todos(agent_id))
+def _write_todos(agent_id: str, operation: Any, value: str, **kwargs: Any) -> str:
+    with _todos_io_lock:
+        try:
+            result = operation(_get_agent_todos(agent_id), value, **kwargs)
+        except (ValueError, TypeError) as e:
+            prefix = "Failed to create todo: " if operation is storage.create_todos else ""
+            result = {"success": False, "error": f"{prefix}{e}"}
+        if result["success"] or any(result.get(key) for key in ("updated", "marked", "deleted")):
+            _persist()
+        return json.dumps(result, ensure_ascii=False, default=str)
 
 
 @function_tool(timeout=30)
@@ -123,60 +107,7 @@ async def create_todo(ctx: RunContextWrapper, todos: str) -> str:
         skipped rather than duplicated; skipped titles come back under
         ``skipped``.
     """
-    agent_id = _agent_id_from(ctx)
-    try:
-        tasks = _normalize_bulk_todos(todos)
-        if not tasks:
-            return json.dumps(
-                {"success": False, "error": "Provide a non-empty 'todos' list to create"},
-                ensure_ascii=False,
-                default=str,
-            )
-
-        agent_todos = _get_agent_todos(agent_id)
-        seen = {todo["title"].strip().lower() for todo in agent_todos.values()}
-        created: list[dict[str, Any]] = []
-        skipped: list[dict[str, str]] = []
-        for task in tasks:
-            title = task["title"]
-            key = title.lower()
-            if key in seen:
-                skipped.append({"title": title, "reason": "duplicate title"})
-                continue
-            seen.add(key)
-            task_priority = _coerce_priority(task.get("priority"))
-            todo_id = str(uuid.uuid4())[:6]
-            timestamp = datetime.now(UTC).isoformat()
-            agent_todos[todo_id] = {
-                "title": title,
-                "description": task.get("description"),
-                "priority": task_priority,
-                "status": "pending",
-                "created_at": timestamp,
-                "updated_at": timestamp,
-                "completed_at": None,
-            }
-            created.append({"todo_id": todo_id, "title": title, "priority": task_priority})
-    except (ValueError, TypeError) as e:
-        return json.dumps(
-            {"success": False, "error": f"Failed to create todo: {e}"},
-            ensure_ascii=False,
-            default=str,
-        )
-
-    _persist()
-    return json.dumps(
-        {
-            "success": True,
-            "created": created,
-            "created_count": len(created),
-            "skipped": skipped,
-            "todos": _sorted_todos(agent_id),
-            "total_count": len(_get_agent_todos(agent_id)),
-        },
-        ensure_ascii=False,
-        default=str,
-    )
+    return _write_todos(_agent_id_from(ctx), storage.create_todos, todos, new_uuid=uuid.uuid4)
 
 
 @function_tool(timeout=30)
@@ -195,43 +126,19 @@ async def list_todos(
         priority: Filter — ``"low"`` / ``"normal"`` / ``"high"`` /
             ``"critical"``.
     """
-    agent_id = _agent_id_from(ctx)
-    try:
-        agent_todos = _get_agent_todos(agent_id)
-        status_filter = status.lower() if isinstance(status, str) else None
-        priority_filter = priority.lower() if isinstance(priority, str) else None
-
-        todos_list = sorted_todos(agent_todos, status=status_filter, priority=priority_filter)
-
-        summary: dict[str, int] = {"pending": 0, "in_progress": 0, "done": 0}
-        for todo in todos_list:
-            sv = todo.get("status", "pending")
-            summary[sv] = summary.get(sv, 0) + 1
-    except (ValueError, TypeError) as e:
-        return json.dumps(
-            {
+    with _todos_io_lock:
+        try:
+            result = storage.todo_listing(_get_agent_todos(_agent_id_from(ctx)), status, priority)
+        except (ValueError, TypeError) as e:
+            result = {
                 "success": False,
                 "error": f"Failed to list todos: {e}",
                 "todos": [],
                 "filtered_count": 0,
                 "total_count": 0,
-                "summary": {"pending": 0, "in_progress": 0, "done": 0},
-            },
-            ensure_ascii=False,
-            default=str,
-        )
-
-    return json.dumps(
-        {
-            "success": True,
-            "todos": todos_list,
-            "filtered_count": len(todos_list),
-            "total_count": len(agent_todos),
-            "summary": summary,
-        },
-        ensure_ascii=False,
-        default=str,
-    )
+                "summary": dict.fromkeys(VALID_STATUSES, 0),
+            }
+        return json.dumps(result, ensure_ascii=False, default=str)
 
 
 @function_tool(timeout=30)
@@ -263,85 +170,11 @@ async def update_todo(ctx: RunContextWrapper, updates: str) -> str:
             ``[{"todo_id": "abc", "status": "in_progress",
             "priority": "high"}]``.
     """
-    agent_id = _agent_id_from(ctx)
-    try:
-        agent_todos = _get_agent_todos(agent_id)
-        updates_to_apply = _normalize_bulk_updates(updates)
-        if not updates_to_apply:
-            return json.dumps(
-                {"success": False, "error": "Provide a non-empty 'updates' list"},
-                ensure_ascii=False,
-                default=str,
-            )
-
-        updated: list[str] = []
-        errors: list[dict[str, Any]] = []
-        for upd in updates_to_apply:
-            err = _apply_single_update(
-                agent_todos,
-                upd["todo_id"],
-                upd.get("title"),
-                upd.get("description"),
-                upd.get("priority"),
-                upd.get("status"),
-            )
-            if err:
-                errors.append(err)
-            else:
-                updated.append(upd["todo_id"])
-    except (ValueError, TypeError) as e:
-        return json.dumps({"success": False, "error": str(e)}, ensure_ascii=False, default=str)
-
-    if updated:
-        _persist()
-    response: dict[str, Any] = {
-        "success": len(errors) == 0,
-        "updated": updated,
-        "updated_count": len(updated),
-        "todos": _sorted_todos(agent_id),
-        "total_count": len(agent_todos),
-    }
-    if errors:
-        response["errors"] = errors
-    return json.dumps(response, ensure_ascii=False, default=str)
+    return _write_todos(_agent_id_from(ctx), storage.update_todos, updates)
 
 
 def _mark(*, agent_id: str, todo_ids: str, new_status: str) -> str:
-    try:
-        agent_todos = _get_agent_todos(agent_id)
-        ids = _normalize_todo_ids(todo_ids)
-        if not ids:
-            msg = f"Provide a non-empty 'todo_ids' list to mark as {new_status}"
-            return json.dumps({"success": False, "error": msg}, ensure_ascii=False, default=str)
-
-        marked: list[str] = []
-        errors: list[dict[str, Any]] = []
-        timestamp = datetime.now(UTC).isoformat()
-        for tid in ids:
-            if tid not in agent_todos:
-                errors.append({"todo_id": tid, "error": f"Todo with ID '{tid}' not found"})
-                continue
-            todo = agent_todos[tid]
-            todo["status"] = new_status
-            todo["completed_at"] = timestamp if new_status == "done" else None
-            todo["updated_at"] = timestamp
-            marked.append(tid)
-    except (ValueError, TypeError) as e:
-        return json.dumps({"success": False, "error": str(e)}, ensure_ascii=False, default=str)
-
-    if marked:
-        _persist()
-    response: dict[str, Any] = {
-        "success": len(errors) == 0,
-        "marked": marked,
-        "marked_count": len(marked),
-        "new_status": new_status,
-        "todos": _sorted_todos(agent_id),
-        "total_count": len(agent_todos),
-    }
-    if errors:
-        response["errors"] = errors
-    return json.dumps(response, ensure_ascii=False, default=str)
+    return _write_todos(agent_id, storage.change_todos, todo_ids, new_status=new_status)
 
 
 @function_tool(timeout=30)
@@ -380,37 +213,4 @@ async def delete_todo(ctx: RunContextWrapper, todo_ids: str) -> str:
         todo_ids: JSON array of todo IDs to delete. For one todo, pass
             a one-item list.
     """
-    agent_id = _agent_id_from(ctx)
-    try:
-        agent_todos = _get_agent_todos(agent_id)
-        ids = _normalize_todo_ids(todo_ids)
-        if not ids:
-            return json.dumps(
-                {"success": False, "error": "Provide a non-empty 'todo_ids' list to delete"},
-                ensure_ascii=False,
-                default=str,
-            )
-
-        deleted: list[str] = []
-        errors: list[dict[str, Any]] = []
-        for tid in ids:
-            if tid not in agent_todos:
-                errors.append({"todo_id": tid, "error": f"Todo with ID '{tid}' not found"})
-                continue
-            del agent_todos[tid]
-            deleted.append(tid)
-    except (ValueError, TypeError) as e:
-        return json.dumps({"success": False, "error": str(e)}, ensure_ascii=False, default=str)
-
-    if deleted:
-        _persist()
-    response: dict[str, Any] = {
-        "success": len(errors) == 0,
-        "deleted": deleted,
-        "deleted_count": len(deleted),
-        "todos": _sorted_todos(agent_id),
-        "total_count": len(agent_todos),
-    }
-    if errors:
-        response["errors"] = errors
-    return json.dumps(response, ensure_ascii=False, default=str)
+    return _write_todos(_agent_id_from(ctx), storage.change_todos, todo_ids, new_status=None)

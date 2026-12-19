@@ -92,13 +92,13 @@ fn _reset_http_reply(m: &Module<'_>, token: &Obj<'_>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn _is_abandonment(exc: &Obj<'_>) -> PyResult<bool> {
+pub(super) fn _is_abandonment(exc: &Obj<'_>) -> PyResult<bool> {
     Ok(exc.is_instance_of::<PyGeneratorExit>()
         || exc.is_instance(&exc.py().import("asyncio")?.getattr("CancelledError")?)?)
 }
 
 #[pyfunction]
-fn _request_timing<'p>(
+pub(super) fn _request_timing<'p>(
     started: &Obj<'p>,
     started_mono: f64,
     streaming: bool,

@@ -4,6 +4,7 @@ from typing import Any
 
 TRUNCATION_NOTICE: str
 
+def approval_summary(tool: str, args: dict[str, Any]) -> str: ...
 def save_records(path: Path, records: dict[str, Any]) -> None: ...
 def load_records(path: Path, *, grouped: bool = ...) -> dict[str, Any] | None: ...
 def scrub_images_from_items(items: list[Any], *, text: str = ...) -> list[Any]: ...
@@ -67,3 +68,67 @@ def _apply_single_update(
     priority: str | None = None,
     status: str | None = None,
 ) -> dict[str, Any] | None: ...
+def restore_records(
+    records: dict[str, Any], path: Path, logger: Any, *, grouped: bool = False
+) -> None: ...
+def persist_records(records: dict[str, Any], path: Path | None, logger: Any) -> None: ...
+def note_listing(
+    records: dict[str, Any],
+    *,
+    category: str | None = None,
+    tags: list[str] | None = None,
+    search: str | None = None,
+    include_content: bool = False,
+    caller_agent_id: str | None = None,
+) -> dict[str, Any]: ...
+def create_note(
+    records: dict[str, Any],
+    allocate: Callable[[], str | None],
+    title: str,
+    content: str,
+    category: str = "general",
+    tags: list[str] | None = None,
+    agent_id: str | None = None,
+    agent_name: str | None = None,
+) -> dict[str, Any]: ...
+def update_note(
+    records: dict[str, Any],
+    note_id: str,
+    title: str | None = None,
+    content: str | None = None,
+    tags: list[str] | None = None,
+) -> dict[str, Any]: ...
+def get_note(
+    records: dict[str, Any], note_id: str, caller_agent_id: str | None = None
+) -> dict[str, Any]: ...
+def delete_note(records: dict[str, Any], note_id: str) -> dict[str, Any]: ...
+def create_todos(
+    records: dict[str, Any], todos: Any, new_uuid: Callable[[], Any]
+) -> dict[str, Any]: ...
+def update_todos(records: dict[str, Any], updates: Any) -> dict[str, Any]: ...
+def todo_listing(
+    records: dict[str, Any], status: str | None = None, priority: str | None = None
+) -> dict[str, Any]: ...
+def change_todos(
+    records: dict[str, Any], todo_ids: Any, *, new_status: str | None
+) -> dict[str, Any]: ...
+def insert_entry(
+    records: dict[str, Any],
+    allocate: Callable[[], str | None],
+    *,
+    surface: str,
+    risk_area: str,
+    outcome: str,
+    evidence: str,
+    agent_id: str | None,
+    agent_name: str | None,
+) -> dict[str, Any]: ...
+def revise_entry(
+    records: dict[str, Any],
+    *,
+    entry_id: str,
+    outcome: str,
+    evidence: str,
+    agent_id: str | None,
+    agent_name: str | None,
+) -> dict[str, Any]: ...
