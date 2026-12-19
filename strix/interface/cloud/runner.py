@@ -8,36 +8,28 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
-import os
 import re
 import sys
-import tempfile
 import time
-import webbrowser
-from contextlib import suppress
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import quote
 from uuid import uuid4
 
-import requests
 from rich.console import Console
 from rich.markup import escape
 
 import strix.interface.cloud.http as http  # noqa: PLR0402
-from strix.interface import display
+from strix.interface import cloud_policy, display
 from strix.interface.cloud.arguments import CloudArgumentParser
 from strix.interface.cloud.billing import run_topup
 from strix.interface.cloud.render import emit, json_mode
 from strix.interface.cloud.source_scan import LocalSourceScan
 from strix.interface.cloud.spec import DEFAULT_VERBS, SPEC, Cmd, P
 from strix.interface.terminal_text import sanitize_terminal_text
-from strix.interface.url_safety import is_safe_web_url
 
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    import requests
 
 
 _emit_error = display._emit_error
@@ -72,14 +64,16 @@ _dest = display._dest
 _metavar = display._metavar
 
 
-def _positive_seconds(value: str) -> float:
-    try:
-        parsed = float(value)
-    except ValueError as exc:
-        raise argparse.ArgumentTypeError("must be a number greater than 0") from exc
-    if not math.isfinite(parsed) or parsed <= 0:
-        raise argparse.ArgumentTypeError("must be a finite number greater than 0")
-    return parsed
+_positive_seconds = cloud_policy._positive_seconds
+_audit_export_format = cloud_policy._audit_export_format
+_one_time_secret_warning = cloud_policy._one_time_secret_warning
+_uses_raw_binary_stdout = cloud_policy._uses_raw_binary_stdout
+_argv_uses_raw_binary_stdout = cloud_policy._argv_uses_raw_binary_stdout
+_handoff_link = cloud_policy._handoff_link
+_load_data = cloud_policy._load_data
+_merge_extra_body = cloud_policy._merge_extra_body
+_emit_binary = cloud_policy._emit_binary
+_write_binary_file = cloud_policy._write_binary_file
 
 
 def _resolve_idempotency_key(cmd: Cmd, args: argparse.Namespace) -> str | None:
@@ -94,58 +88,6 @@ def _resolve_idempotency_key(cmd: Cmd, args: argparse.Namespace) -> str | None:
             exit_code=http.EXIT_USAGE,
         )
     return key
-
-
-def _audit_export_format(cmd: Cmd, query: dict[str, Any]) -> str | None:
-    if cmd.method != "GET" or cmd.path != "/audit":
-        return None
-    value = query.get("format")
-    if not isinstance(value, str):
-        return None
-    normalized = value.strip().lower()
-    return normalized if normalized in {"csv", "ndjson", "jsonl", "snowflake", "splunk"} else None
-
-
-def _contains_response_key(value: Any, keys: frozenset[str], *, depth: int = 0) -> bool:
-    if depth > 2:
-        return False
-    if isinstance(value, dict):
-        fields = cast("dict[str, Any]", value)
-        if any(key in fields and fields[key] not in (None, "") for key in keys):
-            return True
-        return any(_contains_response_key(item, keys, depth=depth + 1) for item in fields.values())
-    return False
-
-
-def _one_time_secret_warning(cmd: Cmd, args: argparse.Namespace, result: Any) -> str | None:
-    if (
-        cmd.method == "POST"
-        and cmd.path == "/tokens"
-        and _contains_response_key(result, frozenset({"token", "api_token", "secret"}))
-    ):
-        return "This API token is shown only once. Store it securely before leaving this output."
-    if cmd.path.startswith("/webhooks") and _contains_response_key(
-        result, frozenset({"secret", "signing_secret", "webhook_secret"})
-    ):
-        return (
-            "This webhook signing secret is shown only once. Store it securely before leaving "
-            "this output."
-        )
-    connector_command_requested = cmd.method == "POST" or bool(
-        getattr(args, "include_command", False)
-    )
-    if (
-        cmd.path.startswith("/connectors")
-        and connector_command_requested
-        and _contains_response_key(
-            result, frozenset({"command", "enrollment_command", "docker_command", "token"})
-        )
-    ):
-        return (
-            "This connector enrollment command contains one-time credentials. Store it securely "
-            "and do not share it."
-        )
-    return None
 
 
 def resolve(group: str, tokens: list[str]) -> tuple[Cmd, list[str]] | None:
@@ -221,57 +163,6 @@ def run(group: str, verb_label: str, cmd: Cmd, argv: list[str]) -> int:
             to_stderr=raw_binary_stdout,
         )
         return exc.exit_code
-
-
-def _uses_raw_binary_stdout(cmd: Cmd, args: argparse.Namespace) -> bool:
-    if bool(getattr(args, "json", False)) or getattr(args, "output", None):
-        return False
-    format_value = str(getattr(args, "format", "") or "").strip().lower()
-    audit_export = (
-        cmd.method == "GET"
-        and cmd.path == "/audit"
-        and format_value
-        in {
-            "csv",
-            "ndjson",
-            "jsonl",
-            "snowflake",
-            "splunk",
-        }
-    )
-    return not sys.stdout.isatty() and bool(cmd.binary or audit_export)
-
-
-def _argv_uses_raw_binary_stdout(cmd: Cmd, argv: list[str]) -> bool:
-    """Choose the error channel before argparse can reject a binary command."""
-    if "--json" in argv or any(arg.startswith("--json=") for arg in argv):
-        return False
-    has_output = any(
-        (arg.startswith("--output=") and bool(arg.partition("=")[2]))
-        or (arg == "--output" and index + 1 < len(argv) and not argv[index + 1].startswith("-"))
-        for index, arg in enumerate(argv)
-    )
-    if has_output:
-        return False
-    format_value = ""
-    for index, arg in enumerate(argv):
-        if arg.startswith("--format="):
-            format_value = arg.partition("=")[2]
-        elif arg == "--format" and index + 1 < len(argv):
-            format_value = argv[index + 1]
-    audit_export = (
-        cmd.method == "GET"
-        and cmd.path == "/audit"
-        and format_value.lower()
-        in {
-            "csv",
-            "ndjson",
-            "jsonl",
-            "snowflake",
-            "splunk",
-        }
-    )
-    return not sys.stdout.isatty() and bool(cmd.binary or audit_export)
 
 
 def _request_with_idempotency(
@@ -520,66 +411,6 @@ def _validate_body(cmd: Cmd, body: dict[str, Any]) -> None:
             "--expires-at and --expires-in-days are mutually exclusive.",
             exit_code=http.EXIT_USAGE,
         )
-
-
-def _handoff_link(
-    console: Console, cmd: Cmd, args: argparse.Namespace, result: Any, *, as_json: bool
-) -> int:
-    """Print a hosted URL a person must open, and open the browser when interactive."""
-    fields = cast("dict[str, Any]", result) if isinstance(result, dict) else {}
-    url = fields.get(cmd.link) if cmd.link else None
-    if not isinstance(url, str) or not url:
-        raise http.CloudError(
-            f"the platform response did not include the expected {cmd.link or 'continuation'} URL."
-        )
-    if not is_safe_web_url(url, trusted_origin=http.app_url()):
-        raise http.CloudError("the platform returned an invalid continuation URL.")
-    interactive = (
-        not as_json
-        and sys.stdin.isatty()
-        and sys.stdout.isatty()
-        and not getattr(args, "no_browser", False)
-    )
-    if as_json:
-        emit(console, result, as_json=True)
-    else:
-        console.print("Open this URL to continue:")
-        console.print(f"  {sanitize_terminal_text(url)}", markup=False, soft_wrap=True)
-    if interactive:
-        webbrowser.open(url)
-    return http.EXIT_OK
-
-
-def _load_data(value: str) -> dict[str, Any]:
-    """Read a JSON object from a literal string, a `@file` path, or `-` for stdin."""
-    if value == "-":
-        text = sys.stdin.read()
-    elif value.startswith("@"):
-        path = Path(value[1:]).expanduser()
-        try:
-            text = path.read_text(encoding="utf-8")
-        except OSError as exc:
-            raise http.CloudError(f"could not read {path}: {exc}") from exc
-    else:
-        text = value
-    try:
-        parsed_value = json.loads(text)
-    except ValueError as exc:
-        raise http.CloudError("--data must be a JSON object.", exit_code=http.EXIT_USAGE) from exc
-    if not isinstance(parsed_value, dict):
-        raise http.CloudError("--data must be a JSON object.", exit_code=http.EXIT_USAGE)
-    return cast("dict[str, Any]", parsed_value)
-
-
-def _merge_extra_body(body: dict[str, Any], extra_body: dict[str, Any]) -> None:
-    collisions = sorted(body.keys() & extra_body.keys())
-    if collisions:
-        flags = ", ".join(f"--{name.replace('_', '-')}" for name in collisions)
-        raise http.CloudError(
-            f"--data cannot override explicit option(s): {flags}",
-            exit_code=http.EXIT_USAGE,
-        )
-    body.update(extra_body)
 
 
 def _build_parser(group: str, verb_label: str, cmd: Cmd) -> argparse.ArgumentParser:
@@ -904,121 +735,6 @@ def _collect(args: argparse.Namespace, params: tuple[P, ...]) -> dict[str, Any]:
             )
         values[param.name] = value
     return values
-
-
-def _emit_binary(
-    console: Console,
-    response: Any,
-    output: str | None,
-    *,
-    force: bool = False,
-    json_metadata: bool = False,
-) -> int:
-    try:
-        if not 200 <= response.status_code < 300:
-            http.check(response)
-        if output:
-            return _write_binary_file(
-                console,
-                response,
-                Path(output).expanduser(),
-                force=force,
-                as_json=json_metadata,
-            )
-        if sys.stdout.isatty():
-            raise http.CloudError(
-                "binary responses require --output FILE when stdout is a terminal; "
-                "redirect stdout only when intentionally piping the bytes.",
-                exit_code=http.EXIT_USAGE,
-            )
-        output_stream: Any = getattr(sys.stdout, "buffer", None)
-        try:
-            for chunk in _response_chunks(response):
-                if output_stream is not None:
-                    output_stream.write(chunk)
-                else:
-                    sys.stdout.write(chunk.decode("utf-8"))
-        except (OSError, UnicodeDecodeError, requests.RequestException) as exc:
-            raise http.CloudError(f"could not write the response to stdout: {exc}") from exc
-        return http.EXIT_OK
-    finally:
-        close = getattr(response, "close", None)
-        if callable(close):
-            with suppress(Exception):
-                close()
-
-
-def _write_binary_file(
-    console: Console, response: Any, path: Path, *, force: bool, as_json: bool
-) -> int:
-    if path.exists() and not force:
-        raise http.CloudError(
-            f"refusing to replace existing file {path}; pass --force to overwrite it."
-        )
-    temporary: Path | None = None
-    bytes_written = 0
-    try:
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.NamedTemporaryFile(
-                mode="wb",
-                prefix=f".{path.name}.",
-                suffix=".tmp",
-                dir=path.parent,
-                delete=False,
-            ) as stream:
-                temporary = Path(stream.name)
-                for chunk in _response_chunks(response):
-                    stream.write(chunk)
-                    bytes_written += len(chunk)
-        except (OSError, requests.RequestException) as exc:
-            raise http.CloudError(f"could not write {path}: {exc}") from exc
-
-        try:
-            if force:
-                temporary.replace(path)
-            else:
-                os.link(temporary, path)
-                temporary.unlink()
-        except FileExistsError as exc:
-            raise http.CloudError(
-                f"refusing to replace existing file {path}; pass --force to overwrite it."
-            ) from exc
-        except OSError as exc:
-            raise http.CloudError(f"could not write {path}: {exc}") from exc
-
-        if as_json:
-            content_type = str(getattr(response, "headers", {}).get("content-type", ""))
-            emit(
-                console,
-                {
-                    "output": str(path),
-                    "bytes": bytes_written,
-                    **({"content_type": content_type} if content_type else {}),
-                },
-                as_json=True,
-                view="binary_download",
-            )
-        else:
-            console.print("Saved to:")
-            console.print(sanitize_terminal_text(path), markup=False, soft_wrap=True)
-        return http.EXIT_OK
-    finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
-
-
-def _response_chunks(response: Any) -> Iterator[bytes]:
-    iter_content = getattr(response, "iter_content", None)
-    if callable(iter_content):
-        chunks = cast("Iterator[bytes]", iter_content(chunk_size=1024 * 1024))
-        for chunk in chunks:
-            if chunk:
-                yield bytes(chunk)
-        return
-    content = getattr(response, "content", b"")
-    if content:
-        yield bytes(content)
 
 
 def _created_id(created: Any) -> str | None:

@@ -2,6 +2,9 @@
 #[path = "../../shared/api.rs"]
 mod api;
 use api::*;
+#[path = "../../../await_sdk.rs"]
+mod await_sdk;
+mod transport;
 
 #[pyfunction]
 fn __getattr__<'p>(py: Python<'p>, name: &str) -> PyResult<Obj<'p>> {
@@ -14,6 +17,14 @@ fn __getattr__<'p>(py: Python<'p>, name: &str) -> PyResult<Obj<'p>> {
 
 #[pymodule(gil_used = true)]
 fn tui(m: &Module<'_>) -> PyResult<()> {
+    let py = m.py();
+    let name = "strix.interface.tui.sidecar";
+    let sidecar = PyModule::new(py, name)?;
+    transport::register(&sidecar)?;
+    py.import("sys")?
+        .getattr("modules")?
+        .set_item(name, &sidecar)?;
+    m.add("sidecar", sidecar)?;
     m.add_function(wrap_pyfunction!(__getattr__, m)?)?;
     m.setattr("__all__", PyList::new(m.py(), ["TuiLiveView"])?)
 }

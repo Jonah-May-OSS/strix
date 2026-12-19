@@ -49,12 +49,12 @@ fn loads<'p>(py: Python<'p>, data: &[u8]) -> PyResult<Obj<'p>> {
 }
 
 #[pyfunction(pass_module)]
-fn wire_bytes<'p>(m: &Module<'p>, message: &Obj<'p>) -> PyResult<Bytes<'p>> {
+pub(super) fn wire_bytes<'p>(m: &Module<'p>, message: &Obj<'p>) -> PyResult<Bytes<'p>> {
     let reply = exchange(m, "wire", encode(m, message)?.as_bytes())?;
     Ok(PyBytes::new(m.py(), line(&reply)))
 }
 #[pyfunction(pass_module)]
-fn project<'p>(m: &Module<'p>, operation: &str, value: &Obj<'p>) -> PyResult<Obj<'p>> {
+pub(super) fn project<'p>(m: &Module<'p>, operation: &str, value: &Obj<'p>) -> PyResult<Obj<'p>> {
     let reply = exchange(m, operation, encode(m, value)?.as_bytes())?;
     loads(m.py(), line(&reply))
 }
@@ -170,7 +170,7 @@ impl Batches {
 }
 
 #[pyfunction(pass_module)]
-fn project_items<'p>(m: &Module<'p>, items: &List<'p>) -> PyResult<List<'p>> {
+pub(super) fn project_items<'p>(m: &Module<'p>, items: &List<'p>) -> PyResult<List<'p>> {
     let out = PyList::empty(m.py());
     if !items.is_empty() {
         let mut batches = Batches::new(items);
@@ -183,7 +183,7 @@ fn project_items<'p>(m: &Module<'p>, items: &List<'p>) -> PyResult<List<'p>> {
 }
 
 #[pyfunction(pass_module)]
-fn single_event<'p>(
+pub(super) fn single_event<'p>(
     m: &Module<'p>,
     previous: &Bytes<'p>,
     row: &Obj<'p>,
@@ -210,7 +210,7 @@ fn single_event<'p>(
 }
 
 #[pyfunction(pass_module)]
-fn project_snapshot<'p>(
+pub(super) fn project_snapshot<'p>(
     m: &Module<'p>,
     name: &str,
     source: &List<'p>,
@@ -240,7 +240,7 @@ fn project_snapshot<'p>(
 }
 
 #[pyfunction(pass_module,signature=(name,rows,previous))]
-fn collection_diff<'p>(
+pub(super) fn collection_diff<'p>(
     m: &Module<'p>,
     name: &str,
     rows: &List<'p>,
@@ -298,7 +298,7 @@ fn collection_diff<'p>(
 }
 
 #[pyclass(module = "strix.interface.tui.backend.projection")]
-struct Frames {
+pub(super) struct Frames {
     module: Py<PyModule>,
     name: String,
     revision: u64,
@@ -331,7 +331,7 @@ impl Frames {
     }
 }
 #[pyfunction(pass_module,signature=(name,revision,values,base_revision))]
-fn collection_frames(
+pub(super) fn collection_frames(
     m: &Module<'_>,
     name: String,
     revision: u64,

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 import logging
 import shutil
 import sys
@@ -22,8 +21,10 @@ from strix.interface.scan_setup import (
     prepare_run,
     telemetry_start,
 )
-from strix.interface.tui.approval_history import record_approval_history
-from strix.interface.tui.backend import TuiBackendServer, TuiController
+from strix.interface.tui.approval_history import (
+    record_approval_history,  # noqa: F401 - native history display
+)
+from strix.interface.tui.backend import TuiBackendServer, TuiController, _RuntimeDisplay
 from strix.interface.tui.backend.live_view import TuiLiveView
 from strix.interface.tui.sidecar import (
     check_return_code,
@@ -64,7 +65,7 @@ class GoTuiPreActivationError(RuntimeError):
 _open_output_sink = display._open_output_sink
 
 
-class GoTuiRuntime:
+class GoTuiRuntime(_RuntimeDisplay):
     def __init__(self, args: argparse.Namespace) -> None:
         self.args = args
         self.live_view = TuiLiveView()
@@ -271,143 +272,8 @@ class GoTuiRuntime:
             await self._sync_agent_state()
         self.controller.notify_changed()
 
-    def capture_approval(self, event: dict[str, Any]) -> None:
-        category = str(event.get("category", "")).replace("_", " ")
-        content = ""
-        if event["type"] == "requested":
-            content = f"Waiting for approval: {event['summary']} ({category})"
-        elif event["type"] == "blocked":
-            content = f"Blocked automatically ({category})"
-        elif event["type"] == "resolved":
-            decision = event.get("decision")
-            if decision in ("approved", "denied"):
-                action = "Approved" if decision == "approved" else "Denied"
-                who = "you" if event.get("decided_by") == "terminal" else "a person"
-                content = f"{action} by {who}"
-            elif decision == "timed_out":
-                guard = self.coordinator.action_approvals
-                minutes = guard.settings.timeout_seconds / 60 if guard is not None else 5
-                action = "Allowed" if guard and guard.settings.on_timeout == "allow" else "Blocked"
-                content = f"{action}: no answer within {minutes:g} minutes"
-            else:
-                content = "Blocked: agent or scan stopped"
-        if content:
-            self.live_view.record_approval(str(event["agent_id"]), content)
-            if self.report_state is not None and event["type"] in {"resolved", "blocked"}:
-                try:
-                    record_approval_history(
-                        self.report_state.get_run_dir(),
-                        str(event["agent_id"]),
-                        content,
-                        summary=str(event["summary"]) if "summary" in event else None,
-                    )
-                except OSError:
-                    logger.exception("Could not save approval history")
-        self.controller.notify_changed()
-
-    def capture_mcp_status(self, roster: list[dict[str, Any]]) -> None:
-        """Receive the engine's MCP connection roster and hand it to the controller.
-
-        Runs on the scan's event loop (called from the runner at establishment
-        and from a session's on-dead callback), the same loop that drives
-        ``capture_event``, so updating the controller and repainting here is
-        safe. The controller renders it as the sidebar MCP connections panel."""
-        self.controller.set_mcp_connections(roster)
-
-    def _with_provider_pause(
-        self, statuses: dict[str, Any], errors: dict[str, str]
-    ) -> dict[str, str]:
-        """Label agents parked on an exhausted provider account, so the UI names the cause."""
-        if self.coordinator.pause_reason is None:
-            return errors
-        detail = self.coordinator.pause_detail
-        message = "LLM provider account is out of quota or credits" + (
-            f": {detail[:300]}" if detail else ""
-        )
-        return {**errors, **{a: message for a, s in statuses.items() if s == "budget_paused"}}
-
     async def _sync_agent_state(self) -> bool:
-        parent_of, statuses, names, errors = await self.coordinator.graph_snapshot()
-        errors = self._with_provider_pause(statuses, errors)
-        changed = False
-        for agent_id, status in statuses.items():
-            error = errors.get(agent_id)
-            runtime = self.coordinator.runtimes.get(agent_id)
-            model = runtime.model if runtime else None
-            changed = (
-                self.live_view.upsert_agent(
-                    agent_id,
-                    name=names.get(agent_id, agent_id),
-                    model=model,
-                    effort_fraction=_effort_fraction(
-                        model, self.coordinator.metadata.get(agent_id, {})
-                    ),
-                    parent_id=parent_of.get(agent_id),
-                    status=str(status),
-                    error_message=error,
-                )
-                or changed
-            )
-            if status in {"failed", "crashed"} and error:
-                if agent_id not in self._error_noted_agents:
-                    self._error_noted_agents.add(agent_id)
-                    self.live_view.record_agent_error(agent_id, error)
-                    changed = True
-            else:
-                self._error_noted_agents.discard(agent_id)
-
-        # The user's opening message waits for the root agent to exist, which is
-        # the first thing this sync learns about.
-        changed = self.live_view.flush_user_instruction() or changed
-
-        roots = [agent_id for agent_id, parent_id in parent_of.items() if parent_id is None]
-        root_id = roots[0] if roots else None
-        root_status = statuses.get(root_id) if root_id is not None else None
-        report_status = (
-            self.report_state.run_record.get("status") if self.report_state is not None else None
-        )
-        scan_state = self.controller.scan_state
-        if root_status in {"failed", "crashed"}:
-            scan_state = "failed"
-            if root_id is not None and errors.get(root_id):
-                self.controller.error = errors[root_id]
-        elif scan_state == "failed" and root_status in {"running", "waiting", "budget_paused"}:
-            scan_state = "running"
-            self.controller.error = None
-        elif scan_state != "failed":
-            if report_status == "completed":
-                scan_state = "completed"
-            elif root_status == "stopped":
-                scan_state = "stopped"
-            elif root_status == "completed":
-                scan_state = "failed"
-                self.controller.error = "Scan ended without a completed report"
-        if scan_state != self.controller.scan_state:
-            self.controller.scan_state = scan_state
-            changed = True
-        return changed
-
-    def _runtime_sync_fingerprint(self) -> str:
-        usage: dict[str, Any] = {}
-        vulnerabilities: list[object] = []
-        if self.report_state is not None:
-            usage = dict(self.report_state.get_total_llm_usage())
-            vulnerabilities = [
-                (report.get("id", index), _revision_count(report))
-                if isinstance(report, dict)
-                else index
-                for index, report in enumerate(self.report_state.vulnerability_reports)
-            ]
-        return json.dumps(
-            {
-                "scan_state": self.controller.scan_state,
-                "usage": usage,
-                "vulnerabilities": vulnerabilities,
-            },
-            default=str,
-            sort_keys=True,
-            separators=(",", ":"),
-        )
+        return self._apply_display_state(*await self.coordinator.graph_snapshot())
 
     async def sync_state(self) -> None:
         while True:

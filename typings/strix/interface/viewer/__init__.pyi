@@ -1,13 +1,47 @@
+from collections.abc import Callable
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 from typing import IO, Any
 
 from strix.interface.viewer.native import _ReportPipe
-from strix.interface.viewer.server import serve as serve
 
+def serve(
+    run_dir: Path,
+    *,
+    host: str = "127.0.0.1",
+    port: int = 0,
+    open_browser: bool = True,
+    steer_handler: Callable[[str, str], bool] | None = None,
+    approval_state: Callable[[], dict[str, Any]] | None = None,
+    approval_decide: Callable[[str, bool], bool] | None = None,
+) -> tuple[ThreadingHTTPServer, str, str]: ...
+def authorized_url(base_url: str, token: str) -> str: ...
+def bundle_is_built() -> bool: ...
+def _open_browser(url: str) -> None: ...
 def saved_data(root: Path, kind: str) -> bytes: ...
 def _asset_frame(line: bytes, stream: IO[bytes]) -> tuple[str, bytes]: ...
 
+class _ViewerState:
+    run_dir: Path
+    base_dir: Path
+    reader: ReportReader
+    session_token: str
+    policy: dict[str, Any]
+    cookie_name: str
+    steer_handler: Callable[[str, str], bool] | None
+    approval_state: Callable[[], dict[str, Any]] | None
+    approval_decide: Callable[[str, bool], bool] | None
+    def __init__(
+        self,
+        run_dir: Path,
+        steer_handler: Callable[[str, str], bool] | None = None,
+        approval_state: Callable[[], dict[str, Any]] | None = None,
+        approval_decide: Callable[[str, bool], bool] | None = None,
+    ) -> None: ...
+
 class _ReportHandler:
+    def do_GET(self) -> None: ...  # noqa: N802 - HTTP handler method
+    def _approval_status(self, run_dir: Path, current: bool) -> None: ...
     def _handle_form(self, form: dict[str, Any]) -> None: ...
     def _handle_forget(self) -> None: ...
     def _handle_event(self) -> None: ...

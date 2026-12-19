@@ -32,26 +32,8 @@ resume_run_list_message = display.resume_run_list_message
 FAIL_ON_SEVERITIES = ("critical", "high", "medium", "low", "info")
 
 
-def _positive_budget(value: str) -> float:
-    try:
-        budget = float(value)
-    except ValueError as exc:
-        raise argparse.ArgumentTypeError(f"invalid float value: {value!r}") from exc
-    import math
-
-    if not math.isfinite(budget) or budget <= 0:
-        raise argparse.ArgumentTypeError("must be a finite number greater than 0")
-    return budget
-
-
-def _positive_int(value: str) -> int:
-    try:
-        parsed = int(value)
-    except ValueError as exc:
-        raise argparse.ArgumentTypeError(f"invalid int value: {value!r}") from exc
-    if parsed <= 0:
-        raise argparse.ArgumentTypeError("must be an integer greater than 0")
-    return parsed
+_positive_budget = display._positive_budget
+_positive_int = display._positive_int
 
 
 def parse_arguments() -> argparse.Namespace:
@@ -450,25 +432,12 @@ Strix Cloud:
     return args
 
 
-def terminal_attached() -> bool:
-    """Whether the TUI can take over the terminal: a tty on both ends, not dumb."""
-    if os.environ.get("TERM", "").strip().lower() == "dumb":
-        return False
-    return all(hasattr(stream, "isatty") and stream.isatty() for stream in (sys.stdin, sys.stdout))
+terminal_attached = display.terminal_attached
+parse_skill_names = display.parse_skill_names
 
 
 class ResumeError(ValueError):
     """A prior run cannot be resumed as recorded; the message names why."""
-
-
-def parse_skill_names(raw: str | None) -> list[str]:
-    """Split a comma-separated ``--skills`` value, dropping blanks and repeats."""
-    names: list[str] = []
-    for part in (raw or "").split(","):
-        name = part.strip()
-        if name and name not in names:
-            names.append(name)
-    return names
 
 
 def load_resume_state(args: argparse.Namespace) -> None:

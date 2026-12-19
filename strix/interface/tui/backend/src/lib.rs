@@ -2,8 +2,11 @@
 #[path = "../../../shared/api.rs"]
 mod api;
 use api::*;
+mod display;
+mod frames;
 mod projection;
 mod protocol;
+mod status;
 
 #[pyfunction(name = "__getattr__")]
 fn live_export<'p>(py: Python<'p>, name: &str) -> PyResult<Obj<'p>> {
@@ -38,6 +41,9 @@ fn __getattr__<'p>(py: Python<'p>, name: &str) -> PyResult<Obj<'p>> {
 
 #[pymodule(gil_used = true)]
 fn backend(m: &Module<'_>) -> PyResult<()> {
+    m.add_class::<display::DisplayState>()?;
+    m.add_class::<status::RuntimeDisplay>()?;
+    m.add_class::<frames::DisplayFrames>()?;
     register(m, "protocol", protocol::register)?;
     register(m, "projection", projection::register)?;
     register(m, "live_view", |sub| {

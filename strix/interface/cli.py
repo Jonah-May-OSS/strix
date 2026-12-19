@@ -4,19 +4,17 @@ import logging
 import signal
 import sys
 import threading
-import time
 from functools import partial
 from typing import Any
 
 from rich.console import Console
 from rich.live import Live
-from rich.panel import Panel
 
 from strix.config import load_settings
 from strix.config.settings import DEFAULT_MAX_TURNS
 from strix.core.agents import AgentCoordinator
 from strix.core.runner import run_strix_scan
-from strix.interface.display import display_finding, display_startup, live_status, summary_panel
+from strix.interface.display import _LiveStatus, display_finding, display_startup, summary_panel
 from strix.report.state import ReportState, set_global_report_state
 from strix.runtime import session_manager
 
@@ -35,7 +33,7 @@ def _resolve_sandbox_image() -> str:
     return image
 
 
-async def run_cli(args: Any) -> None:  # noqa: PLR0915
+async def run_cli(args: Any) -> None:
     console = Console()
 
     display_startup(console, args)
@@ -82,55 +80,25 @@ async def run_cli(args: Any) -> None:  # noqa: PLR0915
 
     set_global_report_state(report_state)
 
-    startup_phase: list[str] = ["Starting up"]
     coordinator = AgentCoordinator()
-    max_budget = getattr(args, "max_budget_usd", None)
-    resume_command = (
-        ("strix -n" if getattr(args, "non_interactive", False) else "strix")
-        + f" --resume {args.run_name}"
-        + (f" --max-budget {max_budget!r}" if max_budget else "")
-    )
-    pause_notice = (
-        "Findings and agent progress are saved. Restore the quota, then stop this run "
-        f"(Ctrl+C) and continue it with: {resume_command} (plus any MCP or skills options "
-        "this run started with). The sandbox is recreated, so files that only exist "
-        "inside it are not kept."
-    )
-
-    def create_live_status() -> Panel:
-        return live_status(coordinator, report_state, startup_phase[0], pause_notice)
-
-    def _note_startup_phase(phase: str) -> None:
-        startup_phase[:] = [phase]
+    status = _LiveStatus(args)
 
     try:
         console.print()
 
         with Live(
-            create_live_status(), console=console, refresh_per_second=2, transient=False
+            status.panel(coordinator, report_state),
+            console=console,
+            refresh_per_second=2,
+            transient=False,
         ) as live:
             stop_updates = threading.Event()
 
-            def update_status() -> None:
-                announced = False
-                while not stop_updates.is_set():
-                    try:
-                        paused = coordinator.pause_reason is not None
-                        if paused and not announced and not console.is_terminal:
-                            # Redirected output shows the panel only at exit.
-                            print(  # noqa: T201
-                                "Paused: the LLM provider account is out of quota or credits. "
-                                f"{pause_notice}",
-                                file=sys.stderr,
-                                flush=True,
-                            )
-                        announced = paused
-                        live.update(create_live_status())
-                        time.sleep(2)
-                    except Exception:
-                        break
-
-            update_thread = threading.Thread(target=update_status, daemon=True)
+            update_thread = threading.Thread(
+                target=status.refresh,
+                args=(coordinator, report_state, console, live, stop_updates),
+                daemon=True,
+            )
             update_thread.start()
 
             try:
@@ -149,7 +117,7 @@ async def run_cli(args: Any) -> None:  # noqa: PLR0915
                     interactive=bool(getattr(args, "interactive", False)),
                     max_budget_usd=getattr(args, "max_budget_usd", None),
                     max_turns=getattr(args, "max_turns", DEFAULT_MAX_TURNS),
-                    status_sink=_note_startup_phase,
+                    status_sink=status.note_phase,
                     coordinator=coordinator,
                 )
             finally:

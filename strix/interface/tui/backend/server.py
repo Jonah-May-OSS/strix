@@ -11,13 +11,7 @@ from collections import deque
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from strix.interface.tui.backend.projection import (
-    collection_diff,
-    collection_frames,
-    project_items,
-    single_event,
-    wire_bytes,
-)
+from strix.interface.tui.backend import _DisplayFrames
 from strix.interface.tui.backend.protocol import (
     MAX_COLLECTION_FRAME_BYTES,
     MAX_COMMAND_BYTES,
@@ -25,6 +19,8 @@ from strix.interface.tui.backend.protocol import (
     PROTOCOL_VERSION,
     ProtocolHandshakeError,
     envelope,
+    structured_error,
+    validate_ready,
 )
 
 
@@ -51,7 +47,7 @@ class _CollectionState:
     source_cursor: int | None = None
 
 
-class TuiBackendServer:
+class TuiBackendServer(_DisplayFrames):
     """Serve one TUI child over an authenticated, connected socket."""
 
     def __init__(self, controller: TuiController) -> None:
@@ -140,22 +136,7 @@ class TuiBackendServer:
 
     async def _receive_ready(self) -> None:
         raw = await self._read_frame(MAX_COMMAND_BYTES)
-        message = json.loads(raw.decode("utf-8"))
-        if not isinstance(message, dict):
-            raise TypeError("TUI ready message must be an object")
-        if message.get("version") != PROTOCOL_VERSION:
-            raise ValueError(
-                f"TUI protocol mismatch: expected v{PROTOCOL_VERSION}, "
-                f"received v{message.get('version')}"
-            )
-        if message.get("type") != "ready":
-            raise ValueError("TUI protocol handshake expected ready")
-        payload = message.get("payload")
-        if not isinstance(payload, dict):
-            raise TypeError("TUI ready payload must be an object")
-        capabilities = payload.get("capabilities")
-        if capabilities != list(PROTOCOL_CAPABILITIES):
-            raise ValueError("TUI protocol capability mismatch")
+        validate_ready(raw)
 
     async def _read_loop(self) -> None:
         try:
@@ -189,20 +170,7 @@ class TuiBackendServer:
             raise ValueError("command name exceeds 128 characters")
         return request_id, command, payload
 
-    @staticmethod
-    def _structured_error(exc: Exception) -> dict[str, object]:
-        if isinstance(exc, OSError):
-            return {"code": "persistence_error", "message": str(exc), "retryable": True}
-        if isinstance(exc, TypeError | ValueError | json.JSONDecodeError | UnicodeDecodeError):
-            return {"code": "invalid_request", "message": str(exc), "retryable": False}
-        if isinstance(exc, RuntimeError):
-            return {"code": "command_failed", "message": str(exc), "retryable": False}
-        logger.exception("Unhandled TUI command error", exc_info=exc)
-        return {
-            "code": "internal_error",
-            "message": "The command failed unexpectedly",
-            "retryable": True,
-        }
+    _structured_error = staticmethod(structured_error)
 
     async def _handle_message(self, raw: bytes) -> tuple[dict[str, Any] | None, str | None]:
         request_id: str | None = None
@@ -255,12 +223,6 @@ class TuiBackendServer:
             )
         return response, resync
 
-    def _encode(self, message: dict[str, Any]) -> bytes:
-        raw = wire_bytes(message)
-        if len(raw) > MAX_COMMAND_BYTES:
-            raise _MessageTooLargeError(f"TUI IPC message exceeds {MAX_COMMAND_BYTES} bytes")
-        return raw
-
     async def _send(self, message: dict[str, Any]) -> None:
         await self._send_raw(self._encode(message))
 
@@ -276,45 +238,16 @@ class TuiBackendServer:
         try:
             await self._send(response)
         except _MessageTooLargeError:
-            request_id = response.get("request_id")
-            payload = response.get("payload")
-            command = payload.get("command", "") if isinstance(payload, dict) else ""
-            await self._send(
-                envelope(
-                    "command_result",
-                    {
-                        "ok": False,
-                        "command": command,
-                        "error": {
-                            "code": "result_too_large",
-                            "message": "Command result exceeds the terminal frame limit",
-                            "retryable": False,
-                        },
-                    },
-                    request_id=request_id if isinstance(request_id, str) else None,
-                )
-            )
+            await self._send(self._oversized_response(response))
 
     async def _send_state_if_changed(self) -> None:
-        revision = self._state_revision + 1
-        fingerprint, raw = self.controller.state_frame(revision, self._state_fingerprint)
-        if fingerprint == self._state_fingerprint:
+        update = self._state_update()
+        if update is None:
             return
-        if not raw or len(raw) > MAX_COMMAND_BYTES:
-            raise _MessageTooLargeError("Invalid terminal state frame size")
+        revision, fingerprint, raw = update
         await self._send_raw(raw)
         self._state_revision = revision
         self._state_fingerprint = fingerprint
-
-    async def _send_collection_frames(
-        self,
-        name: str,
-        revision: int,
-        values: list[dict[str, Any]],
-        base_revision: int | None = None,
-    ) -> None:
-        for raw in collection_frames(name, revision, values, base_revision):
-            await self._send_collection_frame(raw)
 
     async def _send_collection_frame(self, raw: bytes) -> None:
         if not raw or len(raw) > MAX_COLLECTION_FRAME_BYTES:
@@ -322,36 +255,14 @@ class TuiBackendServer:
         await self._send_raw(raw)
 
     async def _send_collection_if_changed(self, name: str, *, resync: bool = False) -> None:
+        update = self._collection_update(name, resync)
+        if update is None:
+            return
+        revision, index, cursor, frames = update
+        for raw in frames:
+            await self._send_collection_frame(raw)
         state = self._collections[name]
-        cursor: int | None
-        previous = None if resync else state.index
-        if previous is not None and state.source_cursor is not None:
-            cursor, events = self.controller.event_changes(state.source_cursor)
-            if cursor == state.source_cursor:
-                return
-            if len(events) == 1:
-                index, frames = single_event(previous, events[0], state.revision)
-                for raw in frames:
-                    await self._send_collection_frame(raw)
-                if frames:
-                    state.revision += 1
-                state.index = index
-                state.source_cursor = cursor
-                return
-            rows = project_items(events)
-        elif name == "events":
-            cursor, rows = self.controller.collection_snapshot(name)
-        else:
-            cursor, rows = None, self.controller.snapshot_source(name)
-
-        index, bootstrap, values = collection_diff(name, rows, previous)
-        if bootstrap or values:
-            revision = state.revision + 1
-            base = None if bootstrap else state.revision
-            await self._send_collection_frames(name, revision, values, base)
-            state.revision = revision
-        state.index = index
-        state.source_cursor = cursor
+        state.revision, state.index, state.source_cursor = revision, index, cursor
 
     async def _flush_updates(self) -> None:
         async with self._sync_lock:

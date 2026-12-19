@@ -302,7 +302,118 @@ fn _print_cli_error(py: Python<'_>, message: &str) -> PyResult<()> {
     Ok(())
 }
 
+/// Text and refresh state shared between the main loop and the Rich status thread.
+/// No Python references are kept here, so an expired run can be collected.
+#[pyclass(module = "strix.interface.display", name = "_LiveStatus")]
+struct LiveStatus {
+    phase: String,
+    notice: String,
+}
+
+#[pymethods]
+impl LiveStatus {
+    #[new]
+    fn new(args: &Obj<'_>) -> PyResult<Self> {
+        let executable = if attr(args, "non_interactive")?.is_truthy()? {
+            "strix -n"
+        } else {
+            "strix"
+        };
+        let mut command = format!("{executable} --resume {}", args.getattr("run_name")?);
+        let budget = attr(args, "max_budget_usd")?;
+        if budget.is_truthy()? {
+            command.push_str(&format!(" --max-budget {}", budget.repr()?));
+        }
+        let notice = format!(
+            concat!(
+                "Findings and agent progress are saved. Restore the quota, then stop this run ",
+                "(Ctrl+C) and continue it with: {} (plus any MCP or skills options ",
+                "this run started with). The sandbox is recreated, so files that only exist ",
+                "inside it are not kept."
+            ),
+            command
+        );
+        Ok(Self {
+            phase: "Starting up".into(),
+            notice,
+        })
+    }
+    fn note_phase(&mut self, phase: String) {
+        self.phase = phase;
+    }
+    fn panel<'p>(
+        slf: &Bound<'p, Self>,
+        coordinator: &Obj<'p>,
+        report_state: &Obj<'p>,
+    ) -> PyResult<Obj<'p>> {
+        // Drop the PyO3 borrow before invoking Python. Rich can release the GIL.
+        let (phase, notice) = {
+            let state = slf.borrow();
+            (state.phase.clone(), state.notice.clone())
+        };
+        live_status(coordinator, report_state, &phase, &notice)
+    }
+    fn refresh<'p>(
+        slf: &Bound<'p, Self>,
+        coordinator: &Obj<'p>,
+        report_state: &Obj<'p>,
+        console: &Obj<'p>,
+        live: &Obj<'p>,
+        stop: &Obj<'p>,
+    ) -> PyResult<()> {
+        let py = slf.py();
+        let mut announced = false;
+        while !stop.call_method0("is_set")?.is_truthy()? {
+            let update = || -> PyResult<bool> {
+                let paused = !coordinator.getattr("pause_reason")?.is_none();
+                if paused && !announced && !console.getattr("is_terminal")?.is_truthy()? {
+                    let message = format!(
+                        "Paused: the LLM provider account is out of quota or credits. {}",
+                        slf.borrow().notice
+                    );
+                    let kwargs =
+                        kw!(py, "file" => py.import("sys")?.getattr("stderr")?, "flush" => true);
+                    py.import("builtins")?
+                        .call_method("print", (message,), Some(&kwargs))?;
+                }
+                live.call_method1("update", (Self::panel(slf, coordinator, report_state)?,))?;
+                Ok(paused)
+            };
+            match update() {
+                Ok(paused) => announced = paused,
+                Err(err) if err.is_instance_of::<PyException>(py) => break,
+                Err(err) => return Err(err),
+            }
+            if stop.call_method1("wait", (2,))?.is_truthy()? {
+                break;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn quota_notice_preserves_budget_and_mode() -> PyResult<()> {
+    Python::attach(|py| {
+        let args = py.import("types")?.call_method0("SimpleNamespace")?;
+        args.setattr("run_name", "example")?;
+        let mut state = LiveStatus::new(&args)?;
+        assert!(state.notice.contains("strix --resume example ("));
+        assert_eq!(state.phase, "Starting up");
+        state.note_phase("Ready".into());
+        assert_eq!(state.phase, "Ready");
+        args.setattr("non_interactive", true)?;
+        args.setattr("max_budget_usd", 4.25)?;
+        let state = LiveStatus::new(&args)?;
+        assert!(state
+            .notice
+            .contains("strix -n --resume example --max-budget 4.25 ("));
+        Ok(())
+    })
+}
+
 pub fn register(m: &Module<'_>) -> PyResult<()> {
+    m.add_class::<LiveStatus>()?;
     export!(
         m,
         unknown_model_panel,
@@ -443,4 +554,19 @@ fn rich_panels_keep_user_content_literal() -> PyResult<()> {
         assert!(content.contains("export LLM_API_BASE="));
         Ok(())
     })
+}
+
+pub(super) fn docker_connection_panel<'p>(exc: &Obj<'p>) -> PyResult<Obj<'p>> {
+    let body = blank(exc.py())?;
+    let endpoint = exc.getattr("endpoint")?.getattr("label")?;
+    append(&body, "DOCKER NOT AVAILABLE", "bold red")?;
+    append(&body, "\n\n", "white")?;
+    append(
+        &body,
+        &format!("Cannot connect to Docker at {endpoint}.\n"),
+        "white",
+    )?;
+    append(&body, &format!("{}\n\n", exc.getattr("detail")?), "dim red")?;
+    append(&body,"Make sure Docker is running. If `docker info` works in this shell, strix uses the same daemon. Otherwise set DOCKER_HOST.\n","white")?;
+    panel(&body, TITLE, "red")
 }
