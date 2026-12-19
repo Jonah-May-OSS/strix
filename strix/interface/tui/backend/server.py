@@ -6,7 +6,6 @@ import asyncio
 import contextlib
 import json
 import logging
-import struct
 from collections import deque
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -16,9 +15,12 @@ from strix.interface.tui.backend.protocol import (
     MAX_COLLECTION_FRAME_BYTES,
     MAX_COMMAND_BYTES,
     PROTOCOL_CAPABILITIES,
-    PROTOCOL_VERSION,
     ProtocolHandshakeError,
+    decode_message,
     envelope,
+    error_identity,
+    frame,
+    frame_size,
     structured_error,
     validate_ready,
 )
@@ -31,7 +33,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-_HEADER = struct.Struct(">I")
 _HANDSHAKE_TIMEOUT = 10.0
 _COLLECTIONS = ("agents", "events", "vulnerabilities")
 
@@ -128,10 +129,7 @@ class TuiBackendServer(_DisplayFrames):
         return b"".join(chunks)
 
     async def _read_frame(self, maximum: int) -> bytes:
-        (size,) = _HEADER.unpack(await self._read_exactly(_HEADER.size))
-        if size == 0 or size > maximum:
-            # Reject the length before allocating or reading its payload.
-            raise ConnectionError(f"invalid TUI IPC frame size: {size}")
+        size = frame_size(await self._read_exactly(4), maximum)
         return await self._read_exactly(size)
 
     async def _receive_ready(self) -> None:
@@ -152,24 +150,7 @@ class TuiBackendServer(_DisplayFrames):
         except (EOFError, ConnectionError, OSError):
             self._close_socket()
 
-    @staticmethod
-    def _decode_message(raw: bytes) -> tuple[str, str, dict[str, object]]:
-        message = json.loads(raw.decode("utf-8"))
-        if not isinstance(message, dict):
-            raise TypeError("message must be an object")
-        request_id = message.get("request_id")
-        if not isinstance(request_id, str) or not request_id:
-            raise ValueError("command request_id must be a non-empty string")
-        if message.get("version") != PROTOCOL_VERSION:
-            raise ValueError(f"unsupported protocol version; expected {PROTOCOL_VERSION}")
-        command = message.get("type")
-        payload = message.get("payload", {})
-        if not isinstance(command, str) or not isinstance(payload, dict):
-            raise TypeError("invalid command envelope")
-        if len(command) > 128:
-            raise ValueError("command name exceeds 128 characters")
-        return request_id, command, payload
-
+    _decode_message = staticmethod(decode_message)
     _structured_error = staticmethod(structured_error)
 
     async def _handle_message(self, raw: bytes) -> tuple[dict[str, Any] | None, str | None]:
@@ -177,14 +158,6 @@ class TuiBackendServer(_DisplayFrames):
         command = ""
         resync: str | None = None
         try:
-            preliminary = json.loads(raw.decode("utf-8"))
-            if isinstance(preliminary, dict):
-                raw_request_id = preliminary.get("request_id")
-                if isinstance(raw_request_id, str) and raw_request_id:
-                    request_id = raw_request_id
-                raw_command = preliminary.get("type")
-                if isinstance(raw_command, str):
-                    command = raw_command[:128]
             request_id, command, payload = self._decode_message(raw)
             if request_id in self._seen_request_ids:
                 raise ValueError(f"duplicate request_id: {request_id}")  # noqa: TRY301
@@ -208,6 +181,8 @@ class TuiBackendServer(_DisplayFrames):
             )
         except Exception as exc:  # noqa: BLE001 - command failures are protocol results
             if request_id is None:
+                request_id, command = error_identity(raw)
+            if request_id is None:
                 # A malformed envelope without an ID cannot be correlated. Keep
                 # the reader alive and wait for the next valid command.
                 logger.warning("Ignoring uncorrelatable TUI command: %s", exc)
@@ -230,7 +205,7 @@ class TuiBackendServer(_DisplayFrames):
         connection = self._socket
         if connection is None:
             raise ConnectionError("TUI IPC connection is closed")
-        framed = _HEADER.pack(len(raw)) + raw
+        framed = frame(raw)
         async with self._write_lock:
             await asyncio.get_running_loop().sock_sendall(connection, framed)
 

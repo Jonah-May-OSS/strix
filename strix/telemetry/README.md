@@ -48,7 +48,7 @@ They use temporary directories for run records, logs and the first-run marker.
 
 ## Local request diagnostics
 
-The [Python SDK adapter](../llm/request_log.py) implements the asynchronous
+The [Rust SDK adapter](../llm/request_log/src/observe.rs) implements the asynchronous
 provider hooks. The [Rust dispatcher](src/diagnostics/dispatch.rs) registers
 those hooks, tracks attribution with Python context variables and delivers
 each event to a snapshot of the registered sinks. A sink that raises an

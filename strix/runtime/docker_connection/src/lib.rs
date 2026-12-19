@@ -5,6 +5,8 @@ use pyo3::{
     types::{PyDict, PyString},
 };
 
+mod limits;
+
 type Obj<'p> = Bound<'p, PyAny>;
 type Module<'p> = Bound<'p, PyModule>;
 
@@ -179,6 +181,7 @@ fn docker_connection(m: &Module<'_>) -> PyResult<()> {
     ] {
         m.add(name, py.import(module)?.getattr(name)?)?;
     }
+    limits::register(m)?;
     install_types(m)?;
     m.add_function(wrap_pyfunction!(resolve_docker_endpoint, m)?)?;
     m.add_function(wrap_pyfunction!(connect_docker, m)?)
