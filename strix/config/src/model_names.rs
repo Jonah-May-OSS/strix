@@ -1,7 +1,7 @@
 //! Model identifiers in local settings. Strip a single SDK adapter only.
 use pyo3::{prelude::*, types::PyDict};
 
-fn clean(name: Option<&str>) -> &str {
+pub(super) fn clean(name: Option<&str>) -> &str {
     name.unwrap_or_default()
         .trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
 }

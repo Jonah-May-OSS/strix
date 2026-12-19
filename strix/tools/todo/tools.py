@@ -4,33 +4,24 @@ from __future__ import annotations
 
 import json
 import logging
-import tempfile
 import threading
 import uuid
 from datetime import UTC, datetime
-from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from agents import RunContextWrapper, function_tool
 
+from strix.storage import load_records, save_records, sorted_todos
+
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
 
 VALID_PRIORITIES = ["low", "normal", "high", "critical"]
 VALID_STATUSES = ["pending", "in_progress", "done"]
-
-_PRIORITY_RANK = {"critical": 0, "high": 1, "normal": 2, "low": 3}
-_STATUS_RANK = {"done": 0, "in_progress": 1, "pending": 2}
-
-
-def _todo_sort_key(todo: dict[str, Any]) -> tuple[int, int, str]:
-    return (
-        _STATUS_RANK.get(todo.get("status", "pending"), 99),
-        _PRIORITY_RANK.get(todo.get("priority", "normal"), 99),
-        todo.get("created_at", ""),
-    )
-
 
 _todos_storage: dict[str, dict[str, dict[str, Any]]] = {}
 
@@ -40,64 +31,36 @@ _todos_io_lock = threading.RLock()
 
 def hydrate_todos_from_disk(state_dir: Path) -> None:
     global _todos_path  # noqa: PLW0603
-    _todos_path = state_dir / "todos.json"
     with _todos_io_lock:
+        _todos_path = state_dir / "todos.json"
         _todos_storage.clear()
-        if not _todos_path.exists():
-            return
         try:
-            data = json.loads(_todos_path.read_text(encoding="utf-8"))
+            data = load_records(_todos_path, grouped=True)
         except (OSError, json.JSONDecodeError):
             logger.exception(
                 "todos.json at %s is unreadable; starting with empty todos",
                 _todos_path,
             )
             return
-        if not isinstance(data, dict):
+        if data is None:
             return
-        loaded = 0
-        for aid, by_id in data.items():
-            if not isinstance(aid, str) or not isinstance(by_id, dict):
-                continue
-            cleaned = {
-                str(tid): t
-                for tid, t in by_id.items()
-                if isinstance(tid, str) and isinstance(t, dict)
-            }
-            if cleaned:
-                _todos_storage[aid] = cleaned
-                loaded += len(cleaned)
+        _todos_storage.update(data)
         logger.info(
             "todos hydrated from %s (%d agent(s), %d todo(s))",
             _todos_path,
             len(_todos_storage),
-            loaded,
+            sum(len(bucket) for bucket in data.values()),
         )
 
 
 def _persist() -> None:
-    path = _todos_path
-    if path is None:
-        return
-    try:
-        payload = json.dumps(_todos_storage, ensure_ascii=False, default=str)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with (
-            _todos_io_lock,
-            tempfile.NamedTemporaryFile(
-                mode="w",
-                encoding="utf-8",
-                dir=str(path.parent),
-                prefix=f".{path.name}.",
-                suffix=".tmp",
-                delete=False,
-            ) as tmp,
-        ):
-            tmp.write(payload)
-            tmp_path = Path(tmp.name)
-        tmp_path.replace(path)
-    except Exception:
-        logger.exception("todos persist to %s failed", path)
+    with _todos_io_lock:
+        if _todos_path is None:
+            return
+        try:
+            save_records(_todos_path, _todos_storage)
+        except Exception:
+            logger.exception("todos persist to %s failed", _todos_path)
 
 
 def _agent_id_from(ctx: RunContextWrapper) -> str:
@@ -124,11 +87,7 @@ def _coerce_priority(priority: str | None, default: str = "normal") -> str:
 
 
 def _sorted_todos(agent_id: str) -> list[dict[str, Any]]:
-    todos_list = [
-        {**todo, "todo_id": todo_id} for todo_id, todo in _get_agent_todos(agent_id).items()
-    ]
-    todos_list.sort(key=_todo_sort_key)
-    return todos_list
+    return sorted_todos(_get_agent_todos(agent_id))
 
 
 def _normalize_todo_ids(raw_ids: Any) -> list[str]:
@@ -381,17 +340,7 @@ async def list_todos(
         status_filter = status.lower() if isinstance(status, str) else None
         priority_filter = priority.lower() if isinstance(priority, str) else None
 
-        todos_list: list[dict[str, Any]] = []
-        for todo_id, todo in agent_todos.items():
-            if status_filter and todo.get("status") != status_filter:
-                continue
-            if priority_filter and todo.get("priority") != priority_filter:
-                continue
-            entry = todo.copy()
-            entry["todo_id"] = todo_id
-            todos_list.append(entry)
-
-        todos_list.sort(key=_todo_sort_key)
+        todos_list = sorted_todos(agent_todos, status=status_filter, priority=priority_filter)
 
         summary: dict[str, int] = {"pending": 0, "in_progress": 0, "done": 0}
         for todo in todos_list:

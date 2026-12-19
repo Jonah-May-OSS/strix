@@ -22,25 +22,22 @@ deployments register their own (a database, a queue) with
 
 from __future__ import annotations
 
-import asyncio
-import contextlib
 import logging
 import time
-from collections.abc import AsyncIterator, Callable
-from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
-from functools import lru_cache
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any
 
 from agents.models.interface import Model
 from openai.types.responses import ResponseCompletedEvent
 
 from strix.telemetry import diagnostics
-from strix.utils.local_policy import local_policy
+from strix.utils.local_policy import (
+    local_policy,  # noqa: F401 - used by native diagnostic policy callbacks
+)
 
 
 if TYPE_CHECKING:
-    from contextvars import Token
+    from collections.abc import AsyncIterator
 
     from agents.agent_output import AgentOutputSchemaBase
     from agents.handoffs import Handoff
@@ -55,8 +52,14 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-Outcome = Literal["success", "error"]
-Route = Literal["litellm", "openai"]
+diagnostics._init_request_records()
+Outcome = diagnostics.Outcome
+Route = diagnostics.Route
+LlmCallContext = diagnostics.LlmCallContext
+LlmRequestEvent = diagnostics.LlmRequestEvent
+LlmRequestSink = diagnostics.LlmRequestSink
+HttpReply = diagnostics.HttpReply
+_OpenAiRequest = diagnostics._OpenAiRequest
 
 ERROR_MESSAGE_MAX_CHARS = diagnostics.ERROR_MESSAGE_MAX_CHARS
 
@@ -74,84 +77,11 @@ _openai_finish_reason = diagnostics._openai_finish_reason
 _log_line_sink = diagnostics._log_line_sink
 
 
-@dataclass(frozen=True)
-class LlmCallContext:
-    """Who is making the call, and which replay of the turn this is."""
-
-    agent_id: str | None = None
-    agent_name: str | None = None
-    retry_attempt: int = 0
-
-
-@dataclass(frozen=True)
-class LlmRequestEvent:
-    """One attempt against a model provider."""
-
-    call_id: str
-    route: Route
-    provider: str | None
-    model: str
-    api_host: str | None
-    streaming: bool
-    outcome: Outcome
-    status_code: int | None
-    provider_request_id: str | None
-    response_id: str | None
-    error_type: str | None
-    error_message: str | None
-    started_at: datetime
-    finished_at: datetime
-    duration_ms: int
-    input_tokens: int | None = None
-    output_tokens: int | None = None
-    cached_input_tokens: int | None = None
-    total_tokens: int | None = None
-    cost_usd: float | None = None
-    agent_id: str | None = None
-    agent_name: str | None = None
-    retry_attempt: int = 0
-    # Serialized JSON body sizes, not on-the-wire bytes.
-    request_bytes: int | None = None
-    response_bytes: int | None = None
-    # Streamed calls only.
-    time_to_first_token_ms: int | None = None
-    finish_reason: str | None = None
-    # Every response header the provider sent, name-normalized, values capped.
-    response_headers: dict[str, str] | None = None
-    # Free-form: request parameters, full usage object, SDK hidden params,
-    # error body ... sizes bounded.
-    details: dict[str, Any] | None = None
-
-    def to_dict(self) -> dict[str, Any]:
-        data = asdict(self)
-        data["started_at"] = self.started_at.isoformat()
-        data["finished_at"] = self.finished_at.isoformat()
-        return data
-
-
-LlmRequestSink = Callable[[LlmRequestEvent], None]
-
-# Bind in the owning task. Async SDK hooks may run in a child context.
 _DEFAULT_CALL_CONTEXT = LlmCallContext()
 bind_call_context = diagnostics.bind_call_context
 reset_call_context = diagnostics.reset_call_context
 current_call_context = diagnostics.current_call_context
 set_retry_attempt = diagnostics.set_retry_attempt
-
-
-@dataclass
-class HttpReply:
-    """Status and headers of the last provider reply received during one attempt.
-
-    The OpenAI SDK hands its callers a parsed body only; the reply's status and
-    headers (and with them ``x-request-id``) exist solely on the wire. An
-    httpx response hook records them here for the attempt awaiting them.
-    """
-
-    status_code: int | None = None
-    headers: dict[str, str] | None = None
-    upstream_provider: str | None = None
-    upstream_error_type: str | None = None
 
 
 _http_reply = diagnostics._http_reply
@@ -174,22 +104,11 @@ async def record_http_reply(response: Response) -> None:
     diagnostics._record_http_reply(response)
 
 
-@lru_cache(maxsize=64)
-def _header_plan(keys: tuple[tuple[str, bool], ...]) -> dict[str, Any]:
-    # Cache the projection by schema only. Never retain header values in this cache.
-    return dict(local_policy("diagnostic_headers", keys=keys))
-
-
-# --------------------------------------------------------------------------- #
-# Free-form telemetry: response headers and details                            #
-# --------------------------------------------------------------------------- #
-
+_header_plan = diagnostics._header_plan
+_detail_policy = diagnostics._detail_policy
+_reset_http_reply = diagnostics._reset_http_reply
+_is_abandonment = diagnostics._is_abandonment
 FINISH_REASON_MAX_CHARS = diagnostics.FINISH_REASON_MAX_CHARS
-
-
-@lru_cache(maxsize=1)
-def _detail_policy() -> dict[str, Any]:
-    return dict(local_policy("diagnostic_policy"))
 
 
 # The native builder measures the request and returns bounded metadata.
@@ -280,23 +199,11 @@ class RequestLoggingModel(Model):
         finish_reason: str | None = None,
         raw_response: object = None,
     ) -> LlmRequestEvent:
-        finished = datetime.now(UTC)
-        duration_ms = max(0, int((time.monotonic() - started_mono) * 1000))
-        ttft_ms = (
-            max(0, int((first_event_mono - started_mono) * 1000))
-            if streaming and first_event_mono is not None
-            else None
-        )
         return diagnostics._openai_event(
             self,
-            {
-                "started_at": started,
-                "finished_at": finished,
-                "duration_ms": duration_ms,
-                "streaming": streaming,
-                "time_to_first_token_ms": ttft_ms,
-                "finish_reason": finish_reason,
-            },
+            diagnostics._request_timing(
+                started, started_mono, streaming, first_event_mono, finish_reason
+            ),
             request,
             reply,
             response,
@@ -470,29 +377,8 @@ class RequestLoggingModel(Model):
             )
 
 
-def _reset_http_reply(token: Token[HttpReply | None]) -> None:
-    # An async generator finalized by the event loop's shutdown hook runs in a
-    # different context than the one that started it; the token is void there.
-    with contextlib.suppress(ValueError):
-        _http_reply.reset(token)
-
-
-def _is_abandonment(exc: BaseException | None) -> bool:
-    """The caller gave up on the attempt: cancelled (stream idle timeout,
-    shutdown) or closed the stream before it finished."""
-    return isinstance(exc, asyncio.CancelledError | GeneratorExit)
-
-
 # Prefixes the reason a stream timeout gives when it cancels an attempt.
 CANCEL_REASON_PREFIX = "strix:"
-
-
-@dataclass(frozen=True)
-class _OpenAiRequest:
-    """What the wrapper knows about one native request before it is sent."""
-
-    size: int | None
-    details: dict[str, Any]
 
 
 __all__ = [

@@ -48,8 +48,23 @@ from strix.config.tool_call_ids import TurnCallIdRewriter, dedupe_input
 from strix.config.tool_call_limits import TurnToolCallLimiter
 from strix.llm import request_log
 from strix.llm.provider_errors import ProviderFailure, classify_provider_failure
+from strix.telemetry import diagnostics
 
 
+_openrouter_error_type = diagnostics._openrouter_error_type
+routes_through_litellm = config.routes_through_litellm
+bedrock_route_supports_prompt_caching = config.bedrock_route_supports_prompt_caching
+APP_ATTRIBUTION_HEADERS = config.APP_ATTRIBUTION_HEADERS
+OPENROUTER_ATTRIBUTION_HEADERS = config.OPENROUTER_ATTRIBUTION_HEADERS
+attribution_headers = config.attribution_headers
+resolve_api_type = config.resolve_api_type
+resolve_effort_models = config.resolve_effort_models
+model_supports_reasoning = config.model_supports_reasoning
+model_supports_images = config.model_supports_images
+is_known_openai_bare_model = config.is_known_openai_bare_model
+_catalog_entry = config._catalog_entry
+_catalog_supported_endpoints = config._catalog_supported_endpoints
+_prompt_cache_name_candidates = config._prompt_cache_name_candidates
 _bare_openai_name = config._bare_openai_name
 _credentials_route = config._credentials_route
 is_bedrock_route = config.is_bedrock_route
@@ -71,7 +86,7 @@ if TYPE_CHECKING:
     from openai import AsyncOpenAI
     from openai.types.responses.response_prompt_param import ResponsePromptParam
 
-    from strix.config.settings import ApiType, LlmSettings, ReasoningEffort, Settings
+    from strix.config.settings import LlmSettings, ReasoningEffort, Settings
 
 
 logger = logging.getLogger(__name__)
@@ -764,49 +779,6 @@ def configure_sdk_api_route(model_name: str, settings: Settings) -> None:
     set_default_openai_api(api_type)
 
 
-_RESPONSES_ENDPOINT = "/v1/responses"
-
-
-def resolve_api_type(model_name: str, settings: Settings) -> ApiType:
-    """The SDK-native OpenAI route for ``model_name``: Responses or chat completions.
-
-    An explicit ``STRIX_API_TYPE`` wins. Otherwise the model decides: Responses
-    when LiteLLM's catalog lists ``/v1/responses`` for it, chat completions for
-    everything else.
-    """
-    if settings.llm.api_type is not None:
-        return settings.llm.api_type
-    if _RESPONSES_ENDPOINT in _catalog_supported_endpoints(model_name):
-        return "responses"
-    return "chat_completions"
-
-
-def _catalog_supported_endpoints(model_name: str) -> list[str]:
-    entry = _catalog_entry(model_name)
-    endpoints = entry.get("supported_endpoints") if entry else None
-    return [str(e) for e in endpoints] if isinstance(endpoints, list) else []
-
-
-def resolve_effort_models(main_model: str, settings: Settings) -> list[str]:
-    """``STRIX_EFFORT_LLMS``: the sub-agent models from lowest to highest effort.
-
-    Each is called with the main model's key, base URL and extra request fields,
-    so one that those cannot serve is refused.
-    """
-    names = settings.llm.effort_models
-    for name in names:
-        # Only an unwrapped chatgpt/ model uses the subscription client.
-        if codex.auth_mode(name) != codex.auth_mode(main_model) or not (
-            settings.llm.api_base or _credentials_route(name) == _credentials_route(main_model)
-        ):
-            raise ValueError(
-                f"STRIX_EFFORT_LLMS={name} is on a different provider than "
-                f"STRIX_LLM={main_model}. It uses the main model's key and endpoint, "
-                "so both must be on the same provider."
-            )
-    return names
-
-
 def provider_for_model(model_name: str, settings: Settings) -> StrixProvider:
     """Provider for a second model, which may need the other API from the main model's."""
     return StrixProvider(use_responses=resolve_api_type(model_name, settings) == "responses")
@@ -932,33 +904,6 @@ def _install_openrouter_stream_cost_capture() -> None:
     litellm.OpenrouterConfig = _StrixOpenrouterConfig  # type: ignore[misc]
 
 
-def _openrouter_error_type(error: object) -> object:
-    if isinstance(error, dict):
-        metadata = error.get("metadata")
-        if isinstance(metadata, dict):
-            return metadata.get("error_type")
-    return None
-
-
-APP_ATTRIBUTION_HEADERS = {
-    "HTTP-Referer": "https://strix.ai",
-    "X-Title": "Strix",
-}
-
-OPENROUTER_ATTRIBUTION_HEADERS = {
-    **APP_ATTRIBUTION_HEADERS,
-    "X-OpenRouter-Categories": "security,agent-framework",
-}
-
-
-def attribution_headers(model_name: str | None) -> dict[str, str]:
-    if is_openrouter_model(model_name):
-        return OPENROUTER_ATTRIBUTION_HEADERS
-    if is_vercel_ai_gateway_model(model_name):
-        return APP_ATTRIBUTION_HEADERS
-    return {}
-
-
 def _configure_attribution(model_name: str | None) -> None:
     import litellm
 
@@ -1065,86 +1010,5 @@ def _is_azure_route(model_name: str, api_base: str | None) -> bool:
     return host.endswith(_AZURE_HOST_SUFFIXES)
 
 
-def model_supports_reasoning(model_name: str) -> bool:
-    entry = _catalog_entry(model_name)
-    return bool(entry and entry.get("supports_reasoning"))
-
-
-def model_supports_images(model_name: str) -> bool:
-    """Return whether the model accepts image input. Assume yes until proven otherwise."""
-    entry = _catalog_entry(model_name)
-    return entry is None or bool(entry.get("supports_vision"))
-
-
-def _catalog_entry(model_name: str) -> dict[str, Any] | None:
-    """LiteLLM's cost-map entry for the model, looked up as it would route it."""
-    import litellm
-
-    name = _bare_openai_name(model_name)
-    entry = litellm.model_cost.get(name)
-    if entry is None and "/" in name:
-        entry = litellm.model_cost.get(name.rsplit("/", 1)[1])
-    return entry if isinstance(entry, dict) else None
-
-
-def is_known_openai_bare_model(model_name: str) -> bool:
-    import litellm
-
-    name = model_name.strip().lower()
-    if not name or "/" in name:
-        return False
-    entry = litellm.model_cost.get(name)
-    return bool(entry and entry.get("litellm_provider") == "openai")
-
-
 _ANTHROPIC_MODEL_MARKERS = ("anthropic", "claude", "sonnet", "opus", "haiku")
 _AZURE_HOST_SUFFIXES = (".openai.azure.com", ".services.ai.azure.com", ".models.ai.azure.com")
-
-
-def routes_through_litellm(model_name: str | None) -> bool:
-    """Whether :class:`StrixProvider` sends this model through LiteLLM.
-
-    Bare names and the ``openai/``/``any-llm/`` prefixes are served by the SDK's
-    own clients, which raise ``TypeError`` on request fields they do not know,
-    so LiteLLM-only fields must not be attached there. A bare ``claude-...``
-    name is exactly that case: an ``LLM_API_BASE`` pointing at an
-    OpenAI-compatible gateway in front of Claude.
-    """
-    name = (model_name or "").strip()
-    if not name or codex.subscription_model(name):
-        return False
-    prefix, _, rest = name.partition("/")
-    return bool(rest) and prefix.lower() not in {"openai", "any-llm"}
-
-
-def _prompt_cache_name_candidates(model_name: str) -> list[str]:
-    # LiteLLM's model map keys the same model under several names; strip the
-    # route prefix, then leading dotted segments (region, provider).
-    name = (model_name or "").strip().lower()
-    for prefix in ("litellm/", "bedrock/"):
-        if name.startswith(prefix):
-            name = name[len(prefix) :]
-            break
-    candidates = [name]
-    rest = name
-    while "." in rest:
-        rest = rest.split(".", 1)[1]
-        candidates.append(rest)
-    return candidates
-
-
-def bedrock_route_supports_prompt_caching(model_name: str) -> bool:
-    # Bedrock rejects the cache marker for models LiteLLM's map doesn't
-    # recognise as cache-capable, so callers withhold it unless confirmed here.
-    import litellm
-
-    checker = getattr(getattr(litellm, "utils", None), "supports_prompt_caching", None)
-    for cand in _prompt_cache_name_candidates(model_name):
-        if checker is not None:
-            with contextlib.suppress(Exception):
-                if checker(cand):
-                    return True
-        entry = litellm.model_cost.get(cand)
-        if entry and entry.get("supports_prompt_caching"):
-            return True
-    return False
