@@ -652,6 +652,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "strix-update-check"
+version = "0.1.0"
+dependencies = [
+ "pyo3",
+ "pyo3-build-config",
+]
+
+[[package]]
 name = "strix-viewer"
 version = "0.1.0"
 dependencies = [

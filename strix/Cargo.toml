@@ -42,6 +42,7 @@ members = [
     "tools/nullish",
     "interface/terminal_text",
     "interface",
+    "interface/update_check",
     "interface/viewer",
     "interface/cloud/render",
     "interface/cloud/arguments",
