@@ -1,0 +1,336 @@
+//! Read-only rendering of runtime snapshots and approval history.
+use super::*;
+use pyo3::types::{PySlice, PyTuple};
+
+fn runtime(py: Python<'_>) -> PyResult<Module<'_>> {
+    py.import("strix.interface.tui.runtime")
+}
+
+fn approval_label(owner: &Obj<'_>, event: &Obj<'_>, kind: &str) -> PyResult<String> {
+    let category = event
+        .call_method1("get", ("category", ""))?
+        .str()?
+        .to_string()
+        .replace('_', " ");
+    match kind {
+        "requested" => Ok(format!(
+            "Waiting for approval: {} ({category})",
+            event.get_item("summary")?
+        )),
+        "blocked" => Ok(format!("Blocked automatically ({category})")),
+        "resolved" => match text(&get(event, "decision")?)?.as_str() {
+            decision @ ("approved" | "denied") => {
+                let action = if decision == "approved" {
+                    "Approved"
+                } else {
+                    "Denied"
+                };
+                let who = if get(event, "decided_by")?.eq("terminal")? {
+                    "you"
+                } else {
+                    "a person"
+                };
+                Ok(format!("{action} by {who}"))
+            }
+            "timed_out" => {
+                let guard = owner.getattr("coordinator")?.getattr("action_approvals")?;
+                let minutes = if guard.is_none() {
+                    5.0
+                } else {
+                    guard
+                        .getattr("settings")?
+                        .getattr("timeout_seconds")?
+                        .extract::<f64>()?
+                        / 60.0
+                };
+                let action = if guard.is_truthy()?
+                    && guard
+                        .getattr("settings")?
+                        .getattr("on_timeout")?
+                        .eq("allow")?
+                {
+                    "Allowed"
+                } else {
+                    "Blocked"
+                };
+                let label = owner
+                    .py()
+                    .import("builtins")?
+                    .call_method1("format", (minutes, "g"))?;
+                Ok(format!("{action}: no answer within {label} minutes"))
+            }
+            _ => Ok("Blocked: agent or scan stopped".into()),
+        },
+        _ => Ok(String::new()),
+    }
+}
+
+fn save_history(report: &Obj<'_>, agent: &str, content: &str, event: &Obj<'_>) -> PyResult<()> {
+    let py = report.py();
+    let summary = if event.contains("summary")? {
+        Some(text(&event.get_item("summary")?)?)
+    } else {
+        None
+    };
+    runtime(py)?.call_method(
+        "record_approval_history",
+        (report.call_method0("get_run_dir")?, agent, content),
+        Some(&kw!(py,"summary"=>summary)),
+    )?;
+    Ok(())
+}
+fn display_scan_status(
+    owner: &Obj<'_>,
+    parents: &Map<'_>,
+    statuses: &Map<'_>,
+    errors: &Obj<'_>,
+) -> PyResult<bool> {
+    let controller = owner.getattr("controller")?;
+    let report = owner.getattr("report_state")?;
+    let completed =
+        !report.is_none() && get(&report.getattr("run_record")?, "status")?.eq("completed")?;
+    let root = parents
+        .iter()
+        .find(|(_, parent)| parent.is_none())
+        .map(|(id, _)| id);
+    let status = match &root {
+        Some(id) => text(&statuses.call_method1("get", (id,))?)?,
+        None => String::new(),
+    };
+    let current = controller.getattr("scan_state")?.extract::<String>()?;
+    let next = match status.as_str() {
+        "failed" | "crashed" => {
+            if let Some(id) = root {
+                let detail = errors.call_method1("get", (id,))?;
+                if detail.is_truthy()? {
+                    controller.setattr("error", detail)?;
+                }
+            }
+            "failed"
+        }
+        "running" | "waiting" | "budget_paused" if current == "failed" => {
+            controller.setattr("error", owner.py().None())?;
+            "running"
+        }
+        _ if current == "failed" => return Ok(false),
+        _ if completed => "completed",
+        "stopped" => "stopped",
+        "completed" => {
+            controller.setattr("error", "Scan ended without a completed report")?;
+            "failed"
+        }
+        _ => return Ok(false),
+    };
+    if current == next {
+        return Ok(false);
+    }
+    controller.setattr("scan_state", next)?;
+    Ok(true)
+}
+
+#[pyclass(
+    name = "_RuntimeDisplay",
+    module = "strix.interface.tui.backend",
+    subclass
+)]
+pub(super) struct RuntimeDisplay;
+#[pymethods]
+impl RuntimeDisplay {
+    #[new]
+    #[pyo3(signature=(*_args, **_kwargs))]
+    fn new(_args: &Bound<'_, PyTuple>, _kwargs: Option<&Map<'_>>) -> Self {
+        Self
+    }
+
+    fn capture_approval(slf: &Bound<'_, Self>, event: &Obj<'_>) -> PyResult<()> {
+        let py = slf.py();
+        let kind = text(&event.get_item("type")?)?;
+        let content = approval_label(slf.as_any(), event, &kind)?;
+        if !content.is_empty() {
+            let agent = text(&event.get_item("agent_id")?)?;
+            slf.getattr("live_view")?
+                .call_method1("record_approval", (&agent, &content))?;
+            let report = slf.getattr("report_state")?;
+            if !report.is_none() && matches!(kind.as_str(), "blocked" | "resolved") {
+                if let Err(err) = save_history(&report, &agent, &content, event) {
+                    if !err.is_instance_of::<PyOSError>(py) {
+                        return Err(err);
+                    }
+                    runtime(py)?.getattr("logger")?.call_method(
+                        "error",
+                        ("Could not save approval history",),
+                        Some(&kw!(py,"exc_info"=>err.value(py))),
+                    )?;
+                }
+            }
+        }
+        slf.getattr("controller")?.call_method0("notify_changed")?;
+        Ok(())
+    }
+    fn capture_mcp_status(slf: &Bound<'_, Self>, roster: &Obj<'_>) -> PyResult<()> {
+        slf.getattr("controller")?
+            .call_method1("set_mcp_connections", (roster,))?;
+        Ok(())
+    }
+    fn _with_provider_pause<'p>(
+        slf: &Bound<'p, Self>,
+        statuses: &Map<'p>,
+        errors: &Map<'p>,
+    ) -> PyResult<Map<'p>> {
+        let coord = slf.getattr("coordinator")?;
+        if coord.getattr("pause_reason")?.is_none() {
+            return Ok(errors.clone());
+        }
+        let detail = coord.getattr("pause_detail")?;
+        let mut message = String::from("LLM provider account is out of quota or credits");
+        if detail.is_truthy()? {
+            message.push_str(": ");
+            message.push_str(&text(&detail.get_item(PySlice::new(
+                slf.py(),
+                0,
+                300,
+                1,
+            ))?)?);
+        }
+        let result = errors.copy()?;
+        for (agent, status) in statuses.iter() {
+            if status.eq("budget_paused")? {
+                result.set_item(agent, &message)?;
+            }
+        }
+        Ok(result)
+    }
+    fn _apply_display_state(
+        slf: &Bound<'_, Self>,
+        parents: &Map<'_>,
+        statuses: &Map<'_>,
+        names: &Map<'_>,
+        errors: &Map<'_>,
+    ) -> PyResult<bool> {
+        let py = slf.py();
+        let errors = slf.call_method1("_with_provider_pause", (statuses, errors))?;
+        let coord = slf.getattr("coordinator")?;
+        let view = slf.getattr("live_view")?;
+        let noted = slf.getattr("_error_noted_agents")?;
+        let effort = runtime(py)?.getattr("_effort_fraction")?;
+        let mut changed = false;
+        for (agent, status) in statuses.iter() {
+            let error = errors.call_method1("get", (&agent,))?;
+            let rt = coord.getattr("runtimes")?.call_method1("get", (&agent,))?;
+            let model = if rt.is_truthy()? {
+                rt.getattr("model")?
+            } else {
+                py.None().into_bound(py)
+            };
+            let meta = coord
+                .getattr("metadata")?
+                .call_method1("get", (&agent, PyDict::new(py)))?;
+            let args = kw!(py,
+                "name"=>names.call_method1("get",(&agent,&agent))?,
+                "model"=>&model,"effort_fraction"=>effort.call1((&model,meta))?,
+                "parent_id"=>parents.call_method1("get",(&agent,))?,
+                "status"=>status.str()?,"error_message"=>&error
+            );
+            changed |= view
+                .call_method("upsert_agent", (&agent,), Some(&args))?
+                .is_truthy()?;
+            if (status.eq("failed")? || status.eq("crashed")?) && error.is_truthy()? {
+                if !noted.contains(&agent)? {
+                    noted.call_method1("add", (&agent,))?;
+                    view.call_method1("record_agent_error", (agent, error))?;
+                    changed = true;
+                }
+            } else {
+                noted.call_method1("discard", (agent,))?;
+            }
+        }
+        changed |= view.call_method0("flush_user_instruction")?.is_truthy()?;
+        changed |= display_scan_status(slf.as_any(), parents, statuses, &errors)?;
+        Ok(changed)
+    }
+    fn _runtime_sync_fingerprint<'p>(slf: &Bound<'p, Self>) -> PyResult<Obj<'p>> {
+        let py = slf.py();
+        let report = slf.getattr("report_state")?;
+        let usage = display::usage(&report)?;
+        let rows = PyList::empty(py);
+        if !report.is_none() {
+            let count = runtime(py)?.getattr("_revision_count")?;
+            for (i, row) in report
+                .getattr("vulnerability_reports")?
+                .try_iter()?
+                .enumerate()
+            {
+                let row = row?;
+                if row.is_instance_of::<PyDict>() {
+                    rows.append((row.call_method1("get", ("id", i))?, count.call1((row,))?))?;
+                } else {
+                    rows.append(i)?;
+                }
+            }
+        }
+        let fields = kw!(py,"scan_state"=>slf.getattr("controller")?.getattr("scan_state")?,"usage"=>usage,"vulnerabilities"=>rows);
+        let options =
+            kw!(py,"default"=>py.get_type::<PyString>(),"sort_keys"=>true,"separators"=>(",",":"));
+        py.import("json")?
+            .call_method("dumps", (fields,), Some(&options))
+    }
+}
+
+#[test]
+fn root_error_recovery_and_report_completion() -> PyResult<()> {
+    Python::attach(|py| {
+        let ns = py.import("types")?.getattr("SimpleNamespace")?;
+        let owner = ns.call0()?;
+        let controller = ns.call0()?;
+        controller.setattr("scan_state", "running")?;
+        owner.setattr("controller", &controller)?;
+        owner.setattr("report_state", py.None())?;
+        let parents = kw!(py, "child" => "root", "root" => py.None());
+        let statuses = kw!(py, "child" => "running", "root" => "crashed");
+        let errors = kw!(py, "root" => "problem");
+        let refresh = || display_scan_status(&owner, &parents, &statuses, &errors);
+        assert!(refresh()?);
+        assert!(controller.getattr("error")?.eq("problem")?);
+        assert!(!refresh()?);
+        statuses.set_item("root", "waiting")?;
+        assert!(refresh()?);
+        assert!(controller.getattr("error")?.is_none());
+        statuses.set_item("root", "completed")?;
+        assert!(refresh()?);
+        assert!(controller.getattr("scan_state")?.eq("failed")?);
+        let report = ns.call0()?;
+        report.setattr("run_record", kw!(py, "status" => "completed"))?;
+        owner.setattr("report_state", report)?;
+        assert!(!refresh()?);
+        controller.setattr("scan_state", "running")?;
+        assert!(refresh()?);
+        assert!(controller.getattr("scan_state")?.eq("completed")?);
+        Ok(())
+    })
+}
+
+#[test]
+fn history_labels_match_recorded_timeout_and_actor() -> PyResult<()> {
+    Python::attach(|py| {
+        let ns = py.import("types")?.getattr("SimpleNamespace")?;
+        let owner = ns.call0()?;
+        let coord = ns.call0()?;
+        owner.setattr("coordinator", &coord)?;
+        coord.setattr("action_approvals", py.None())?;
+        let event = kw!(py,"decision"=>"timed_out");
+        let label = || approval_label(&owner, &event, "resolved");
+        assert_eq!(label()?, "Blocked: no answer within 5 minutes");
+        let settings = ns.call0()?;
+        settings.setattr("timeout_seconds", 90)?;
+        settings.setattr("on_timeout", "allow")?;
+        let guard = ns.call0()?;
+        guard.setattr("settings", settings)?;
+        coord.setattr("action_approvals", guard)?;
+        assert_eq!(label()?, "Allowed: no answer within 1.5 minutes");
+        event.set_item("decision", "denied")?;
+        assert_eq!(label()?, "Denied by a person");
+        event.set_item("decided_by", "terminal")?;
+        assert_eq!(label()?, "Denied by you");
+        Ok(())
+    })
+}

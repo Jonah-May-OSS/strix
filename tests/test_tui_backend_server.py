@@ -557,7 +557,10 @@ async def test_bootstrap_cursors_continue_across_worker_batches(
         completed = payload["done"]
 
     monkeypatch.setattr(server, "_send_raw", capture)
-    await server._send_collection_frames("events", 1, items)
+    monkeypatch.setattr(server.controller, "collection_snapshot", lambda _name: (5, items))
+    await server._send_collection_if_changed("events")
+    assert server._collections["events"].source_cursor == 5
+    assert server._collections["events"].revision == 1
     assert completed
     assert received == len(items)
 

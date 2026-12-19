@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 import math
 import webbrowser
 from collections.abc import Awaitable, Callable
@@ -13,18 +12,14 @@ from typing import TYPE_CHECKING, Any
 
 from strix.config import load_settings
 from strix.config.settings import DEFAULT_MAX_TURNS
+from strix.interface.tui.backend import _DisplayState
 from strix.interface.tui.backend.live_view import TuiLiveView
 from strix.interface.tui.backend.projection import (
-    MAX_TERMINAL_EVENTS,
-    MAX_TERMINAL_VULNERABILITIES,
     SCAN_MODES,
     SCOPE_MODES,
     StateProjection,
-    project,
-    project_items,
-    project_snapshot,
 )
-from strix.interface.utils import is_subscription_run
+from strix.interface.utils import is_subscription_run  # noqa: F401 - native state projection
 
 
 if TYPE_CHECKING:
@@ -41,7 +36,7 @@ VerifyCallback = Callable[[], Awaitable[None]]
 QuitCallback = Callable[[], Awaitable[None]]
 
 
-class TuiController:
+class TuiController(_DisplayState):
     """Own setup state and expose serializable scan state to any TUI."""
 
     def __init__(
@@ -118,13 +113,6 @@ class TuiController:
         self._on_quit = on_quit
         self._on_change = on_change
 
-    def set_change_callback(self, callback: ChangeCallback) -> None:
-        self._on_change = callback
-
-    def notify_changed(self) -> None:
-        if self._on_change is not None:
-            self._on_change()
-
     def set_runtime(
         self,
         *,
@@ -135,185 +123,6 @@ class TuiController:
             self.report_state = report_state
         if scan_loop is not None:
             self.scan_loop = scan_loop
-
-    def set_mcp_connections(self, roster: list[dict[str, Any]]) -> None:
-        """Store the run's MCP connection roster and repaint.
-
-        ``roster`` is the engine's non-secret status snapshot: one entry per
-        connection carrying ``name``, ``tool_count``, and ``dead``. Called once
-        when the connections are established (all healthy) and again whenever a
-        connection dies (the same whole-roster snapshot, with that one now dead)."""
-        self.mcp_connections = [
-            {
-                "name": str(entry.get("name", "")),
-                "tool_count": int(entry.get("tool_count", 0) or 0),
-                "dead": bool(entry.get("dead", False)),
-            }
-            for entry in roster
-            if isinstance(entry, dict) and entry.get("name")
-        ]
-        self.notify_changed()
-
-    def fail_preparation(self, detail: str) -> None:
-        self.scan_state = "failed"
-        self.error = detail
-        self.notify_changed()
-
-    def add_message(self, text: str, level: str = "info") -> None:
-        self._append_message(text, level)
-        self.notify_changed()
-
-    def _append_message(self, text: str, level: str) -> None:
-        text, level = project("wire", [text, level])
-        self.messages.append(
-            {
-                "id": f"message-{self._next_message_id}",
-                "text": text,
-                "level": level,
-            }
-        )
-        self._next_message_id += 1
-        self.messages = self.messages[-200:]
-
-    def snapshot(self) -> dict[str, Any]:
-        """Return an isolated copy of the displayed state without collection history."""
-        _, frame = self.state_frame(0, None)
-        result: dict[str, Any] = json.loads(frame)["payload"]["state"]
-        return result
-
-    def state_frame(self, revision: int, previous: bytes | None) -> tuple[bytes, bytes]:
-        """Collect app-owned fields for one native state update."""
-        model = ""
-        with contextlib.suppress(Exception):
-            model = (load_settings().llm.model or "").strip()
-        usage: dict[str, Any] = {}
-        if self.report_state is not None:
-            usage = dict(self.report_state.get_total_llm_usage())
-        subscription = False
-        with contextlib.suppress(Exception):
-            subscription = is_subscription_run(self.report_state)
-        approvals = self._pending_approvals()
-        guard = getattr(self.coordinator, "action_approvals", None)
-        state = {
-            "setup_mode": self.setup_mode,
-            "scan_started": self.scan_started,
-            "scan_state": self.scan_state,
-            "targets": self.targets[:16],
-            "target_count": len(self.targets),
-            "working_dir": str(Path.cwd()),
-            "pending_mount": self.pending_workspace_mount or "",
-            "pending_approvals": approvals[:8],
-            "pending_approval_count": len(approvals),
-            "approval_on_timeout": guard.settings.on_timeout if guard else "block",
-            "instruction": self.instruction,
-            "scan_mode": self.scan_mode,
-            "max_budget_usd": self.max_budget_usd,
-            "max_turns": self.max_turns,
-            "scope_mode": self.scope_mode,
-            "diff_base": self.diff_base,
-            "model": model,
-            "caido_url": getattr(self.report_state, "caido_url", None),
-            "messages": [
-                {
-                    "id": str(message.get("id", "")),
-                    "text": message.get("text", ""),
-                    "level": str(message.get("level", "info")),
-                }
-                for message in self.messages[-10:]
-            ],
-            "usage": usage,
-            "subscription": subscription,
-            "connections": [
-                {
-                    "name": entry["name"],
-                    "tool_count": entry["tool_count"],
-                    "dead": entry["dead"],
-                }
-                for entry in self.mcp_connections[:32]
-            ],
-            "viewer_status": self.viewer_status,
-            "viewer_url": self.viewer_url,
-            "error": self.error,
-        }
-        return self._projection.frame(state, revision, previous)
-
-    def _pending_approvals(self, *, full_summary: bool = False) -> list[dict[str, Any]]:
-        guard = getattr(self.coordinator, "action_approvals", None)
-        if guard is None:
-            return []
-        fields = (
-            "approval_id",
-            "agent_id",
-            "agent_name",
-            "tool",
-            "summary",
-            "risky",
-            "category",
-            "reason",
-            "expires_at",
-        )
-        # Never pass the original requests or their argument dictionaries to the worker.
-        rows = [
-            {**{key: item.get(key) for key in fields}, "truncated": bool(item.get("truncated"))}
-            for item in guard.pending()
-        ]
-        if not rows:
-            return []
-        result: list[dict[str, Any]] = project("approvals", rows)
-        if full_summary:
-            for original, projected in zip(rows, result, strict=True):
-                projected["summary"] = original["summary"]
-        return result
-
-    def collection(self, name: str) -> list[dict[str, Any]]:
-        """Return one bounded terminal projection with stable item identities."""
-        if name == "events":
-            return project_items(self.live_view.events)
-        return project_snapshot(name, self.snapshot_source(name))[0]
-
-    def snapshot_source(self, name: str) -> list[dict[str, Any]]:
-        """Select the app-owned rows and agent fields for native projection."""
-        if name == "agents":
-            pending_agents = {item["agent_id"] for item in self._pending_approvals()}
-            return [
-                {
-                    **{
-                        key: agent[key]
-                        for key in (
-                            "id",
-                            "name",
-                            "model",
-                            "effort_fraction",
-                            "parent_id",
-                            "status",
-                            "error_message",
-                            "created_at",
-                            "updated_at",
-                        )
-                        if key in agent
-                    },
-                    "approval_pending": agent.get("id") in pending_agents,
-                }
-                for agent in self.live_view.agents.values()
-            ]
-        if name == "vulnerabilities":
-            reports = (
-                self.report_state.vulnerability_reports if self.report_state is not None else []
-            )
-            return reports[-MAX_TERMINAL_VULNERABILITIES:]
-        raise ValueError(f"Unknown collection: {name}")
-
-    def collection_snapshot(self, name: str) -> tuple[int | None, list[dict[str, Any]]]:
-        """Return a collection cursor and complete bounded projection."""
-        if name == "events":
-            cursor, events = self.live_view.event_snapshot(limit=MAX_TERMINAL_EVENTS)
-            return cursor, project_items(events)
-        return None, self.collection(name)
-
-    def event_changes(self, cursor: int) -> tuple[int, list[dict[str, Any]]]:
-        """Return changed source rows for the native terminal projection."""
-        next_cursor, events = self.live_view.event_changes_since(cursor)
-        return next_cursor, events[-MAX_TERMINAL_EVENTS:]
 
     async def handle(self, command: str, payload: dict[str, Any]) -> dict[str, Any]:
         handlers = {
