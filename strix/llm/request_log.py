@@ -26,9 +26,8 @@ import asyncio
 import contextlib
 import logging
 import time
-from collections.abc import AsyncIterator, Callable, Mapping
-from contextvars import ContextVar, Token
-from dataclasses import asdict, dataclass, replace
+from collections.abc import AsyncIterator, Callable
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Literal
@@ -41,6 +40,8 @@ from strix.utils.local_policy import local_policy
 
 
 if TYPE_CHECKING:
+    from contextvars import Token
+
     from agents.agent_output import AgentOutputSchemaBase
     from agents.handoffs import Handoff
     from agents.items import ModelResponse, TResponseInputItem, TResponseStreamEvent
@@ -48,7 +49,7 @@ if TYPE_CHECKING:
     from agents.models.interface import ModelTracing
     from agents.retry import ModelRetryAdvice, ModelRetryAdviceRequest
     from agents.tool import Tool
-    from httpx import AsyncClient, Response
+    from httpx import Response
     from openai.types.responses import ResponsePromptParam
 
 
@@ -130,28 +131,12 @@ class LlmRequestEvent:
 
 LlmRequestSink = Callable[[LlmRequestEvent], None]
 
-_sinks: list[LlmRequestSink] = []
+# Bind in the owning task. Async SDK hooks may run in a child context.
 _DEFAULT_CALL_CONTEXT = LlmCallContext()
-_call_context: ContextVar[LlmCallContext] = ContextVar("strix_llm_call_context")
-
-
-def bind_call_context(agent_id: str | None, agent_name: str | None) -> Token[LlmCallContext]:
-    """Attribute every provider call made from this task tree to one agent.
-
-    Bind in the task that owns the agent's run loop, not in an SDK hook: the
-    SDK awaits hooks through ``asyncio.gather``, whose child tasks copy the
-    context and cannot write it back.
-    """
-    return _call_context.set(LlmCallContext(agent_id=agent_id, agent_name=agent_name))
-
-
-def reset_call_context(token: Token[LlmCallContext]) -> None:
-    _call_context.reset(token)
-
-
-def set_retry_attempt(attempt: int) -> None:
-    """Stamp subsequent calls with the turn-replay number (0 = first try)."""
-    _call_context.set(replace(current_call_context(), retry_attempt=attempt))
+bind_call_context = diagnostics.bind_call_context
+reset_call_context = diagnostics.reset_call_context
+current_call_context = diagnostics.current_call_context
+set_retry_attempt = diagnostics.set_retry_attempt
 
 
 @dataclass
@@ -169,18 +154,14 @@ class HttpReply:
     upstream_error_type: str | None = None
 
 
-_http_reply: ContextVar[HttpReply | None] = ContextVar("strix_llm_http_reply", default=None)
-
-
-def record_upstream_provider(provider: object, error_type: object = None) -> None:
-    """Remember which provider behind a gateway served the attempt in flight."""
-    reply = _http_reply.get()
-    if reply is None:
-        return
-    if isinstance(provider, str) and provider:
-        reply.upstream_provider = provider
-    if isinstance(error_type, str) and error_type:
-        reply.upstream_error_type = error_type
+_http_reply = diagnostics._http_reply
+record_upstream_provider = diagnostics.record_upstream_provider
+observe_http_client = diagnostics.observe_http_client
+register_sink = diagnostics.register_sink
+unregister_sink = diagnostics.unregister_sink
+emit = diagnostics.emit
+install = diagnostics.install
+_dispatch = diagnostics._dispatch
 
 
 async def record_http_reply(response: Response) -> None:
@@ -190,49 +171,7 @@ async def record_http_reply(response: Response) -> None:
     task's :class:`RequestLoggingModel` is the one in scope. Replies to
     requests made outside a logged attempt are ignored.
     """
-    reply = _http_reply.get()
-    if reply is None:
-        return
-    reply.status_code = response.status_code
-    reply.headers = dict(response.headers.items())
-
-
-def observe_http_client(client: AsyncClient) -> None:
-    """Make every reply ``client`` receives visible to the attempt that awaits it."""
-    hooks = client.event_hooks
-    response_hooks = list(hooks.get("response", []))
-    if record_http_reply in response_hooks:
-        return
-    client.event_hooks = {**hooks, "response": [*response_hooks, record_http_reply]}
-
-
-def current_call_context() -> LlmCallContext:
-    return _call_context.get(_DEFAULT_CALL_CONTEXT)
-
-
-def register_sink(sink: LlmRequestSink) -> None:
-    """Add a sink. Sinks must return quickly and never raise; a raising sink is logged and kept."""
-    if sink not in _sinks:
-        _sinks.append(sink)
-    install()
-
-
-def unregister_sink(sink: LlmRequestSink) -> None:
-    with contextlib.suppress(ValueError):
-        _sinks.remove(sink)
-
-
-def emit(event: LlmRequestEvent) -> None:
-    for sink in tuple(_sinks):
-        try:
-            sink(event)
-        except Exception:
-            logger.exception("LLM request log sink %r failed", sink)
-
-
-# --------------------------------------------------------------------------- #
-# Provider request-id extraction                                               #
-# --------------------------------------------------------------------------- #
+    diagnostics._record_http_reply(response)
 
 
 @lru_cache(maxsize=64)
@@ -253,8 +192,7 @@ def _detail_policy() -> dict[str, Any]:
     return dict(local_policy("diagnostic_policy"))
 
 
-# Keep SDK callbacks and task-local context here. The native event builder
-# measures the request and returns only bounded metadata to the sinks.
+# The native builder measures the request and returns bounded metadata.
 event_from_litellm = diagnostics.event_from_litellm
 failure_text = diagnostics.failure_text
 
@@ -282,54 +220,6 @@ def _build_litellm_logger() -> Any:
             _dispatch(kwargs, response_obj, start_time, end_time, outcome="error")
 
     return _StrixRequestLogger()
-
-
-def _dispatch(
-    kwargs: Mapping[str, Any], response: object, start: object, end: object, *, outcome: Outcome
-) -> None:
-    try:
-        event = event_from_litellm(kwargs, response, start, end, outcome=outcome)
-    except Exception:
-        logger.exception("could not build LLM request event from LiteLLM callback")
-        return
-    emit(event)
-
-
-_litellm_logger: Any | None = None
-
-
-def install() -> None:
-    """Attach the LiteLLM capture (idempotent), the native-route reply capture
-    and the default log-line sink."""
-    global _litellm_logger  # noqa: PLW0603
-    if _log_line_sink not in _sinks:
-        _sinks.insert(0, _log_line_sink)
-    _observe_sdk_shared_http_client()
-    if _litellm_logger is not None:
-        return
-    import litellm
-
-    capture = _build_litellm_logger()
-    _litellm_logger = capture
-    # litellm types this list with a bare Callable, which strict pyright cannot resolve.
-    callbacks = litellm.callbacks  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
-    if capture not in callbacks:
-        callbacks.append(capture)  # pyright: ignore[reportUnknownMemberType]
-
-
-def _observe_sdk_shared_http_client() -> None:
-    """The agents SDK's default OpenAI client rides one shared httpx client."""
-    try:
-        from agents.models.openai_provider import shared_http_client
-
-        observe_http_client(shared_http_client())
-    except Exception:  # noqa: BLE001 - a missing hook degrades to inferred status/no id
-        logger.warning("could not observe the SDK's shared HTTP client", exc_info=True)
-
-
-# --------------------------------------------------------------------------- #
-# Native OpenAI route                                                          #
-# --------------------------------------------------------------------------- #
 
 
 class RequestLoggingModel(Model):

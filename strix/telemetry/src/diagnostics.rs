@@ -5,6 +5,7 @@ use pyo3::exceptions::{PyException, PyOSError, PyOverflowError, PyRecursionError
 use pyo3::types::{PyBool, PyFloat, PyInt, PyString, PyTuple, PyType};
 mod callback;
 mod details;
+mod dispatch;
 mod errors;
 mod provider;
 mod response;
@@ -380,6 +381,7 @@ fn finish_event<'p>(
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    dispatch::register(m)?;
     m.add("ERROR_MESSAGE_MAX_CHARS", MESSAGE_LIMIT)?;
     m.add("FINISH_REASON_MAX_CHARS", FINISH_LIMIT)?;
     macro_rules! add{($($f:ident),+)=>{$(m.add_function(wrap_pyfunction!($f,m)?)?;)+}}

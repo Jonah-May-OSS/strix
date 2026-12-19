@@ -48,8 +48,11 @@ They use temporary directories for run records, logs and the first-run marker.
 
 ## Local request diagnostics
 
-The [Python SDK adapter](../llm/request_log.py) registers callbacks, tracks
-task context and dispatches request events to registered sinks. The Rust
+The [Python SDK adapter](../llm/request_log.py) implements the asynchronous
+provider hooks. The [Rust dispatcher](src/diagnostics/dispatch.rs) registers
+those hooks, tracks attribution with Python context variables and delivers
+each event to a snapshot of the registered sinks. A sink that raises an
+exception stays subscribed and other sinks still receive the event. The Rust
 extension builds the records for [LiteLLM](src/diagnostics/callback.rs) and
 [OpenAI](src/diagnostics/sdk.rs). Both use the same [exception handling](src/diagnostics/errors.rs)
 and [metadata limits](src/diagnostics/details.rs).
@@ -60,8 +63,9 @@ fields. The extension keeps their values in process and restores the selected
 fields before dispatch. Treat request events as sensitive because they can
 include provider error messages, request identifiers and filtered headers.
 
-The [Rust diagnostics tests](tests/diagnostics.rs) exercise the installed
-extension and local worker. The [SDK integration tests](../../tests/test_llm_request_log.py)
+Rust tests cover [callback metadata](tests/callbacks.rs),
+[registration and dispatch](tests/dispatch.rs) and
+[local metadata limits](tests/diagnostics.rs). The [SDK integration tests](../../tests/test_llm_request_log.py)
 cover asynchronous callbacks, streaming, cancellation and sink behavior.
 
 ## Local timings
