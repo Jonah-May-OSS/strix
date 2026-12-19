@@ -80,6 +80,7 @@ cache-keys = [
   { file = "strix/Cargo.toml" },
   { file = "strix/Cargo.lock" },
   { file = "strix/bindings.rs" },
+  { file = "strix/src/*.rs" },
   { file = "strix/**/Cargo.toml" },
   { file = "strix/**/src/**/*.rs" },
   { file = "strix/interface/shared/*.rs" },
@@ -128,6 +129,7 @@ path = "scripts/tui_sidecar_hook.py"
 # ============================================================================
 
 [tool.mypy]
+explicit_package_bases = true
 mypy_path = "typings"
 python_version = "3.12"
 strict = true
@@ -174,6 +176,7 @@ disallow_untyped_decorators = false
 
 [tool.ruff]
 namespace-packages = [
+    "strix",
     "strix/agents",
     "strix/config",
     "strix/core",
@@ -188,6 +191,7 @@ namespace-packages = [
     "strix/tools/coverage",
     "strix/tools/finish",
     "strix/tools/load_skill",
+    "strix/tools/mcp",
     "strix/tools/notes",
     "strix/tools/proxy",
     "strix/tools/reporting",
@@ -195,6 +199,7 @@ namespace-packages = [
     "strix/tools/thinking",
     "strix/tools/threat_model",
     "strix/tools/todo",
+    "strix/tools/wait_for_user",
     "strix/tools/web_search",
     "strix/utils",
 ]

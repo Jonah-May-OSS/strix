@@ -421,6 +421,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "strix-mcp"
+version = "0.1.0"
+dependencies = [
+ "pyo3",
+ "pyo3-build-config",
+]
+
+[[package]]
 name = "strix-native"
 version = "0.1.0"
 dependencies = [
@@ -430,6 +438,14 @@ dependencies = [
 
 [[package]]
 name = "strix-nullish"
+version = "0.1.0"
+dependencies = [
+ "pyo3",
+ "pyo3-build-config",
+]
+
+[[package]]
+name = "strix-package"
 version = "0.1.0"
 dependencies = [
  "pyo3",
@@ -506,6 +522,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "strix-settings"
+version = "0.1.0"
+dependencies = [
+ "pyo3",
+ "pyo3-build-config",
+]
+
+[[package]]
+name = "strix-status"
+version = "0.1.0"
+dependencies = [
+ "pyo3",
+ "pyo3-build-config",
+]
+
+[[package]]
 name = "strix-telemetry"
 version = "0.1.0"
 dependencies = [
@@ -535,6 +567,14 @@ dependencies = [
 
 [[package]]
 name = "strix-viewer"
+version = "0.1.0"
+dependencies = [
+ "pyo3",
+ "pyo3-build-config",
+]
+
+[[package]]
+name = "strix-wait-for-user"
 version = "0.1.0"
 dependencies = [
  "pyo3",

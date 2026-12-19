@@ -143,9 +143,10 @@ jobs:
           import tomllib
           from pathlib import Path
           for package in tomllib.loads(Path("strix/Cargo.toml").read_text())["workspace"]["members"]:
-              assert f"strix/{package}/__init__.abi3.so" in names
-              assert f"strix/{package}/__init__.py" not in names
-              assert f"strix/{package}.py" not in names
+              base = (Path("strix") / package).as_posix()
+              assert f"{base}/__init__.abi3.so" in names
+              assert f"{base}/__init__.py" not in names
+              assert f"{base}.py" not in names
           assert not any(n.startswith("strix/") and n.endswith((".rs", "Cargo.lock", "Cargo.toml", "/.gitignore")) for n in names)
           for module in ("protocol", "projection", "live_view"):
               assert f"strix/interface/tui/backend/{module}.py" not in names

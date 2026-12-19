@@ -61,7 +61,9 @@ class CustomBuildHook(BuildHookInterface):  # type: ignore[type-arg]
         extension = "__init__.pyd" if os.name == "nt" else "__init__.abi3.so"
         for package, built in _build_bindings(root, cargo).items():
             if version != "editable":
-                build_data["force_include"][str(built)] = f"strix/{package}/{extension}"
+                build_data["force_include"][str(built)] = (
+                    Path("strix") / package / extension
+                ).as_posix()
                 continue
             destination = root / "strix" / package / extension
             if not destination.exists() or destination.read_bytes() != built.read_bytes():

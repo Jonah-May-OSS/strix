@@ -1,7 +1,3 @@
-"""Generic MCP client: connect MCP servers and reach their tools on demand."""
-
-from __future__ import annotations
-
 from strix.tools.mcp.agent_tools import (
     call_mcp,
     describe_mcp,
@@ -38,7 +34,6 @@ from strix.tools.mcp.registry import (
     resolve_mcp_call,
 )
 from strix.tools.mcp.session import McpConnectionUnavailableError, SupervisedMcpSession
-
 
 __all__ = [
     "CALL_MCP_TOOL",
