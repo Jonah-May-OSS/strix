@@ -9,7 +9,6 @@ from __future__ import annotations
 import logging
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler
-from typing import Any
 from urllib.parse import urlsplit
 
 from strix.interface import viewer
@@ -29,40 +28,16 @@ _ViewerState = viewer._ViewerState
 
 
 def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
-    policy = state.policy
-
     class ViewerHandler(_ReportHandler, BaseHTTPRequestHandler):
         _viewer_state = state
         server_version = "StrixViewer/1.0"
 
-        def end_headers(self) -> None:
-            for name, value in policy["headers"]:
-                self.send_header(name, value)
-            super().end_headers()
-
-        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002, ARG002
-            # The default access and error logs can contain the bootstrap token.
-            return
-
         def do_POST(self) -> None:
             path = urlsplit(self.path).path
             try:
-                if not self._receive_body():
+                if self._report_post(path):
                     return
-                # All POST routes, including anonymous analytics, require
-                # this viewer's session before dispatch.
-                if not self._has_session():
-                    self._send_json(HTTPStatus.FORBIDDEN, {"error": "forbidden"})
-                    return
-                if path == "/api/event":
-                    self._handle_event()
-                elif path in policy["relay"]["forms"]:
-                    self._handle_form(policy["relay"]["forms"][path])
-                elif path == "/api/auth/forget":
-                    self._handle_forget()
-                elif path == "/api/report/send":
-                    self._handle_report_send()
-                elif path == "/api/agents/steer":
+                if path == "/api/agents/steer":
                     self._handle_steer()
                 elif path == "/api/approvals/decide":
                     self._handle_approval_decision()

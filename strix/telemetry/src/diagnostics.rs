@@ -10,6 +10,7 @@ mod details;
 mod dispatch;
 mod errors;
 mod hooks;
+mod openrouter;
 mod provider;
 mod records;
 mod response;
@@ -390,6 +391,10 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(sdk::_completed_stream_event, m)?)?;
     m.add_function(wrap_pyfunction!(attempt::_completed_metadata, m)?)?;
     cost::register(m)?;
+    m.add_function(wrap_pyfunction!(
+        openrouter::install_openrouter_stream_cost_capture,
+        m
+    )?)?;
     dispatch::register(m)?;
     hooks::register(m)?;
     records::register(m)?;

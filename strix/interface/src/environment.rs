@@ -141,6 +141,7 @@ pub(super) fn register(parent: &Module<'_>) -> PyResult<()> {
     let py = parent.py();
     let name = "strix.interface.environment";
     let m = PyModule::new(py, name)?;
+    crate::workspace::register(&m)?;
     let display = parent.getattr("display")?;
     for key in [
         "_missing_web_search_vars",

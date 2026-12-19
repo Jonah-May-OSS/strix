@@ -1,10 +1,8 @@
-import atexit
+import atexit  # noqa: F401 - native report callbacks
 import contextlib
 import logging
-import signal
-import sys
+import signal  # noqa: F401 - native report callbacks
 import threading
-from functools import partial
 from typing import Any
 
 from rich.console import Console
@@ -14,8 +12,18 @@ from strix.config import load_settings
 from strix.config.settings import DEFAULT_MAX_TURNS
 from strix.core.agents import AgentCoordinator
 from strix.core.runner import run_strix_scan
-from strix.interface.display import _LiveStatus, display_finding, display_startup, summary_panel
-from strix.report.state import ReportState, set_global_report_state
+from strix.interface.display import (
+    _LiveStatus,
+    display_finding,  # noqa: F401 - native report callback
+    display_startup,
+    open_report,
+    print_summary,
+    summary_panel,  # noqa: F401 - native report callback
+)
+from strix.report.state import (  # noqa: F401 - native report callbacks
+    ReportState,
+    set_global_report_state,
+)
 from strix.runtime import session_manager
 
 from .utils import read_workspace_files
@@ -56,29 +64,7 @@ async def run_cli(args: Any) -> None:
         "resume_instruction": getattr(args, "user_explicit_instruction", None) or "",
     }
 
-    report_state = ReportState(args.run_name)
-    report_state.hydrate_from_run_dir()
-    report_state.set_scan_config(scan_config)
-    report_state.save_run_data()
-
-    report_state.vulnerability_found_callback = partial(display_finding, console)
-    report_state.vulnerability_updated_callback = partial(display_finding, console, updated=True)
-    report_state.vulnerability_deleted_callback = partial(display_finding, console, withdrawn=True)
-
-    def cleanup_on_exit() -> None:
-        report_state.cleanup()
-
-    def signal_handler(_signum: int, _frame: Any) -> None:
-        report_state.cleanup(status="interrupted")
-        sys.exit(1)
-
-    atexit.register(cleanup_on_exit)
-    signal.signal(signal.SIGINT, signal_handler)
-    signal.signal(signal.SIGTERM, signal_handler)
-    if hasattr(signal, "SIGHUP"):
-        signal.signal(signal.SIGHUP, signal_handler)
-
-    set_global_report_state(report_state)
+    report_state = open_report(console, args.run_name, scan_config)
 
     coordinator = AgentCoordinator()
     status = _LiveStatus(args)
@@ -130,8 +116,4 @@ async def run_cli(args: Any) -> None:
         console.print(f"[bold red]Error during penetration test:[/] {e}")
         raise
 
-    if report_state.final_scan_result:
-        console.print()
-
-        console.print(summary_panel(report_state.final_scan_result))
-        console.print()
+    print_summary(console, report_state)

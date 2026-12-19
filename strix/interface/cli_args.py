@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import os
-import sys
 from pathlib import Path
 from typing import cast
 
@@ -14,7 +13,7 @@ from strix.core.paths import RUNS_DIR_NAME, run_dir_for, runtime_state_dir
 from strix.interface import display
 from strix.interface.resume_picker import list_run_summaries
 from strix.interface.scan_setup import attach_workspace_mount, build_targets_info
-from strix.interface.update_check import self_update
+from strix.interface.update_check import self_update  # noqa: F401 - native option callback
 from strix.interface.utils import (
     check_mountable_dir,
     collect_local_sources,
@@ -94,20 +93,7 @@ Strix Cloud:
         """,
     )
 
-    parser.add_argument(
-        "-v",
-        "--version",
-        action="version",
-        version=f"strix {get_version()}",
-    )
-
-    parser.add_argument(
-        "--update",
-        action="store_true",
-        help="Update strix to the latest version and exit. Self-updates the "
-        "standalone binary install; for pip/pipx/uv installs, prints the "
-        "matching upgrade command instead.",
-    )
+    display.add_version_options(parser)
 
     parser.add_argument(
         "-t",
@@ -180,30 +166,7 @@ Strix Cloud:
         "copy. The file on this machine does not change.",
     )
 
-    parser.add_argument(
-        "-n",
-        "--non-interactive",
-        action="store_true",
-        help=(
-            "Run in non-interactive mode (no TUI, exits on completion). "
-            "Default is interactive mode with TUI."
-        ),
-    )
-
-    parser.add_argument(
-        "--fail-on",
-        dest="fail_on",
-        type=str.lower,
-        choices=FAIL_ON_SEVERITIES,
-        default=None,
-        metavar="SEVERITY",
-        help=(
-            "Headless mode only: exit 2 only when a finding is at or above this severity "
-            "(critical, high, medium, low, info). Lower findings are still written to every "
-            "report artifact. A finding with an unrecognized severity always counts. "
-            "Default: any finding exits 2."
-        ),
-    )
+    display.add_output_options(parser)
 
     parser.add_argument(
         "-m",
@@ -272,30 +235,7 @@ Strix Cloud:
         help="Skip this MCP connection for the run, by its config name (repeatable).",
     )
 
-    parser.add_argument(
-        "--max-budget",
-        "--max-budget-usd",
-        dest="max_budget_usd",
-        metavar="USD",
-        type=_positive_budget,
-        default=None,
-        help=(
-            "Maximum LLM cost in USD (> 0). The scan stops cleanly when this limit is reached. "
-            "Graduated wrap-up warnings are sent to all agents as it is approached."
-        ),
-    )
-
-    parser.add_argument(
-        "--max-turns",
-        dest="max_turns",
-        metavar="N",
-        type=_positive_int,
-        default=DEFAULT_MAX_TURNS,
-        help=(
-            "Maximum turns per agent (> 0, default %(default)s). Each agent is force-stopped "
-            "when it reaches this limit, with graduated wrap-up warnings as it is approached."
-        ),
-    )
+    display.add_budget_options(parser, DEFAULT_MAX_TURNS)
 
     parser.add_argument(
         "-r",
@@ -355,13 +295,7 @@ Strix Cloud:
     if args.mcp_exclude:
         os.environ["STRIX_MCP_EXCLUDE"] = ",".join(args.mcp_exclude)
 
-    if args.update:
-        sys.exit(0 if self_update() else 1)
-
-    if args.fail_on and not args.non_interactive and terminal_attached():
-        # Without a terminal main() switches to headless anyway, so the
-        # flag is only out of place when the TUI would actually open.
-        parser.error("--fail-on only applies to headless runs; add -n/--non-interactive.")
+    display.validate_output_options(parser, args)
 
     if args.instruction and args.instruction_file:
         parser.error(

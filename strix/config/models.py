@@ -5,7 +5,6 @@ from __future__ import annotations
 import contextlib
 import inspect
 import logging
-import uuid
 from collections.abc import AsyncGenerator
 from typing import TYPE_CHECKING, Any, cast
 
@@ -664,69 +663,7 @@ def _configure_litellm_compatibility() -> None:
 _OPENROUTER_SESSION_IDS: dict[str, str] = {}
 
 
-def _install_openrouter_stream_cost_capture() -> None:
-    """Preserve OpenRouter's per-stream cost, which LiteLLM drops when streaming.
-
-    OpenRouter reports the real charge in ``usage.cost`` of the final stream
-    chunk, but LiteLLM rebuilds streamed responses from token-only fields and
-    discards it (its non-streamed path stashes the cost in hidden params; the
-    streaming path does not). Every scan streams, so without this the cost is
-    lost and Strix falls back to a cost-map estimate that is missing entirely
-    for new models (e.g. kimi-k3), reporting $0. Subclass the OpenRouter
-    streaming handler to record the cost keyed by response id so the cost
-    callback can recover the exact charge for the matching rebuilt response.
-    """
-    import litellm
-    from litellm.llms.openrouter.chat.transformation import (
-        OpenRouterChatCompletionStreamingHandler,
-        OpenrouterConfig,
-    )
-
-    class _StrixOpenRouterStreamingHandler(OpenRouterChatCompletionStreamingHandler):
-        def chunk_parser(self, chunk: dict[str, Any]) -> Any:
-            # Before parsing: LiteLLM raises on an error chunk and drops its
-            # top-level ``provider``.
-            diagnostics.openrouter_chunk(chunk)
-            stream = super().chunk_parser(chunk)
-            diagnostics.stream_charge(chunk, stream)
-            return stream
-
-    class _StrixOpenrouterConfig(OpenrouterConfig):
-        def get_model_response_iterator(
-            self, streaming_response: Any, sync_stream: bool, json_mode: bool | None = False
-        ) -> Any:
-            return _StrixOpenRouterStreamingHandler(
-                streaming_response=streaming_response,
-                sync_stream=sync_stream,
-                json_mode=json_mode,
-            )
-
-        def get_error_class(self, error_message: str, status_code: int, headers: Any) -> Any:
-            # A non-2xx reply names the provider in ``error.metadata``.
-            diagnostics.openrouter_failure(error_message)
-            return super().get_error_class(error_message, status_code, headers)
-
-        def transform_response(self, *args: Any, **kwargs: Any) -> Any:
-            # Non-streamed replies (LLM_DISABLE_STREAMING) skip the chunk parser.
-            response = super().transform_response(*args, **kwargs)
-            raw_response = kwargs.get("raw_response", args[1] if len(args) > 1 else None)
-            diagnostics.response_charge(raw_response)
-            return response
-
-        def transform_request(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
-            # Pin each agent's calls to one upstream provider so its prompt cache
-            # survives between turns.
-            body = super().transform_request(*args, **kwargs)
-            agent_id = request_log.current_call_context().agent_id
-            if agent_id and load_settings().llm.openrouter_sticky_sessions:
-                session_id = _OPENROUTER_SESSION_IDS.setdefault(agent_id, str(uuid.uuid4()))
-                body.setdefault("session_id", session_id)
-            return body
-
-    # LiteLLM's provider-config factory reads litellm.OpenrouterConfig at call
-    # time, so overriding the attribute is enough for the subclass to take
-    # effect. (type: ignore — mypy rejects reassigning a class attribute.)
-    litellm.OpenrouterConfig = _StrixOpenrouterConfig  # type: ignore[misc]
+_install_openrouter_stream_cost_capture = diagnostics.install_openrouter_stream_cost_capture
 
 
 _configure_attribution = config.configure_attribution

@@ -167,6 +167,13 @@ hiddenimports = [
     'strix.telemetry',
     'strix.interface.terminal_text',
     'webbrowser',
+    # Imported from PyO3, outside PyInstaller's Python import graph.
+    'unicodedata',
+    'strix.interface.cloud',
+    'strix.interface.cloud.runner',
+    'strix.interface.cloud.spec',
+    'strix.interface.cloud.source_scan',
+    'strix.interface.cloud.source_upload',
     'strix.interface.cloud.render',
     'strix.interface.cloud.arguments',
     'strix.interface.cloud.payment_proxy',

@@ -19,7 +19,11 @@ fn oversized(py: Python<'_>, message: &str) -> PyResult<PyErr> {
     module = "strix.interface.tui.backend",
     subclass
 )]
-pub(super) struct DisplayFrames;
+#[derive(Default)]
+pub(super) struct DisplayFrames {
+    seen: std::collections::HashSet<String>,
+    order: std::collections::VecDeque<String>,
+}
 type StateUpdate<'p> = (u64, Obj<'p>, Obj<'p>);
 type CollectionUpdate<'p> = (u64, Obj<'p>, Obj<'p>, Obj<'p>);
 
@@ -28,7 +32,59 @@ impl DisplayFrames {
     #[new]
     #[pyo3(signature=(*_args, **_kwargs))]
     fn new(_args: &Bound<'_, PyTuple>, _kwargs: Option<&Map<'_>>) -> Self {
-        Self
+        Self::default()
+    }
+
+    fn _close_socket(slf: &Bound<'_, Self>) -> PyResult<()> {
+        let socket = slf.getattr("_socket")?;
+        if !socket.is_none() {
+            socket.call_method0("close")?;
+            slf.setattr("_socket", slf.py().None())?;
+        }
+        Ok(())
+    }
+
+    fn notify_changed(slf: &Bound<'_, Self>) -> PyResult<()> {
+        if slf.getattr("activated")?.is_truthy()? {
+            slf.getattr("_broadcast_event")?.call_method0("set")?;
+        }
+        Ok(())
+    }
+
+    fn _remember_request(&mut self, request_id: String) -> PyResult<()> {
+        if !self.seen.insert(request_id.clone()) {
+            return Err(PyValueError::new_err(format!(
+                "duplicate request_id: {request_id}"
+            )));
+        }
+        self.order.push_back(request_id);
+        if self.order.len() > 10_000 {
+            if let Some(first) = self.order.pop_front() {
+                self.seen.remove(&first);
+            }
+        }
+        Ok(())
+    }
+
+    fn _connected_socket<'p>(slf: &Bound<'p, Self>) -> PyResult<Obj<'p>> {
+        let socket = slf.getattr("_socket")?;
+        if socket.is_none() {
+            return Err(pyo3::exceptions::PyConnectionError::new_err(
+                "TUI IPC connection is closed",
+            ));
+        }
+        Ok(socket)
+    }
+
+    fn _collection_frame<'p>(slf: &Bound<'p, Self>, raw: &Bound<'p, PyBytes>) -> PyResult<Obj<'p>> {
+        let py = slf.py();
+        let limit = server(py)?
+            .getattr("MAX_COLLECTION_FRAME_BYTES")?
+            .extract::<usize>()?;
+        if raw.as_bytes().is_empty() || raw.as_bytes().len() > limit {
+            return Err(oversized(py, "Invalid terminal collection frame size")?);
+        }
+        slf.call_method1("_send_raw", (raw,))
     }
 
     fn _encode<'p>(slf: &Bound<'p, Self>, message: &Obj<'p>) -> PyResult<Obj<'p>> {
@@ -155,4 +211,17 @@ impl DisplayFrames {
             )))
         }
     }
+}
+
+#[test]
+fn request_window_evicts_only_the_oldest_entry() {
+    Python::attach(|_| {
+        let mut state = DisplayFrames::default();
+        for id in 0..10_001 {
+            state._remember_request(id.to_string()).unwrap();
+        }
+        assert!(state._remember_request("1".into()).is_err());
+        assert!(state._remember_request("0".into()).is_ok());
+        assert_eq!(state.seen.len(), 10_000);
+    });
 }

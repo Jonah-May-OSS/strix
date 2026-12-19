@@ -2,31 +2,32 @@
 
 from __future__ import annotations
 
-import re
-import sys
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import quote
 
-from rich.markup import escape
-
 import strix.interface.cloud.http as http  # noqa: PLR0402
+from strix.interface import cloud_policy
 from strix.interface.cloud.render import emit
-from strix.interface.cloud.source_upload import prepare_source, remove_bundle
-from strix.interface.display import _format_bytes
-from strix.interface.terminal_text import sanitize_terminal_text
+from strix.interface.cloud.source_upload import (  # noqa: F401 - native archive review
+    prepare_source,
+    remove_bundle,
+)
 
 
 if TYPE_CHECKING:
     import argparse
-    from typing import NoReturn
 
     from rich.console import Console
 
     from strix.interface.cloud.source_upload import SourceBundle
 
 
-_SHA256 = re.compile(r"^[0-9a-fA-F]{64}$")
+prepare_scan_source = cloud_policy.prepare_scan_source
+_validate_source_digest_approval = cloud_policy._validate_source_digest_approval
+_source_cleanup_error = cloud_policy._source_cleanup_error
+_interrupted_source_upload_error = cloud_policy._interrupted_source_upload_error
+_retained_source_upload_error = cloud_policy._retained_source_upload_error
 
 
 @dataclass
@@ -136,92 +137,6 @@ class LocalSourceScan:
             remove_bundle(self.bundle)
 
 
-def prepare_scan_source(
-    console: Console, args: argparse.Namespace, *, as_json: bool
-) -> SourceBundle | None:
-    """Build and approve the exact local-source snapshot for one invocation."""
-    source = getattr(args, "source", None)
-    source_flags = (
-        "dry_run",
-        "show_files",
-        "include_hidden",
-        "include_sensitive",
-        "include_archives",
-        "approve_sha256",
-    )
-    if source is None:
-        if any(getattr(args, name, False) for name in source_flags) or getattr(args, "exclude", []):
-            raise http.CloudError("source upload options require --source DIRECTORY.")
-        return None
-    bundle = prepare_source(
-        source,
-        include_hidden=bool(getattr(args, "include_hidden", False)),
-        include_sensitive=bool(getattr(args, "include_sensitive", False)),
-        include_archives=bool(getattr(args, "include_archives", False)),
-        exclude=cast("list[str]", getattr(args, "exclude", [])),
-    )
-    keep_bundle = False
-    try:
-        approved_digest = _validate_source_digest_approval(args, bundle)
-        if getattr(args, "dry_run", False):
-            keep_bundle = True
-            return bundle
-        if getattr(args, "yes", False) or approved_digest is not None:
-            keep_bundle = True
-            return bundle
-        if as_json or not (sys.stdin.isatty() and sys.stdout.isatty()):
-            _source_approval_error(
-                "source upload requires explicit approval in non-interactive mode. "
-                "Review with --dry-run --show-files, then rerun with "
-                "--approve-sha256 <reviewed hash>; use --yes only for a deliberate "
-                "one-shot approval of the snapshot built by that invocation."
-            )
-        console.print(
-            "[bold]Local source upload[/]\n"
-            f"  {len(bundle.manifest.files):,} file(s), "
-            f"{_format_bytes(bundle.manifest.total_bytes)} "
-            f"({_format_bytes(bundle.archive_bytes)} compressed)\n"
-            f"  {sum(bundle.manifest.excluded.values()):,} path(s) excluded\n"
-            "  Only the selected files will be sent to Strix Cloud."
-        )
-        if getattr(args, "show_files", False):
-            console.print(f"\n[bold]Selected files ({len(bundle.manifest.files):,})[/]")
-            for selected in bundle.manifest.files:
-                console.print(
-                    f"  {escape(sanitize_terminal_text(selected.archive_name))}", soft_wrap=True
-                )
-        answer = (
-            console.input("Upload this source and start the scan? [y/N]: ", markup=False)
-            .strip()
-            .lower()
-        )
-        if answer not in ("y", "yes"):
-            _source_approval_error("source upload cancelled.")
-        keep_bundle = True
-        return bundle
-    finally:
-        if not keep_bundle:
-            remove_bundle(bundle)
-
-
-def _validate_source_digest_approval(args: argparse.Namespace, bundle: SourceBundle) -> str | None:
-    approved_digest = getattr(args, "approve_sha256", None)
-    if approved_digest is None:
-        return None
-    if not isinstance(approved_digest, str) or not _SHA256.fullmatch(approved_digest):
-        _source_approval_error("--approve-sha256 must be exactly 64 hexadecimal characters.")
-    if bundle.archive_sha256 != approved_digest.lower():
-        _source_approval_error(
-            "source archive SHA-256 does not match --approve-sha256; review a fresh "
-            "--dry-run before uploading."
-        )
-    return approved_digest
-
-
-def _source_approval_error(message: str) -> NoReturn:
-    raise http.CloudError(message)
-
-
 def _upload_scan_source(bundle: SourceBundle, *, token: str | None) -> str:
     file_name = f"strix-source-{bundle.archive_sha256[:12]}.zip"
     requested = http.check(
@@ -286,111 +201,3 @@ def _delete_upload(upload_id: str, *, token: str | None) -> None:
     if response.status_code == 404 or 200 <= response.status_code < 300:
         return
     http.check(response)
-
-
-def _source_cleanup_note(upload_id: str, cleanup_error: BaseException) -> str:
-    return (
-        f"Cleanup of source upload {upload_id} could not be confirmed: {cleanup_error}. "
-        f"Retry with `strix cloud uploads delete {upload_id}`."
-    )
-
-
-def _source_cleanup_error(
-    upload_id: str, error: Exception, cleanup_error: BaseException
-) -> http.CloudError:
-    """Report a staged source object whenever automatic deletion is uncertain."""
-    message = f"{error} {_source_cleanup_note(upload_id, cleanup_error)}"
-    payload: dict[str, Any] = {}
-    exit_code = http.EXIT_ERROR
-    if isinstance(error, http.CloudError):
-        exit_code = error.exit_code
-        raw_payload: Any = error.payload
-        if isinstance(raw_payload, dict):
-            payload.update(cast("dict[str, Any]", raw_payload))
-        elif raw_payload is not None:
-            payload["detail"] = raw_payload
-    payload.update(
-        {
-            "error": message,
-            "upload_id": upload_id,
-            "upload_retained": True,
-            "cleanup_unknown": True,
-        }
-    )
-    return http.CloudError(message, exit_code=exit_code, payload=payload)
-
-
-def _interrupted_source_upload_error(
-    upload_id: str, idempotency_key: str | None = None
-) -> http.CloudError:
-    retry_note = _idempotency_retry_note(idempotency_key)
-    message = (
-        "Interrupted while starting the scan. The launch outcome is unknown, so source upload "
-        f"{upload_id} was retained. Check `strix cloud scans list` before retrying; if no scan "
-        f"was created, run `strix cloud uploads delete {upload_id}`.{retry_note}"
-    )
-    payload: dict[str, Any] = {
-        "error": message,
-        "interrupted": True,
-        "upload_id": upload_id,
-        "upload_retained": True,
-        "launch_outcome_unknown": True,
-    }
-    _attach_idempotency_recovery(payload, idempotency_key)
-    return http.CloudError(message, exit_code=130, payload=payload)
-
-
-def _retained_source_upload_error(
-    upload_id: str,
-    error: Exception,
-    idempotency_key: str | None = None,
-) -> http.CloudError:
-    """Preserve source when the platform may already have accepted its scan."""
-    retry_note = _idempotency_retry_note(idempotency_key)
-    message = (
-        f"{error} The scan launch outcome is unknown, so source upload {upload_id} was retained. "
-        "Check `strix cloud scans list` before retrying; if no scan was created, clean it up "
-        f"with `strix cloud uploads delete {upload_id}`. Linked uploads cannot be deleted."
-        f"{retry_note}"
-    )
-    payload: dict[str, Any] = {}
-    exit_code = http.EXIT_ERROR
-    if isinstance(error, http.CloudError):
-        exit_code = error.exit_code
-        raw_payload: Any = error.payload
-        error_payload = cast("dict[str, Any]", raw_payload)
-        if isinstance(raw_payload, dict):
-            payload.update(error_payload)
-        elif raw_payload is not None:
-            payload["detail"] = raw_payload
-    payload.update(
-        {
-            "error": message,
-            "upload_id": upload_id,
-            "upload_retained": True,
-            "launch_outcome_unknown": True,
-        }
-    )
-    _attach_idempotency_recovery(payload, idempotency_key)
-    return http.CloudError(message, exit_code=exit_code, payload=payload)
-
-
-def _idempotency_retry_note(idempotency_key: str | None) -> str:
-    if not idempotency_key:
-        return ""
-    return (
-        " An exact retry is safe only with the same request body and "
-        f"`--idempotency-key {idempotency_key}`."
-    )
-
-
-def _attach_idempotency_recovery(payload: dict[str, Any], idempotency_key: str | None) -> None:
-    if not idempotency_key:
-        return
-    payload.update(
-        {
-            "idempotency_key": idempotency_key,
-            "retry_safe": True,
-            "retry_same_request": True,
-        }
-    )

@@ -14,15 +14,13 @@ from urllib.parse import quote
 from uuid import uuid4
 
 from rich.console import Console
-from rich.markup import escape
 
 import strix.interface.cloud.http as http  # noqa: PLR0402
 from strix.interface import cloud_policy, display
 from strix.interface.cloud import arguments
 from strix.interface.cloud.billing import run_topup
-from strix.interface.cloud.render import emit, json_mode
+from strix.interface.cloud.render import emit, json_mode  # noqa: F401 - native rendering
 from strix.interface.cloud.source_scan import LocalSourceScan
-from strix.interface.terminal_text import sanitize_terminal_text
 
 
 if TYPE_CHECKING:
@@ -33,6 +31,13 @@ if TYPE_CHECKING:
     from strix.interface.cloud.spec import Cmd
 
 
+_wait_status_error = cloud_policy._wait_status_error
+_wait = cloud_policy._wait
+_poll = cloud_policy._poll
+_validated_operation_result = cloud_policy._validated_operation_result
+_created_id = cloud_policy._created_id
+_interrupted_scan_launch_error = cloud_policy._interrupted_scan_launch_error
+_ambiguous_scan_launch_error = cloud_policy._ambiguous_scan_launch_error
 _emit_error = display._emit_error
 _emit_interrupted = display._emit_interrupted
 
@@ -41,18 +46,6 @@ _PLACEHOLDER = re.compile(r"\{([^{}]+)\}")
 
 _WAIT_POLL_S = 15
 _DEFAULT_WAIT_TIMEOUT_S = 4 * 60 * 60
-_TERMINAL_STATUSES = frozenset(
-    {
-        "completed",
-        "failed",
-        "cancelled",
-        "canceled",
-        "stopped",
-        "error",
-        "expired",
-        "succeeded",
-    }
-)
 _DEFINITIVE_SCAN_REJECTION_STATUSES = frozenset({400, 401, 402, 403, 404, 409, 413, 415, 422})
 _IDEMPOTENCY_KEY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/=-]{0,199}$")
 _IDEMPOTENCY_RETRY_DELAYS_S = (0.25, 1.0)
@@ -337,28 +330,7 @@ def _execute(  # noqa: PLR0912, PLR0915
     result = source_workflow.wrap_result(result, args)
     if cmd.link:
         return _handoff_link(console, cmd, args, result, as_json=as_json)
-    workspace_list = cmd.method == "GET" and cmd.path == "/workspaces"
-    integration_list = cmd.method == "GET" and cmd.path == "/integrations"
-    emit(
-        console,
-        result,
-        as_json=as_json,
-        row_numbers=workspace_list or integration_list,
-        omit_columns=frozenset({"id"}) if workspace_list else frozenset(),
-        hint=(
-            "Switch with `strix cloud workspaces use NUMBER`."
-            if workspace_list
-            else (
-                "For Git providers, disconnect with `strix cloud integrations disconnect "
-                "PROVIDER --installation-id INSTALLATION_ID`; omit the ID for Slack."
-                if integration_list
-                else None
-            )
-        ),
-        view=f"{cmd.method} {cmd.path}",
-        warning=_one_time_secret_warning(cmd, args, result),
-    )
-    return http.EXIT_OK
+    return cloud_policy.render_result(console, cmd, args, result, as_json=as_json)
 
 
 def _set_default_scan_engagement(body: dict[str, Any], *, has_local_source: bool = False) -> None:
@@ -432,177 +404,3 @@ def _build_parser(group: str, verb_label: str, cmd: Cmd) -> argparse.ArgumentPar
             help="Include nested archives. Use only when they are required source inputs.",
         )
     return parser
-
-
-def _wait_status_error(
-    result: Any,
-    *,
-    error: http.CloudError | None = None,
-    interrupted: bool = False,
-) -> http.CloudError:
-    operation_id = _created_id(result)
-    suffix = f" Operation ID: {operation_id}." if operation_id else ""
-    prefix = (
-        "Interrupted while waiting"
-        if interrupted
-        else f"Waiting for the remote operation failed: {error}"
-    )
-    message = (
-        f"{prefix}; the remote operation may still be running.{suffix} "
-        "Check its status before retrying."
-    )
-    payload: dict[str, Any] = {
-        "error": message,
-        "status_unknown": True,
-    }
-    if interrupted:
-        payload["interrupted"] = True
-    if operation_id:
-        payload["operation_id"] = operation_id
-    return http.CloudError(
-        message,
-        exit_code=130 if interrupted else (error.exit_code if error else http.EXIT_ERROR),
-        payload=payload,
-    )
-
-
-def _interrupted_scan_launch_error(idempotency_key: str | None = None) -> http.CloudError:
-    retry_note = _idempotency_retry_note(idempotency_key)
-    message = (
-        "Interrupted while starting the scan. The launch outcome is unknown; check "
-        f"`strix cloud scans list` before retrying.{retry_note}"
-    )
-    payload: dict[str, Any] = {
-        "error": message,
-        "interrupted": True,
-        "launch_outcome_unknown": True,
-    }
-    _attach_idempotency_recovery(payload, idempotency_key)
-    return http.CloudError(
-        message,
-        exit_code=130,
-        payload=payload,
-    )
-
-
-def _ambiguous_scan_launch_error(
-    error: Exception, idempotency_key: str | None = None
-) -> http.CloudError:
-    retry_note = _idempotency_retry_note(idempotency_key)
-    message = (
-        f"{error} The scan launch outcome is unknown; check `strix cloud scans list` before "
-        f"retrying to avoid a duplicate scan or charge.{retry_note}"
-    )
-    payload: dict[str, Any] = {
-        "error": message,
-        "launch_outcome_unknown": True,
-    }
-    exit_code = http.EXIT_ERROR
-    if isinstance(error, http.CloudError):
-        exit_code = error.exit_code
-        raw_payload: Any = error.payload
-        error_payload = cast("dict[str, Any]", raw_payload)
-        if isinstance(raw_payload, dict):
-            payload.update(error_payload)
-            payload["error"] = message
-    _attach_idempotency_recovery(payload, idempotency_key)
-    return http.CloudError(message, exit_code=exit_code, payload=payload)
-
-
-def _idempotency_retry_note(idempotency_key: str | None) -> str:
-    if not idempotency_key:
-        return ""
-    return (
-        f" An exact retry is safe with the same request and `--idempotency-key {idempotency_key}`."
-    )
-
-
-def _attach_idempotency_recovery(payload: dict[str, Any], idempotency_key: str | None) -> None:
-    if not idempotency_key:
-        return
-    payload.update(
-        {
-            "idempotency_key": idempotency_key,
-            "retry_safe": True,
-            "retry_same_request": True,
-        }
-    )
-
-
-def _created_id(created: Any) -> str | None:
-    """Read the identifier of a created item. The API names it `id` or `<resource>_id`."""
-    if not isinstance(created, dict):
-        return None
-    fields = cast("dict[str, Any]", created)
-    for key, value in fields.items():
-        if (key == "id" or key.endswith("_id")) and isinstance(value, str) and value.strip():
-            return value
-    return None
-
-
-def _validated_operation_result(result: Any, cmd: Cmd) -> Any:
-    """Reject malformed success bodies for mutations that create a scan."""
-    if cmd.wait_path and _created_id(result) is None:
-        raise http.CloudError(
-            "the platform returned a successful operation response without an operation ID."
-        )
-    return result
-
-
-def _wait(
-    console: Console,
-    cmd: Cmd,
-    created: Any,
-    *,
-    token: str | None,
-    as_json: bool,
-    wait_timeout: float,
-) -> Any:
-    item_id = _created_id(created)
-    if not cmd.wait_path:
-        return created
-    if not item_id:
-        raise http.CloudError(
-            "cannot wait because the platform response did not include an operation ID."
-        )
-    path = cmd.wait_path.replace("{id}", str(item_id))
-    if not as_json:
-        console.print(
-            f"[dim]Waiting for {escape(sanitize_terminal_text(item_id))} to reach a final state…[/]"
-        )
-    return _poll(
-        console,
-        path,
-        token=token,
-        as_json=as_json,
-        wait_timeout=wait_timeout,
-    )
-
-
-def _poll(
-    console: Console,
-    path: str,
-    *,
-    token: str | None,
-    as_json: bool,
-    wait_timeout: float,
-) -> Any:
-    """Poll a GET path until its status is final. Returns the last response."""
-    deadline = time.monotonic() + wait_timeout
-    while True:
-        current: Any = http.check(http.request("GET", path, token=token))
-        fields = cast("dict[str, Any]", current) if isinstance(current, dict) else {}
-        status = str(fields.get("status", ""))
-        if status.lower() in _TERMINAL_STATUSES:
-            return fields if isinstance(current, dict) else current
-        if not as_json:
-            console.print(
-                f"[dim]  status: {escape(sanitize_terminal_text(status or 'unknown'))}[/]"
-            )
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise http.CloudError(
-                f"wait timed out after {wait_timeout:g} seconds; the remote operation is still "
-                "running. Re-run its get command to check the status."
-            )
-        time.sleep(min(_WAIT_POLL_S, remaining))

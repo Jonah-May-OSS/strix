@@ -142,6 +142,37 @@ impl RuntimeDisplay {
         Self
     }
 
+    fn capture_event(slf: &Bound<'_, Self>, agent_id: &Obj<'_>, event: &Obj<'_>) -> PyResult<()> {
+        let py = slf.py();
+        slf.getattr("live_view")?
+            .call_method1("ingest_sdk_event", (agent_id, event))?;
+        if attr(&attr(event, "item")?, "type")?.eq("tool_call_output_item")? {
+            // Publish the status alongside the output that changed it. Keep the
+            // refresh alive until the event loop has delivered its callback.
+            let loop_ = py.import("asyncio")?.call_method0("get_running_loop")?;
+            let task =
+                loop_.call_method1("create_task", (slf.call_method0("_sync_and_notify")?,))?;
+            let pending = slf.getattr("_output_syncs")?;
+            pending.call_method1("add", (&task,))?;
+            task.call_method1("add_done_callback", (pending.getattr("discard")?,))?;
+        } else {
+            slf.getattr("controller")?.call_method0("notify_changed")?;
+        }
+        Ok(())
+    }
+
+    fn _notify_if_changed(slf: &Bound<'_, Self>, changed: bool) -> PyResult<()> {
+        let fingerprint = slf.call_method0("_runtime_sync_fingerprint")?;
+        let different = !fingerprint.eq(slf.getattr("_last_sync_fingerprint")?)?;
+        if different {
+            slf.setattr("_last_sync_fingerprint", fingerprint)?;
+        }
+        if changed || different {
+            slf.getattr("controller")?.call_method0("notify_changed")?;
+        }
+        Ok(())
+    }
+
     fn capture_approval(slf: &Bound<'_, Self>, event: &Obj<'_>) -> PyResult<()> {
         let py = slf.py();
         let kind = text(&event.get_item("type")?)?;

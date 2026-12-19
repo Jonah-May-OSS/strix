@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-import shutil
 import sys
 from copy import deepcopy
 from typing import TYPE_CHECKING, Any
@@ -27,19 +26,24 @@ from strix.interface.tui.approval_history import (
 from strix.interface.tui.backend import TuiBackendServer, TuiController, _RuntimeDisplay
 from strix.interface.tui.backend.live_view import TuiLiveView
 from strix.interface.tui.sidecar import (
+    binary_command,
     check_return_code,
-    child_environment,
+    child_environment,  # noqa: F401 - native sidecar configuration
+    launch_options,
     launch_tui_process,
-    package_version,
+    package_version,  # noqa: F401 - native sidecar configuration
+    terminal_output,
     terminate_process,
-    tui_executable,
-    tui_source_dir,
+    tui_executable,  # noqa: F401 - native sidecar configuration
+    tui_source_dir,  # noqa: F401 - native sidecar configuration
     wait_process,
 )
 from strix.interface.utils import read_workspace_files
 from strix.report.state import ReportState, set_global_report_state
 from strix.telemetry import report_error, set_scan_phase
-from strix.utils.resource_paths import get_strix_resource_path
+from strix.utils.resource_paths import (
+    get_strix_resource_path,  # noqa: F401 - native sidecar configuration
+)
 
 
 if TYPE_CHECKING:
@@ -256,17 +260,6 @@ class GoTuiRuntime(_RuntimeDisplay):
                 await self._sync_agent_state()
             self.controller.notify_changed()
 
-    def capture_event(self, agent_id: str, event: Any) -> None:
-        self.live_view.ingest_sdk_event(agent_id, event)
-        if getattr(getattr(event, "item", None), "type", "") == "tool_call_output_item":
-            # A tool that parks its agent has already set the agent's status by
-            # the time it returns; sync it now so both reach the TUI together.
-            task = asyncio.get_running_loop().create_task(self._sync_and_notify())
-            self._output_syncs.add(task)
-            task.add_done_callback(self._output_syncs.discard)
-            return
-        self.controller.notify_changed()
-
     async def _sync_and_notify(self) -> None:
         with contextlib.suppress(Exception):
             await self._sync_agent_state()
@@ -284,12 +277,7 @@ class GoTuiRuntime(_RuntimeDisplay):
                     logger.exception("Go TUI agent-state sync failed")
                     self.controller.error = f"Agent-state sync failed: {exc}"
                     changed = True
-                fingerprint = self._runtime_sync_fingerprint()
-                if fingerprint != self._last_sync_fingerprint:
-                    self._last_sync_fingerprint = fingerprint
-                    changed = True
-                if changed:
-                    self.controller.notify_changed()
+                self._notify_if_changed(changed)
             await asyncio.sleep(0.5)
 
     async def quit(self) -> None:
@@ -302,19 +290,7 @@ class GoTuiRuntime(_RuntimeDisplay):
             with contextlib.suppress(asyncio.CancelledError):
                 await scan_task
 
-    @staticmethod
-    def binary_command() -> list[str]:
-        source = tui_source_dir()
-        # A checkout may also contain a stale wheel/build sidecar. Running the
-        # current source is the deterministic development choice.
-        if (source / "go.mod").is_file() and shutil.which("go"):
-            return ["go", "run", "./cmd/strix-tui"]
-        packaged = get_strix_resource_path("bin", tui_executable())
-        if packaged.is_file():
-            return [str(packaged)]
-        raise RuntimeError(
-            "Bubble Tea TUI binary not found. Reinstall Strix from an official platform wheel."
-        )
+    binary_command = staticmethod(binary_command)
 
     @staticmethod
     async def _cancel_tasks(*tasks: asyncio.Task[None] | None) -> None:
@@ -326,60 +302,38 @@ class GoTuiRuntime(_RuntimeDisplay):
                 await task
 
     async def run(self) -> None:
-        # Redirect the process's sys.stdout/sys.stderr while the TUI runs so
-        # logging handlers created during the scan never paint over the Go
-        # TUI's alt screen. The child still inherits the real terminal fds;
-        # only the Python-level bindings change.
         original_stdout = sys.stdout
-        original_stderr = sys.stderr
-        output_sink = _open_output_sink()
-        sys.stdout = output_sink
-        sys.stderr = output_sink
-        backend_socket: socket.socket | None = None
-        sync_task: asyncio.Task[None] | None = None
-        prepare_task: asyncio.Task[None] | None = None
-        process: asyncio.subprocess.Process | subprocess.Popen[bytes] | None = None
-        try:
-            if not self.controller.setup_mode:
-                self.init_run_state()
-            env = child_environment()
-            env["STRIX_VERSION"] = package_version()
-            command = self.binary_command()
-            cwd = str(tui_source_dir()) if command[:2] == ["go", "run"] else None
-            if cwd is not None:
-                # go run compiles the sidecar when the build cache is cold, so
-                # tell the terminal why nothing is on screen yet.
-                print(
-                    "\x1b[2mCompiling the TUI from source (cached after the first run)...\x1b[0m",
-                    file=original_stdout,
-                    flush=True,
-                )
-            startup_timeout = _GO_RUN_HANDSHAKE_TIMEOUT if cwd is not None else None
-            process, backend_socket = await launch_tui_process(command, env, cwd, startup_timeout)
-            await self.server.start(backend_socket, handshake_timeout=startup_timeout)
-            prepare_task = self._start_preparation()
-            sync_task = asyncio.create_task(self.sync_state())
-            return_code = await wait_process(process)
-            check_return_code(return_code)
-        except Exception as exc:
-            await terminate_process(process)
-            if not self.server.activated:
-                raise GoTuiPreActivationError(str(exc)) from exc
-            raise
-        except BaseException:
-            await terminate_process(process)
-            raise
-        finally:
+        with terminal_output():
+            backend_socket: socket.socket | None = None
+            sync_task: asyncio.Task[None] | None = None
+            prepare_task: asyncio.Task[None] | None = None
+            process: asyncio.subprocess.Process | subprocess.Popen[bytes] | None = None
             try:
+                if not self.controller.setup_mode:
+                    self.init_run_state()
+                command, env, cwd, startup_timeout = launch_options(self, original_stdout)
+                process, backend_socket = await launch_tui_process(
+                    command, env, cwd, startup_timeout
+                )
+                await self.server.start(backend_socket, handshake_timeout=startup_timeout)
+                prepare_task = self._start_preparation()
+                sync_task = asyncio.create_task(self.sync_state())
+                return_code = await wait_process(process)
+                check_return_code(return_code)
+            except Exception as exc:
+                await terminate_process(process)
+                if not self.server.activated:
+                    raise GoTuiPreActivationError(str(exc)) from exc
+                raise
+            except BaseException:
+                await terminate_process(process)
+                raise
+            finally:
                 if backend_socket is not None:
                     backend_socket.close()
                 await self._cancel_tasks(prepare_task, sync_task)
                 await self.quit()
                 await self.server.close()
-            finally:
-                sys.stdout = original_stdout
-                sys.stderr = original_stderr
-                output_sink.close()
         # Mirror run_tui: surface the captured scan failure once the app has
         # exited cleanly so the CLI reports it instead of exiting 0.
         if self.scan_error is not None:

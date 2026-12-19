@@ -204,7 +204,7 @@ fn _format_mib(size: u64) -> String {
     format!("{:.1} MiB", size as f64 / 1048576.0)
 }
 #[pyfunction]
-fn _format_bytes(value: u64) -> String {
+pub(super) fn _format_bytes(value: u64) -> String {
     match value {
         0..=1023 => format!("{value} B"),
         1024..=1048575 => format!("{:.1} KB", value as f64 / 1024.0),

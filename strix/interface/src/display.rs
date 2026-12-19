@@ -180,6 +180,8 @@ pub fn register(parent: &Module<'_>) -> PyResult<()> {
     let m = PyModule::new(py, "strix.interface.display")?;
     crate::panels::register(&m)?;
     crate::options::register(&m)?;
+    crate::startup::register(&m)?;
+    crate::records::register(&m)?;
     crate::cloud_display::register(&m)?;
     py.import("sys")?
         .getattr("modules")?
