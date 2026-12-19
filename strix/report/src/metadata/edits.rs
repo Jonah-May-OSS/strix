@@ -21,7 +21,7 @@ fn reject<'p>(py: Python<'p>, id: Option<&str>, msg: &str) -> PyResult<Dict<'p>>
     Ok(out)
 }
 
-fn logger(py: Python<'_>) -> PyResult<Obj<'_>> {
+pub(super) fn logger(py: Python<'_>) -> PyResult<Obj<'_>> {
     py.import("logging")?
         .call_method1("getLogger", ("strix.tools.reporting.tool",))
 }

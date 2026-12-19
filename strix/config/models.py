@@ -2,16 +2,13 @@
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import inspect
 import logging
 import os
-import time
 import uuid
 from collections.abc import AsyncGenerator
 from typing import TYPE_CHECKING, Any, cast
-from urllib.parse import urlparse
 
 from agents import (
     set_default_openai_api,
@@ -450,22 +447,10 @@ async def _with_timeouts(
 ) -> AsyncIterator[TResponseStreamEvent]:
     """Bound the first event, the gap between events and the whole stream; None is no bound."""
     iterator = stream.__aiter__()
-    started = time.monotonic()
+    deadline = config.StreamDeadline(first_event, idle, total, request_log.CANCEL_REASON_PREFIX)
     while True:
-        limits: list[tuple[float, float, str]] = []
-        # Wait until the soonest limit expires: first-event (else idle) until the
-        # first event arrives, then idle; plus whatever is left of the total.
-        if first_event is not None:
-            limits.append((first_event, first_event, "stream_first_event_timeout"))
-        elif idle is not None:
-            limits.append((idle, idle, "stream_idle_timeout"))
-        if total is not None:
-            left = max(0.0, started + total - time.monotonic())
-            limits.append((left, total, "stream_total_timeout"))
         try:
-            if limits:
-                event = await _next_event(iterator, *min(limits))
-            else:
+            with deadline:
                 event = await iterator.__anext__()
         except StopAsyncIteration:
             return
@@ -473,34 +458,7 @@ async def _with_timeouts(
             await _aclose(stream)
             logger.warning("%s; abandoning the turn", exc)
             raise
-        first_event = None
         yield event
-
-
-async def _next_event(
-    iterator: AsyncIterator[TResponseStreamEvent], wait: float, limit: float, reason: str
-) -> TResponseStreamEvent:
-    # asyncio.timeout() cancels without a message, so the request log could not
-    # tell this from a shutdown; this is asyncio.timeout() with a message.
-    task = asyncio.current_task()
-    assert task is not None
-    cancelling = task.cancelling()
-    expired = False
-
-    def expire() -> None:
-        nonlocal expired
-        expired = True
-        task.cancel(msg=f"{request_log.CANCEL_REASON_PREFIX}{reason}")
-
-    handle = asyncio.get_running_loop().call_later(wait, expire)
-    try:
-        return await iterator.__anext__()
-    except BaseException as exc:
-        if expired and task.uncancel() <= cancelling and isinstance(exc, asyncio.CancelledError):
-            raise TimeoutError(f"model stream hit {reason} ({limit:.0f}s)") from None
-        raise
-    finally:
-        handle.cancel()
 
 
 def _guard_event(
@@ -832,40 +790,6 @@ def _configure_litellm_default(name: str, value: str) -> None:
     setattr(litellm, name, value)
 
 
-def uses_chat_completions_tool_schema(model_name: str, settings: Settings) -> bool:
-    """Return whether the resolved SDK route can only receive JSON function tools."""
-    if codex.subscription_model(model_name):
-        return False
-    model = model_name.strip().lower()
-    if "/" in model and not model.startswith("openai/"):
-        return True
-    return resolve_api_type(model_name, settings) == "chat_completions"
-
-
-def supports_strict_tool_schemas(model_name: str, api_base: str | None = None) -> bool:
-    """Return whether the route accepts strict tool schemas for Strix's toolset.
-
-    Claude caps a request at 20 strict tools and 16 union-typed parameters
-    across all strict schemas. Strix ships ~30 tools and the strict dialect
-    turns every optional parameter into a nullable union, so both caps are
-    exceeded and the request is rejected outright.
-
-    Azure-hosted DeepSeek rejects mixed strictness, and gateways can route
-    DeepSeek to Azure without exposing the upstream provider. Disable strict
-    schemas for DeepSeek on every route and for Azure deployment aliases.
-    """
-    name = model_name.strip().lower()
-    if "deepseek" in name or any(marker in name for marker in _ANTHROPIC_MODEL_MARKERS):
-        return False
-    return not _is_azure_route(name, api_base)
-
-
-def _is_azure_route(model_name: str, api_base: str | None) -> bool:
-    if _credentials_route(model_name) in {"azure", "azure_ai"}:
-        return True
-    host = (urlparse(api_base).hostname or "").lower() if api_base else ""
-    return host.endswith(_AZURE_HOST_SUFFIXES)
-
-
-_ANTHROPIC_MODEL_MARKERS = ("anthropic", "claude", "sonnet", "opus", "haiku")
-_AZURE_HOST_SUFFIXES = (".openai.azure.com", ".services.ai.azure.com", ".models.ai.azure.com")
+uses_chat_completions_tool_schema = config.uses_chat_completions_tool_schema
+supports_strict_tool_schemas = config.supports_strict_tool_schemas
+_is_azure_route = config._is_azure_route

@@ -132,6 +132,7 @@ def _sandbox(files: dict[str, bytes], *, sizes: dict[str, int] | None = None) ->
 @pytest.mark.parametrize(
     "data",
     [b"print('hello')\n", b"", b"x" * (64 * 1024), b"\x00binary", b"\xff"],
+    ids=["text", "empty", "at-byte-limit", "binary", "invalid-utf8"],
 )
 @patch.object(LlmJudge, "evaluate", new_callable=AsyncMock)
 async def test_script_file_context(judge: AsyncMock, data: bytes) -> None:

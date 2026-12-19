@@ -189,23 +189,7 @@ async def _persist_finding(
             ),
         }
 
-    if dependency:
-        logger.info(
-            "Dependency report created: id=%s cve=%s package=%s severity=%s",
-            report_id,
-            record["cve"],
-            record["dependency_metadata"]["package_name"],
-            record["severity"],
-        )
-    else:
-        logger.info(
-            "Vulnerability report created: id=%s severity=%s cvss=%.1f title=%s",
-            report_id,
-            record["severity"],
-            record["cvss"],
-            record["title"],
-        )
-    return metadata.creation_receipt(record, report_id, persisted=True)
+    return metadata.stored_receipt(record, report_id)
 
 
 _caller_identity = storage.record_author
@@ -662,34 +646,7 @@ async def create_vulnerability_report(
 
     agent_id, agent_name = _caller_identity(ctx)
 
-    result = await _do_create(
-        title=title,
-        description=description,
-        impact=impact,
-        target=target,
-        technical_analysis=technical_analysis,
-        poc_description=poc_description,
-        poc_script_code=poc_script_code,
-        remediation_steps=remediation_steps,
-        evidence=evidence,
-        assumptions=assumptions,
-        counterevidence=counterevidence,
-        confidence=confidence,
-        confidence_rationale=confidence_rationale,
-        severity_change_conditions=severity_change_conditions,
-        fix_effort=fix_effort,
-        cvss_breakdown=cvss_breakdown,
-        endpoint=endpoint,
-        method=method,
-        cve=cve,
-        cwe=cwe,
-        code_locations=code_locations,
-        http_exchange_ids=http_exchange_ids,
-        fix_verification=fix_verification,
-        fix_pr_body=fix_pr_body,
-        agent_id=agent_id,
-        agent_name=agent_name,
-    )
+    result = await _do_create(**metadata.creation_arguments(locals(), dependency=False))
     return json.dumps(_with_warning(result, http_exchange_warning), ensure_ascii=False, default=str)
 
 
@@ -816,33 +773,7 @@ async def update_vulnerability_report(
             default=str,
         )
 
-    fields = {
-        "title": title,
-        "description": description,
-        "impact": impact,
-        "target": target,
-        "technical_analysis": technical_analysis,
-        "poc_description": poc_description,
-        "poc_script_code": poc_script_code,
-        "remediation_steps": remediation_steps,
-        "evidence": evidence,
-        "assumptions": assumptions,
-        "counterevidence": counterevidence,
-        "confidence": confidence,
-        "confidence_rationale": confidence_rationale,
-        "severity_change_conditions": severity_change_conditions,
-        "fix_effort": fix_effort,
-        "cvss_breakdown": cvss_breakdown,
-        "endpoint": endpoint,
-        "method": method,
-        "cve": cve,
-        "cwe": cwe,
-        "code_locations": code_locations,
-        "http_exchange_ids": http_exchange_ids,
-        "fix_verification": fix_verification,
-        "fix_pr_body": fix_pr_body,
-        "contextual_cvss_reasoning": contextual_cvss_reasoning,
-    }
+    fields = metadata.revision_arguments(locals())
     if http_exchange_warning and all(value is None for value in fields.values()):
         return json.dumps(
             {"success": False, "error": http_exchange_warning, "report_id": report_id},
@@ -1128,34 +1059,7 @@ async def create_dependency_report(
     """
     agent_id, agent_name = _caller_identity(ctx)
 
-    result = await _do_create_dependency(
-        title=title,
-        description=description,
-        target=target,
-        cve=cve,
-        package_name=package_name,
-        installed_version=installed_version,
-        impact=impact,
-        remediation_steps=remediation_steps,
-        assumptions=assumptions,
-        package_ecosystem=package_ecosystem,
-        fixed_version=fixed_version,
-        cwe=cwe,
-        advisory_cvss=advisory_cvss,
-        technical_analysis=technical_analysis,
-        fix_effort=fix_effort,
-        introduced_by=introduced_by,
-        dependency_path=dependency_path,
-        manifest_path=manifest_path,
-        reachability=reachability,
-        reachability_evidence=reachability_evidence,
-        code_locations=code_locations,
-        fix_verification=fix_verification,
-        contextual_cvss_breakdown=contextual_cvss_breakdown,
-        contextual_cvss_reasoning=contextual_cvss_reasoning,
-        agent_id=agent_id,
-        agent_name=agent_name,
-    )
+    result = await _do_create_dependency(**metadata.creation_arguments(locals(), dependency=True))
     return json.dumps(result, ensure_ascii=False, default=str)
 
 

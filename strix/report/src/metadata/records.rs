@@ -389,3 +389,121 @@ fn comparison_receipts_keep_the_full_id_but_shorten_display_text() -> PyResult<(
         Ok(())
     })
 }
+
+// SDK functions also contain the context and transient verification state.
+// Select only declared fields before handing anything to a worker or store.
+const STRUCTURED: &[&str] = &["fix_effort", "cve", "cwe", "code_locations"];
+const FINDING: &[&str] = &["confidence", "cvss_breakdown", "http_exchange_ids"];
+const PACKAGE: &[&str] = &[
+    "package_name",
+    "installed_version",
+    "package_ecosystem",
+    "fixed_version",
+    "advisory_cvss",
+    "introduced_by",
+    "dependency_path",
+    "manifest_path",
+    "reachability",
+    "reachability_evidence",
+    "contextual_cvss_breakdown",
+    "contextual_cvss_reasoning",
+];
+
+fn arguments<'p>(input: &Dict<'p>, keys: impl Iterator<Item = &'static str>) -> PyResult<Dict<'p>> {
+    let out = PyDict::new(input.py());
+    for key in keys {
+        // Missing parameters are schema drift. Never silently discard one.
+        out.set_item(key, input.as_any().get_item(key)?)?;
+    }
+    Ok(out)
+}
+
+#[pyfunction(signature=(input,/,*,dependency))]
+pub(super) fn creation_arguments<'p>(input: &Dict<'p>, dependency: bool) -> PyResult<Dict<'p>> {
+    let common = STRUCTURED.iter().copied().chain(["agent_id", "agent_name"]);
+    if dependency {
+        arguments(input, common.chain(BASE.iter().chain(PACKAGE).copied()))
+    } else {
+        arguments(
+            input,
+            common.chain(
+                UPDATE_FIELDS
+                    .iter()
+                    .chain(FINDING)
+                    .copied()
+                    .filter(|key| *key != "contextual_cvss_reasoning"),
+            ),
+        )
+    }
+}
+
+#[pyfunction]
+pub(super) fn revision_arguments<'p>(input: &Dict<'p>) -> PyResult<Dict<'p>> {
+    arguments(
+        input,
+        UPDATE_FIELDS
+            .iter()
+            .chain(STRUCTURED)
+            .chain(FINDING)
+            .copied(),
+    )
+}
+
+// Emit a receipt only after storage confirms the insert. Logging errors
+// must never be mistaken for a failed write and trigger another insert.
+#[pyfunction]
+pub(super) fn stored_receipt<'p>(record: &Dict<'p>, report_id: &Obj<'p>) -> PyResult<Dict<'p>> {
+    let logger = edits::logger(record.py())?;
+    let severity = field(record, "severity")?;
+    if let Some(package) = record.get_item("dependency_metadata")? {
+        logger.call_method1(
+            "info",
+            (
+                "Dependency report created: id=%s cve=%s package=%s severity=%s",
+                report_id,
+                field(record, "cve")?,
+                package.get_item("package_name")?,
+                severity,
+            ),
+        )?;
+    } else {
+        logger.call_method1(
+            "info",
+            (
+                "Vulnerability report created: id=%s severity=%s cvss=%.1f title=%s",
+                report_id,
+                severity,
+                field(record, "cvss")?,
+                field(record, "title")?,
+            ),
+        )?;
+    }
+    creation_receipt(record, report_id, true)
+}
+
+#[test]
+fn only_report_fields_cross_the_sdk_boundary() -> PyResult<()> {
+    Python::attach(|py| {
+        let input = PyDict::new(py);
+        for key in UPDATE_FIELDS
+            .iter()
+            .chain(STRUCTURED)
+            .chain(FINDING)
+            .chain(PACKAGE)
+            .chain(["agent_id", "agent_name", "ctx", "http_exchange_errors"].iter())
+        {
+            input.set_item(key, key)?;
+        }
+        let revision = revision_arguments(&input)?;
+        assert_eq!(revision.len(), 25);
+        assert!(revision.contains("contextual_cvss_reasoning")? && !revision.contains("agent_id")?);
+        for dependency in [true, false] {
+            let params = creation_arguments(&input, dependency)?;
+            assert!(params.contains("agent_id")? && !params.contains("ctx")?);
+            assert!(!params.contains("http_exchange_errors")?);
+            assert_eq!(params.contains("http_exchange_ids")?, !dependency);
+            assert_eq!(params.contains("package_name")?, dependency);
+        }
+        Ok(())
+    })
+}
