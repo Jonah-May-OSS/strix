@@ -6,8 +6,19 @@ from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Any
 
+from agents.memory import SQLiteSession
+
 TRUNCATION_NOTICE: str
 
+def open_agent_session(agent_id: str, path: Path) -> SQLiteSession: ...
+def session_write_lock(session: object) -> asyncio.Lock: ...
+def session_rewrite(
+    items: Any,
+    *,
+    replacement: list[Any] | None = None,
+    expected_len: int | None = None,
+    max_images: int | None = None,
+) -> tuple[list[Any], list[Any]] | None: ...
 def session_connection(session: object) -> AbstractContextManager[sqlite3.Connection]: ...
 def parse_approval(content: str, categories: frozenset[str]) -> tuple[bool, str, str]: ...
 def approval_text(response: object) -> str: ...

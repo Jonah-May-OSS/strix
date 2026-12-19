@@ -9,7 +9,12 @@ from agents.lifecycle import RunHooks
 
 from strix import config
 from strix.core.agents import BudgetPolicy, coordinator_from_context
-from strix.report.state import begin_timing, finish_timing, get_global_report_state, usage_identity
+from strix.report.state import (
+    begin_timing,
+    finish_timing,
+    get_global_report_state,
+    record_response_usage,
+)
 
 
 if TYPE_CHECKING:
@@ -58,9 +63,6 @@ __all__ = [
     "SubagentBudgetReservedError",
     "recomputed_budget_flags",
 ]
-
-_STAGE_LABELS: tuple[str, ...] = ("NOTICE", "URGENT", "CRITICAL")
-_SUBAGENT_BUDGET_RESERVE = config._SUBAGENT_BUDGET_RESERVE
 
 
 class BudgetExceededError(RuntimeError):
@@ -143,10 +145,6 @@ def _wrapup_directive(context: RunContextWrapper[dict[str, Any]], stage: int) ->
     is_root = context.context.get("parent_id") is None
     directives = _ROOT_DIRECTIVES if is_root else _SUBAGENT_DIRECTIVES
     return directives[stage].format(finish_tool=finish_tool_name(context.context))
-
-
-def _urgency(stage: int) -> str:
-    return _STAGE_LABELS[stage]
 
 
 class ReportUsageHooks(RunHooks[dict[str, Any]]):
@@ -237,19 +235,13 @@ class ReportUsageHooks(RunHooks[dict[str, Any]]):
     ) -> None:
         if not self._budget.max_turns:
             return
-        warning = self._budget.turn_warning(
+        warning = self._budget.turn_notice(
             getattr(getattr(context, "usage", None), "requests", None)
         )
         if warning is None:
             return
-        stage, turns_used, remaining, percent = warning
-        pct = round(percent)
-        limit = self._budget.max_turns
-        content = (
-            f"[{_urgency(stage)}] Turn budget: {turns_used}/{limit} used ({pct}%). "
-            f"About {remaining} turn(s) remain before this agent is force-stopped and any "
-            f"in-progress work is discarded. {_wrapup_directive(context, stage)}"
-        )
+        stage, notice = warning
+        content = f"{notice} {_wrapup_directive(context, stage)}"
         input_items.append({"role": "user", "content": content})
 
     def _maybe_warn_soft_turn_limit(
@@ -297,36 +289,13 @@ class ReportUsageHooks(RunHooks[dict[str, Any]]):
         report_state = get_global_report_state()
         if report_state is None:
             return
-        cost = report_state.get_total_llm_cost()
-        is_root = context.context.get("parent_id") is None
-        warning = self._budget.cost_warning(cost, is_root)
+        warning = self._budget.cost_notice(
+            report_state.get_total_llm_cost(), context.context.get("parent_id") is None
+        )
         if warning is None:
             return
-        stage, percent = warning
-        pct = round(percent)
-        reserve_pct = round(_SUBAGENT_BUDGET_RESERVE * 100)
-        if self._budget.interactive:
-            content = (
-                f"[{_urgency(stage)}] Scan cost budget: ${cost:.2f}/${self._budget.limit:.2f} "
-                f"spent ({pct}%). This budget is shared across every agent in the scan; when it "
-                "is reached all agents are paused until the user chooses to continue. "
-                f"{_wrapup_directive(context, stage)}"
-            )
-        elif is_root:
-            content = (
-                f"[{_urgency(stage)}] Scan cost budget: ${cost:.2f}/${self._budget.limit:.2f} "
-                f"spent ({pct}%). This budget is shared across every agent in the scan; when it "
-                "is reached the whole scan is stopped immediately, and sub-agents are stopped at "
-                f"{reserve_pct}% to reserve the remainder for your final report. "
-                f"{_wrapup_directive(context, stage)}"
-            )
-        else:
-            content = (
-                f"[{_urgency(stage)}] Scan cost budget: ${cost:.2f}/${self._budget.limit:.2f} "
-                f"spent ({pct}%). This budget is shared across every agent in the scan; "
-                f"sub-agents are stopped at {reserve_pct}% to leave the remainder for the root "
-                f"agent's final report. {_wrapup_directive(context, stage)}"
-            )
+        stage, notice = warning
+        content = f"{notice} {_wrapup_directive(context, stage)}"
         input_items.append({"role": "user", "content": content})
 
     async def on_tool_start(
@@ -358,18 +327,8 @@ class ReportUsageHooks(RunHooks[dict[str, Any]]):
             return
 
         ctx = context.context if isinstance(context.context, dict) else {}
-        identity = usage_identity(ctx, agent, self._model, LLM_MODEL_KEY)
-        try:
-            report_state.record_sdk_usage(**identity, usage=response.usage)
-        except Exception:
-            logger.exception("failed to record SDK usage for agent %s", identity["agent_id"])
-
-        # Deferred pauses are checked before the next paid call.
-        if self._budget.policy == "pause" or self._budget.limit is None:
-            return
-        reason = self._budget.stop_reason(
-            report_state.get_total_llm_cost(), ctx.get("parent_id") is None
-        )
+        record_response_usage(report_state, ctx, agent, response, self._model, LLM_MODEL_KEY)
+        reason = self._budget.settle(report_state, ctx.get("parent_id") is None)
         if reason is not None:
             kind, message = reason
             if kind == "pause":

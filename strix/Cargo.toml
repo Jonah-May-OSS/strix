@@ -28,6 +28,7 @@ members = [
     "tools/coverage",
     "config/settings",
     "runtime/status",
+    "runtime/docker_connection",
     "tools/mcp",
     "tools/wait_for_user",
     "report",

@@ -386,6 +386,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "strix-docker-connection"
+version = "0.1.0"
+dependencies = [
+ "pyo3",
+ "pyo3-build-config",
+]
+
+[[package]]
 name = "strix-interface"
 version = "0.1.0"
 dependencies = [

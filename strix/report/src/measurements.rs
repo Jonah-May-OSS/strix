@@ -72,6 +72,41 @@ fn usage_identity<'p>(
     Ok(dict!(py,"agent_id"=>id,"agent_name"=>name,"model"=>model))
 }
 
+/// Failures in optional usage telemetry must not skip the subsequent cost check.
+#[pyfunction]
+fn record_response_usage(
+    state: &Obj<'_>,
+    ctx: &Dict<'_>,
+    agent: &Obj<'_>,
+    response: &Obj<'_>,
+    fallback: &Obj<'_>,
+    model_key: &str,
+) -> PyResult<()> {
+    let py = ctx.py();
+    let args = usage_identity(ctx, agent, fallback, model_key)?;
+    let record = || {
+        args.set_item("usage", response.getattr("usage")?)?;
+        state.call_method("record_sdk_usage", (), Some(&args))
+    };
+    if let Err(err) = record() {
+        if !err.is_instance_of::<pyo3::exceptions::PyException>(py) {
+            return Err(err);
+        }
+        let options = dict!(py,"exc_info"=>err.value(py));
+        py.import("logging")?
+            .call_method1("getLogger", ("strix.core.hooks",))?
+            .call_method(
+                "exception",
+                (
+                    "failed to record SDK usage for agent %s",
+                    field(&args, "agent_id")?,
+                ),
+                Some(&options),
+            )?;
+    }
+    Ok(())
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(begin_timing, m)?)?;
     m.add_function(wrap_pyfunction!(finish_timing, m)?)?;
@@ -79,6 +114,7 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(record_mcp_connections, m)?)?;
     m.add_function(wrap_pyfunction!(persist_mcp_status, m)?)?;
     m.add_function(wrap_pyfunction!(note_exit_reason, m)?)?;
+    m.add_function(wrap_pyfunction!(record_response_usage, m)?)?;
     m.add_function(wrap_pyfunction!(usage_identity, m)?)
 }
 

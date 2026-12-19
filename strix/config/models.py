@@ -5,15 +5,12 @@ from __future__ import annotations
 import contextlib
 import inspect
 import logging
-import os
 import uuid
 from collections.abc import AsyncGenerator
 from typing import TYPE_CHECKING, Any, cast
 
 from agents import (
-    set_default_openai_api,
-    set_default_openai_key,
-    set_tracing_disabled,
+    set_default_openai_api,  # noqa: F401 - SDK callback used by native route selection
 )
 from agents.model_settings import ModelSettings
 from agents.models.interface import Model, ModelProvider
@@ -646,59 +643,14 @@ DEFAULT_MODEL_RETRY = ModelRetrySettings(
 )
 
 
-def configure_sdk_model_defaults(settings: Settings) -> None:
-    """Apply Strix config to SDK-native defaults."""
-    llm = settings.llm
-    set_tracing_disabled(True)
-    from strix.report.state import record_llm_request
-
-    request_log.install()
-    if settings.telemetry.run_record_timings:
-        request_log.register_sink(record_llm_request)
-    if codex.subscription_model(llm.model):
-        return
-    _configure_litellm_compatibility()
-    _configure_attribution(llm.model)
-    if llm.api_key:
-        set_default_openai_key(llm.api_key, use_for_tracing=False)
-        _configure_litellm_default("api_key", llm.api_key)
-        _mirror_api_key_to_provider_env(llm.model, llm.api_key)
-    if llm.api_base:
-        os.environ["OPENAI_BASE_URL"] = llm.api_base
-        _configure_litellm_default("api_base", llm.api_base)
-    configure_sdk_api_route(llm.model or "", settings)
-    _configure_extra_headers(llm)
-
-
-def configure_sdk_api_route(model_name: str, settings: Settings) -> None:
-    """Point SDK-native OpenAI requests for ``model_name`` at Responses or chat completions."""
-    api_type = resolve_api_type(model_name, settings)
-    logger.info("OpenAI API route for %s: %s", model_name, api_type)
-    set_default_openai_api(api_type)
+configure_sdk_model_defaults = config.configure_sdk_model_defaults
+configure_sdk_api_route = config.configure_sdk_api_route
+_mirror_api_key_to_provider_env = config.mirror_api_key_to_provider_env
 
 
 def provider_for_model(model_name: str, settings: Settings) -> StrixProvider:
     """Provider for a second model, which may need the other API from the main model's."""
     return StrixProvider(use_responses=resolve_api_type(model_name, settings) == "responses")
-
-
-def _mirror_api_key_to_provider_env(model_name: str | None, api_key: str) -> None:
-    if not model_name:
-        return
-    import litellm
-
-    name = model_name.strip()
-    for prefix in ("litellm/", "any-llm/"):
-        if name.lower().startswith(prefix):
-            name = name[len(prefix) :]
-            break
-    try:
-        report = litellm.validate_environment(model=name.lower())
-    except Exception:  # noqa: BLE001
-        return
-    for env_key in report.get("missing_keys") or []:
-        if env_key.endswith("_API_KEY"):
-            os.environ.setdefault(env_key, api_key)
 
 
 def _configure_litellm_compatibility() -> None:
@@ -781,13 +733,6 @@ _configure_attribution = config.configure_attribution
 _configure_extra_headers = config.configure_extra_headers
 _merge_litellm_headers = config.merge_litellm_headers
 _register_openai_client_with_headers = config.register_openai_client_with_headers
-
-
-def _configure_litellm_default(name: str, value: str) -> None:
-    """Set LiteLLM's module-level defaults without adding a provider wrapper."""
-    import litellm
-
-    setattr(litellm, name, value)
 
 
 uses_chat_completions_tool_schema = config.uses_chat_completions_tool_schema

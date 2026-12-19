@@ -17,6 +17,7 @@ mod mirror;
 mod notes;
 mod preview;
 mod review_paths;
+mod sessions;
 mod snapshot;
 mod todos;
 mod transactions;
@@ -178,6 +179,7 @@ fn storage(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(snapshot::restore_snapshot, m)?)?;
     m.add_function(wrap_pyfunction!(snapshot::graph_snapshot, m)?)?;
     m.add_function(wrap_pyfunction!(snapshot::status_rows, m)?)?;
+    sessions::register(m)?;
     m.add_function(wrap_pyfunction!(session_connection, m)?)?;
     m.add_function(wrap_pyfunction!(workspace::source_mounts, m)?)?;
     m.add_function(wrap_pyfunction!(workspace::source_directories, m)?)?;
