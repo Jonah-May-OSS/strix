@@ -2,6 +2,8 @@
 use pyo3::{exceptions::PyAttributeError, prelude::*};
 mod config;
 mod failures;
+mod loader;
+mod views;
 
 const EXPORTS: &[(&str, &str)] = &[
     ("CALL_MCP_TOOL", "strix.tools.mcp.registry"),
@@ -77,14 +79,18 @@ fn namespaced_tool_name(connection: &str, tool: &str) -> String {
 fn mcp(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
     let modules = py.import("sys")?.getattr("modules")?;
-    for name in ["naming", "config", "failures"] {
+    for name in ["naming", "config", "failures", "loader"] {
         let full = format!("strix.tools.mcp.{name}");
         let child = PyModule::new(py, &full)?;
         child.setattr("__package__", "strix.tools.mcp")?;
         match name {
             "config" => config::register(&child)?,
             "failures" => failures::register(&child)?,
-            _ => child.add_function(wrap_pyfunction!(namespaced_tool_name, &child)?)?,
+            "loader" => loader::register(&child, m.getattr("config")?.cast::<PyModule>()?)?,
+            _ => {
+                child.add_function(wrap_pyfunction!(views::connection_views, &child)?)?;
+                child.add_function(wrap_pyfunction!(namespaced_tool_name, &child)?)?;
+            }
         }
         modules.set_item(&full, &child)?;
         m.add(name, child)?;

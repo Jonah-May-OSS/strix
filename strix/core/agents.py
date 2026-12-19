@@ -3,18 +3,17 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
-import tempfile
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 
+from strix import storage
 from strix.core.sessions import session_write_lock
 
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from pathlib import Path
 
     from agents.items import TResponseInputItem
     from agents.memory import Session
@@ -735,58 +734,29 @@ class AgentCoordinator:
 
     async def snapshot(self) -> dict[str, Any]:
         async with self._lock:
-            return {
-                "statuses": dict(self.statuses),
-                "parent_of": dict(self.parent_of),
-                "names": dict(self.names),
-                "metadata": {aid: dict(md) for aid, md in self.metadata.items()},
-                "pending_counts": dict(self.pending_counts),
-                "recovery_counts": dict(self.recovery_counts),
-                "idle_resume_counts": dict(self.idle_resume_counts),
-                "wait_kinds": dict(self.wait_kinds),
-                "mailboxes": {
-                    aid: [dict(m) for m in runtime.mailbox]
-                    for aid, runtime in self.runtimes.items()
-                    if runtime.mailbox
-                },
-                "errors": dict(self.errors),
-                "budget_stopped": self._budget_stopped,
-                "reserve_stopped": self._reserve_stopped,
-                "budget_paused": self._budget_paused,
-                "operator_paused": self._operator_paused,
-                "operator_hold": self._operator_hold,
-                "pause_reason": self._pause_reason,
-                "pause_detail": self._pause_detail,
-            }
+            return storage.run_snapshot(self)
 
     async def restore(self, snap: dict[str, Any]) -> None:
         async with self._lock:
-            self.statuses = dict(snap.get("statuses", {}))
-            self.parent_of = dict(snap.get("parent_of", {}))
-            self.names = dict(snap.get("names", {}))
-            self.metadata = {aid: dict(md) for aid, md in snap.get("metadata", {}).items()}
-            self.pending_counts = dict(snap.get("pending_counts", {}))
-            self.errors = dict(snap.get("errors", {}))
-            self.recovery_counts = dict(snap.get("recovery_counts", {}))
-            self.idle_resume_counts = dict(snap.get("idle_resume_counts", {}))
-            self.wait_kinds = dict(snap.get("wait_kinds", {}))
-            mailboxes = snap.get("mailboxes", {})
-            if isinstance(mailboxes, dict):
-                for aid, msgs in mailboxes.items():
-                    if isinstance(msgs, list):
-                        runtime = self.runtimes.setdefault(aid, AgentRuntime())
-                        runtime.mailbox = [dict(m) for m in msgs if isinstance(m, dict)]
-            self._budget_stopped = bool(snap.get("budget_stopped", False))
-            self._reserve_stopped = bool(snap.get("reserve_stopped", False))
-            self._budget_paused = bool(snap.get("budget_paused", False))
-            self._operator_paused = bool(snap.get("operator_paused", False))
-            reason = snap.get("pause_reason")
-            self._pause_reason = reason if isinstance(reason, str) else None
-            detail = snap.get("pause_detail")
-            self._pause_detail = detail if isinstance(detail, str) else None
-            self._operator_hold = bool(
-                snap.get("operator_hold", self._operator_paused and self._pause_reason is None)
-            )
+            data = storage.decode_snapshot(snap)
+            self.statuses = data["statuses"]
+            self.parent_of = data["parent_of"]
+            self.names = data["names"]
+            self.metadata = data["metadata"]
+            self.pending_counts = data["pending_counts"]
+            self.errors = data["errors"]
+            self.recovery_counts = data["recovery_counts"]
+            self.idle_resume_counts = data["idle_resume_counts"]
+            self.wait_kinds = data["wait_kinds"]
+            for aid, messages in data["mailboxes"].items():
+                self.runtimes.setdefault(aid, AgentRuntime()).mailbox = messages
+            self._budget_stopped = data["budget_stopped"]
+            self._reserve_stopped = data["reserve_stopped"]
+            self._budget_paused = data["budget_paused"]
+            self._operator_paused = data["operator_paused"]
+            self._pause_reason = data["pause_reason"]
+            self._pause_detail = data["pause_detail"]
+            self._operator_hold = data["operator_hold"]
             for aid in self.statuses:
                 self.runtimes.setdefault(aid, AgentRuntime())
 
@@ -796,19 +766,7 @@ class AgentCoordinator:
             return
         try:
             data = await self.snapshot()
-            payload = json.dumps(data, ensure_ascii=False, default=str)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.NamedTemporaryFile(
-                mode="w",
-                encoding="utf-8",
-                dir=str(path.parent),
-                prefix=f".{path.name}.",
-                suffix=".tmp",
-                delete=False,
-            ) as tmp:
-                tmp.write(payload)
-                tmp_path = Path(tmp.name)
-            tmp_path.replace(path)
+            storage.save_records(path, data)
         except Exception:
             logger.exception("coordinator snapshot to %s failed", path)
 

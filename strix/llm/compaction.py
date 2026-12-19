@@ -91,63 +91,21 @@ The concrete next step(s) the agent intended to take.
 Files/notes/reports created or modified and their purpose."""
 
 
-def _is_tool_call(item: Any) -> bool:
-    return isinstance(item, dict) and item.get("type") == "function_call"
-
-
-def _is_tool_output(item: Any) -> bool:
-    return isinstance(item, dict) and item.get("type") == "function_call_output"
-
-
-def _open_calls_at(items: list[Any]) -> list[int]:
-    """Prefix count of tool calls still awaiting their result at each index;
-    a split is only safe where this is zero."""
-    balance = [0] * (len(items) + 1)
-    for i, item in enumerate(items):
-        delta = 1 if _is_tool_call(item) else -1 if _is_tool_output(item) else 0
-        balance[i + 1] = max(0, balance[i] + delta)
-    return balance
+_is_tool_call = context_budget._is_tool_call
+_is_tool_output = context_budget._is_tool_output
+_open_calls_at = context_budget._open_calls_at
 
 
 def _select_split(model: str, items: list[Any], keep_tokens: int) -> int:
-    """Index where the kept-verbatim recent tail begins: walk newest→oldest to
-    ``keep_tokens``, then snap to a point with no tool call left open."""
-    total = 0
-    split = len(items)
-    for i in range(len(items) - 1, -1, -1):
-        total += count_tokens(model, _serialize_item(items[i]))
-        if total > keep_tokens:
-            break
-        split = i
-    open_calls = _open_calls_at(items)
-    while split > 0 and open_calls[split] != 0:
-        split -= 1
-    return split
+    return context_budget.transcript_split(model, items, keep_tokens, count_tokens)
 
 
 def _previous_summary(head: list[Any]) -> str | None:
-    for item in head:
-        if isinstance(item, dict) and item.get("role") == "user":
-            text = _content_text(item.get("content"))
-            if text.startswith(_CHECKPOINT_TAG):
-                return text
-    return None
+    return context_budget.first_tagged_message(head, _CHECKPOINT_TAG)
 
 
 def _fit_to_tokens(model: str, text: str, max_tokens: int) -> str:
-    """Head+tail-truncate ``text`` to ``max_tokens``, keeping start and end."""
-    if count_tokens(model, text) <= max_tokens:
-        return text
-    # Rough char budget (~4x tokens), then tighten by real token count.
-    budget_chars = max_tokens * 4
-    head_chars = budget_chars // 2
-    tail_chars = budget_chars - head_chars
-    candidate = text[:head_chars] + _HEAD_TRUNCATED_MARKER + text[len(text) - tail_chars :]
-    while count_tokens(model, candidate) > max_tokens and (head_chars > 0 or tail_chars > 0):
-        head_chars = int(head_chars * 0.8)
-        tail_chars = int(tail_chars * 0.8)
-        candidate = text[:head_chars] + _HEAD_TRUNCATED_MARKER + text[len(text) - tail_chars :]
-    return candidate
+    return context_budget.fit_text(model, text, max_tokens, _HEAD_TRUNCATED_MARKER, count_tokens)
 
 
 def _summary_output_tokens(model: str) -> int:

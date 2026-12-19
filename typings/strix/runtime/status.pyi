@@ -1,3 +1,6 @@
 from collections.abc import Callable
 
 type StatusSink = Callable[[str], None]
+
+def root_cause(exc: BaseException) -> BaseException: ...
+def error_detail(cause: BaseException) -> str: ...

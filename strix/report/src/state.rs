@@ -9,6 +9,7 @@ pyo3::create_exception!(state, ReportRollbackError, PyRuntimeError);
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
     m.add_class::<ReportState>()?;
+    measurements::register(m)?;
     m.add("ReportRollbackError", py.get_type::<ReportRollbackError>())?;
     m.add("_global_report_state", py.None())?;
     m.add("publish_run", module(py, "writer")?.getattr("publish_run")?)?;

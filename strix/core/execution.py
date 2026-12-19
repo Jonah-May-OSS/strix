@@ -47,6 +47,7 @@ from strix.core.sessions import (
 from strix.llm import request_log
 from strix.llm.compaction import is_context_overflow, maybe_compact
 from strix.skills import skill_turn_limit
+from strix.telemetry.diagnostics import final_output_preview as _final_output_preview
 
 
 if TYPE_CHECKING:
@@ -1030,16 +1031,6 @@ def _said_to_user(result: RunResultBase | None) -> bool:
         if isinstance(item, MessageOutputItem) and ItemHelpers.text_message_output(item).strip():
             return True
     return False
-
-
-def _final_output_preview(result: RunResultBase | None) -> str:
-    final_output = getattr(result, "final_output", None)
-    if final_output is None:
-        return "<none>"
-    text = str(final_output).replace("\n", " ").strip()
-    if not text:
-        return "<empty>"
-    return text[:300]
 
 
 async def _append_tool_required_message(

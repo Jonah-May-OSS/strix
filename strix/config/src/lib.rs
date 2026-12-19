@@ -3,6 +3,7 @@ use pyo3::{exceptions::PyAttributeError, prelude::*, types::PyList};
 
 mod budget;
 mod catalog;
+mod documents;
 mod history;
 mod model_names;
 mod validation;
@@ -52,6 +53,7 @@ fn config(m: &Bound<'_, PyModule>) -> PyResult<()> {
     history::register(m)?;
     budget::register(m)?;
     catalog::register(m)?;
+    documents::register(m)?;
     let mut names = MODELS.to_vec();
     names.extend(FUNCTIONS);
     m.setattr("__all__", PyList::new(m.py(), names)?)

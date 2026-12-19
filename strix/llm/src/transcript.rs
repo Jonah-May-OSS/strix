@@ -161,6 +161,12 @@ fn _extract_text(response: &Obj<'_>) -> PyResult<String> {
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(_is_tool_call, m)?)?;
+    m.add_function(wrap_pyfunction!(_is_tool_output, m)?)?;
+    m.add_function(wrap_pyfunction!(_open_calls_at, m)?)?;
+    m.add_function(wrap_pyfunction!(transcript_split, m)?)?;
+    m.add_function(wrap_pyfunction!(first_tagged_message, m)?)?;
+    m.add_function(wrap_pyfunction!(fit_text, m)?)?;
     m.add_function(wrap_pyfunction!(is_context_overflow, m)?)?;
     m.add_function(wrap_pyfunction!(_content_text, m)?)?;
     m.add_function(wrap_pyfunction!(_serialize_item, m)?)?;
@@ -173,4 +179,133 @@ fn truncation_counts_characters_not_bytes() {
     let text = "🦉".repeat(OUTPUT_LIMIT);
     assert_eq!(bounded(text.clone()), text);
     assert_eq!(bounded(format!("{text}x")), format!("{text}\n[truncated]"));
+}
+
+// Prefix counts include the boundary before the first message. An orphaned
+// output in imported history must never produce a negative count.
+fn kind(item: &Obj<'_>, name: &str) -> PyResult<bool> {
+    let Ok(row) = item.cast::<PyDict>() else {
+        return Ok(false);
+    };
+    row.call_method1("get", ("type",))?.eq(name)
+}
+
+#[pyfunction]
+fn _is_tool_call(item: &Obj<'_>) -> PyResult<bool> {
+    kind(item, "function_call")
+}
+
+#[pyfunction]
+fn _is_tool_output(item: &Obj<'_>) -> PyResult<bool> {
+    kind(item, "function_call_output")
+}
+
+#[pyfunction]
+fn _open_calls_at(items: &Bound<'_, PyList>) -> PyResult<Vec<usize>> {
+    let mut counts = Vec::with_capacity(items.len() + 1);
+    let mut open = 0usize;
+    counts.push(open);
+    for item in items.iter() {
+        if _is_tool_call(&item)? {
+            open += 1;
+        } else if _is_tool_output(&item)? {
+            open = open.saturating_sub(1);
+        }
+        counts.push(open);
+    }
+    Ok(counts)
+}
+
+#[pyfunction]
+fn transcript_split(
+    model: &str,
+    items: &Bound<'_, PyList>,
+    keep_tokens: i64,
+    measure: &Obj<'_>,
+) -> PyResult<usize> {
+    let mut total = 0i64;
+    let mut boundary = items.len();
+    for i in (0..items.len()).rev() {
+        let text = _serialize_item(&items.get_item(i)?)?;
+        total = total.saturating_add(measure.call1((model, text))?.extract::<i64>()?);
+        if total > keep_tokens {
+            break;
+        }
+        boundary = i;
+    }
+    let counts = _open_calls_at(items)?;
+    while boundary > 0 && counts.get(boundary).is_some_and(|&n| n != 0) {
+        boundary -= 1;
+    }
+    Ok(boundary)
+}
+
+#[pyfunction]
+fn first_tagged_message(head: &Bound<'_, PyList>, tag: &str) -> PyResult<Option<String>> {
+    for item in head.iter() {
+        let Ok(row) = item.cast::<PyDict>() else {
+            continue;
+        };
+        if row.call_method1("get", ("role",))?.eq("user")? {
+            let text = _content_text(&row.call_method1("get", ("content",))?)?;
+            if text.starts_with(tag) {
+                return Ok(Some(text));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Keep equal Unicode character counts at both ends. Measure the full
+/// candidate including the omission notice on every iteration.
+#[pyfunction]
+fn fit_text<'p>(
+    model: &str,
+    text: &Bound<'p, PyString>,
+    max_tokens: isize,
+    marker: &str,
+    measure: &Obj<'p>,
+) -> PyResult<Obj<'p>> {
+    use pyo3::types::PySlice;
+    let fits = |s: &Obj<'_>| -> PyResult<bool> {
+        Ok(measure.call1((model, s))?.extract::<isize>()? <= max_tokens)
+    };
+    if fits(text)? {
+        return Ok(text.clone().into_any());
+    }
+    let len = text.len()? as isize;
+    let mut keep = max_tokens.saturating_mul(2);
+    loop {
+        let left = text.get_item(PySlice::new(text.py(), 0, keep, 1))?;
+        let right = text.get_item(PySlice::new(text.py(), len.saturating_sub(keep), len, 1))?;
+        let value = left.add(marker)?.add(right)?;
+        if fits(&value)? || keep <= 0 {
+            return Ok(value);
+        }
+        keep = (keep as f64 * 0.8) as isize;
+    }
+}
+
+#[test]
+fn imported_transcripts_keep_parallel_pairs_together() -> PyResult<()> {
+    Python::attach(|py| {
+        let rows = PyList::empty(py);
+        for ty in [
+            "function_call_output",
+            "function_call",
+            "function_call",
+            "function_call_output",
+            "function_call_output",
+        ] {
+            let row = PyDict::new(py);
+            row.set_item("type", ty)?;
+            rows.append(row)?;
+        }
+        assert_eq!(_open_calls_at(&rows)?, [0, 0, 1, 2, 1, 0]);
+        let one = py.import("itertools")?.call_method1("repeat", (1,))?;
+        let count = py.import("unittest.mock")?.getattr("Mock")?.call0()?;
+        count.setattr("side_effect", one)?;
+        assert_eq!(transcript_split("sample", &rows, 2, &count)?, 1);
+        Ok(())
+    })
 }

@@ -129,7 +129,7 @@ pub(super) fn _request_timing<'p>(
 }
 
 #[pyfunction]
-fn _openrouter_error_type<'p>(error: &Obj<'p>) -> PyResult<Option<Obj<'p>>> {
+pub(super) fn _openrouter_error_type<'p>(error: &Obj<'p>) -> PyResult<Option<Obj<'p>>> {
     let Ok(row) = error.cast::<PyDict>() else {
         return Ok(None);
     };

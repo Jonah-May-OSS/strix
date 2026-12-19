@@ -20,7 +20,9 @@ macro_rules! dict {
 
 mod coverage;
 mod dedupe;
+mod measurements;
 mod metadata;
+mod objects;
 mod pricing;
 mod state;
 mod usage;

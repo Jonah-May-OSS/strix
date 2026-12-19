@@ -10,6 +10,45 @@ fn log_failure(logger: &Obj<'_>, message: &str, path: &Obj<'_>, err: PyErr) -> P
     Ok(())
 }
 
+/// Inventory snapshots are untrusted. Restore only issued identifiers and
+/// never honor a claim of privileged provenance from the JSON file.
+#[pyfunction]
+pub(super) fn restore_inventory(
+    records: &Dict<'_>,
+    path: &Obj<'_>,
+    logger: &Obj<'_>,
+) -> PyResult<()> {
+    let py = records.py();
+    records.clear();
+    let data = match load_records(py, path.extract()?, false) {
+        Ok(None) => return Ok(()),
+        Ok(Some(data)) => data,
+        Err(err) => {
+            if !err.is_instance_of::<PyOSError>(py)
+                && !err
+                    .value(py)
+                    .is_instance(&py.import("json")?.getattr("JSONDecodeError")?)?
+            {
+                return Err(err);
+            }
+            return log_failure(
+                logger,
+                "test_objects.json at %s is unreadable; starting empty",
+                path,
+                err,
+            );
+        }
+    };
+    let issued = py.import("re")?.call_method1("compile", ("[0-9@]",))?;
+    for (key, value) in data.iter() {
+        if !issued.call_method1("search", (&key,))?.is_none() {
+            value.set_item("source", "agent")?;
+            records.set_item(key, value)?;
+        }
+    }
+    Ok(())
+}
+
 #[pyfunction(signature=(records,path,logger,*,grouped=false))]
 pub(super) fn restore_records(
     records: &Dict<'_>,
@@ -94,11 +133,15 @@ pub(super) fn persist_records(
         .into_owned();
     if let Err(err) = save_records(target, records) {
         let py = records.py();
-        let message = if name == "threat_models" {
+        let message = if matches!(name.as_str(), "threat_models" | "test_objects") {
             if !err.is_instance_of::<PyOSError>(py) {
                 return Err(err);
             }
-            "threat model mirror to %s failed".into()
+            if name == "test_objects" {
+                "test objects persist to %s failed".into()
+            } else {
+                "threat model mirror to %s failed".into()
+            }
         } else {
             if !err.is_instance_of::<PyException>(py) {
                 return Err(err);

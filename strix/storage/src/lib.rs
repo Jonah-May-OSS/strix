@@ -15,6 +15,7 @@ mod ledger;
 mod mirror;
 mod notes;
 mod preview;
+mod snapshot;
 mod todos;
 mod views;
 
@@ -99,9 +100,12 @@ fn storage(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(load_records, m)?)?;
     m.add_function(wrap_pyfunction!(save_records, m)?)?;
     m.add_function(wrap_pyfunction!(approval::approval_summary, m)?)?;
+    m.add_function(wrap_pyfunction!(snapshot::run_snapshot, m)?)?;
+    m.add_function(wrap_pyfunction!(snapshot::decode_snapshot, m)?)?;
     images::register(m)?;
     ledger::register(m)?;
     notes::register(m)?;
+    m.add_function(wrap_pyfunction!(mirror::restore_inventory, m)?)?;
     m.add_function(wrap_pyfunction!(mirror::restore_records, m)?)?;
     m.add_function(wrap_pyfunction!(mirror::persist_records, m)?)?;
     todos::register(m)?;
