@@ -393,6 +393,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "strix-llm"
+version = "0.1.0"
+dependencies = [
+ "pyo3",
+ "pyo3-build-config",
+]
+
+[[package]]
 name = "strix-loader"
 version = "0.1.0"
 dependencies = [
@@ -414,6 +422,14 @@ dependencies = [
 
 [[package]]
 name = "strix-native"
+version = "0.1.0"
+dependencies = [
+ "pyo3",
+ "pyo3-build-config",
+]
+
+[[package]]
+name = "strix-nullish"
 version = "0.1.0"
 dependencies = [
  "pyo3",

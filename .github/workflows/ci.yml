@@ -149,6 +149,8 @@ jobs:
           assert not any(n.startswith("strix/") and n.endswith((".rs", "Cargo.lock", "Cargo.toml", "/.gitignore")) for n in names)
           for module in ("protocol", "projection", "live_view"):
               assert f"strix/interface/tui/backend/{module}.py" not in names
+          assert "strix/llm/context_budget.py" not in names
+          assert "strix/llm/provider_errors.py" not in names
           assert "strix/bin/DEJAVU-LICENSE.txt" in names, names
           assert not any(name.startswith("strix/interface/viewer/static/") for name in names)
           assert not any(name.startswith("strix/interface/viewer/frontend/") for name in names)
@@ -177,7 +179,14 @@ jobs:
           from strix.config import loader
           from strix.core import paths
           from strix.utils import local_policy, resource_paths
-          for module in (loader, paths, local_policy, resource_paths):
+          from strix import llm
+          from strix.llm.context_budget import count_tokens
+          from strix.llm.provider_errors import classify_provider_failure
+          from strix.tools import nullish
+          assert count_tokens("sample", "") == 0
+          assert classify_provider_failure(ValueError("out of credits")) == "provider_quota"
+          assert nullish.clean_optional(" None ") is None
+          for module in (llm, nullish, loader, paths, local_policy, resource_paths):
               assert module.__file__.endswith(".abi3.so")
           from strix.interface import resume_picker, tui
           from strix.interface.tui import approval_history, backend, live_view

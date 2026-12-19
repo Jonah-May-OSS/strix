@@ -173,7 +173,31 @@ disallow_untyped_decorators = false
 # ============================================================================
 
 [tool.ruff]
-namespace-packages = ["strix/config", "strix/interface", "strix/interface/viewer", "strix/interface/tui", "strix/interface/tui/backend"]
+namespace-packages = [
+    "strix/agents",
+    "strix/config",
+    "strix/core",
+    "strix/interface",
+    "strix/interface/tui",
+    "strix/interface/tui/backend",
+    "strix/interface/viewer",
+    "strix/llm",
+    "strix/runtime",
+    "strix/tools",
+    "strix/tools/agents_graph",
+    "strix/tools/coverage",
+    "strix/tools/finish",
+    "strix/tools/load_skill",
+    "strix/tools/notes",
+    "strix/tools/proxy",
+    "strix/tools/reporting",
+    "strix/tools/test_objects",
+    "strix/tools/thinking",
+    "strix/tools/threat_model",
+    "strix/tools/todo",
+    "strix/tools/web_search",
+    "strix/utils",
+]
 target-version = "py312"
 line-length = 100
 extend-exclude = [

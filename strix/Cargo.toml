@@ -3,6 +3,8 @@ resolver = "2"
 members = [
     "report",
     "telemetry",
+    "llm",
+    "tools/nullish",
     "interface/terminal_text",
     "interface",
     "interface/viewer",
