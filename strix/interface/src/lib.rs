@@ -5,6 +5,9 @@ use pyo3::{
     types::{PyDict, PyList},
 };
 
+#[path = "../../await_sdk.rs"]
+mod await_sdk;
+mod interactive;
 #[path = "../../../reporting/src/local/links.rs"]
 mod links;
 mod notices;
@@ -15,7 +18,9 @@ mod cloud_display;
 mod cloud_output;
 mod cloud_policy;
 mod display;
+mod environment;
 mod file_identity;
+mod options;
 mod panels;
 mod source_privacy;
 
@@ -143,19 +148,26 @@ fn run_offline(py: Python<'_>, argv: &Bound<'_, PyList>) -> PyResult<Option<i32>
 
 #[pyfunction]
 fn main(py: Python<'_>) -> PyResult<()> {
-    py.import("strix.interface.entrypoint")?
-        .call_method0("main")?;
+    let sys = py.import("sys")?;
+    let argv = sys.getattr("argv")?;
+    if let Some(code) = run_offline(py, argv.cast()?)? {
+        return Err(pyo3::exceptions::PySystemExit::new_err(code));
+    }
+    py.import("strix.interface.main")?.call_method0("main")?;
     Ok(())
 }
 
 #[pymodule(gil_used = true)]
 fn interface(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
+    interactive::register(m)?;
     notices::register(m)?;
     display::register(m)?;
+    environment::register(m)?;
     cloud_policy::register(m)?;
     m.add_function(wrap_pyfunction!(run_offline, m)?)?;
     m.add_function(wrap_pyfunction!(main, m)?)?;
+    m.add("_dispatch_cli", m.getattr("main")?)?;
     m.add("__all__", ["main"])?;
     m.add_function(wrap_pyfunction!(run_view, m)?)?;
     m.add_function(wrap_pyfunction!(force_utf8_streams, m)?)?;

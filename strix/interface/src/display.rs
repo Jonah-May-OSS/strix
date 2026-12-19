@@ -179,6 +179,7 @@ pub fn register(parent: &Module<'_>) -> PyResult<()> {
     let py = parent.py();
     let m = PyModule::new(py, "strix.interface.display")?;
     crate::panels::register(&m)?;
+    crate::options::register(&m)?;
     crate::cloud_display::register(&m)?;
     py.import("sys")?
         .getattr("modules")?
@@ -199,7 +200,9 @@ pub fn register(parent: &Module<'_>) -> PyResult<()> {
         _effort_fraction,
         update_layer_status,
         process_pull_line,
-        _slugify_for_run_name
+        _slugify_for_run_name,
+        generate_run_name,
+        _derive_target_label_for_run_name
     )
 }
 
@@ -286,4 +289,126 @@ fn get_upgrade_command<'p>(py: Python<'p>, method: Option<&str>) -> PyResult<Obj
         Some(v) => commands.get_item(v),
         None => commands.get_item(plan.get_item(0)?),
     }
+}
+
+// Display labels only. Keep the input records unchanged.
+fn label_for_path(value: &Obj<'_>, part: &str) -> PyResult<String> {
+    let py = value.py();
+    match py
+        .import("pathlib")?
+        .call_method1("Path", (value,))
+        .and_then(|v| v.getattr(part))
+    {
+        Ok(label) if label.is_truthy()? => text(&label),
+        Err(err) if !err.is_instance_of::<PyException>(py) => Err(err),
+        _ => text(value),
+    }
+}
+
+#[pyfunction(signature=(targets_info))]
+fn _derive_target_label_for_run_name(targets_info: Option<&Obj<'_>>) -> PyResult<String> {
+    let Some(rows) = targets_info else {
+        return Ok("pentest".into());
+    };
+    if !rows.is_truthy()? {
+        return Ok("pentest".into());
+    }
+    let py = rows.py();
+    let first = rows.get_item(0)?;
+    let details = get(&first, "details")?;
+    let original = field(&first, "original")?;
+    let detail = |key: &str| -> PyResult<Obj<'_>> {
+        if details.is_truthy()? {
+            details.call_method1("get", (key, &original))
+        } else {
+            Ok(PyString::new(py, &original).into_any())
+        }
+    };
+    match field(&first, "type")?.as_str() {
+        "web_application" => {
+            let url = detail("target_url")?;
+            match py.import("urllib.parse")?.call_method1("urlparse", (&url,)) {
+                Ok(parsed) => {
+                    for key in ["netloc", "path"] {
+                        let label = parsed.getattr(key)?;
+                        if label.is_truthy()? {
+                            return text(&label);
+                        }
+                    }
+                }
+                Err(e) if e.is_instance_of::<PyException>(py) => (),
+                Err(e) => return Err(e),
+            }
+            text(&url)
+        }
+        "repository" => {
+            let repo = detail("target_repo")?;
+            let parsed = py
+                .import("urllib.parse")?
+                .call_method1("urlparse", (&repo,))?;
+            let path = parsed.getattr("path")?;
+            let path = if path.is_truthy()? {
+                text(&path)?
+            } else {
+                text(&repo)?
+            };
+            let name = path
+                .trim_end_matches('/')
+                .rsplit('/')
+                .next()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&path);
+            Ok(name.strip_suffix(".git").unwrap_or(name).into())
+        }
+        "local_code" => label_for_path(&detail("target_path")?, "name"),
+        "ip_address" => {
+            let ip = detail("target_ip")?;
+            if ip.is_truthy()? {
+                text(&ip)
+            } else {
+                Ok(original)
+            }
+        }
+        "api_spec" if details.is_truthy()? && get(&details, "source")?.eq("postman_api")? => {
+            Ok("postman-collection".into())
+        }
+        "api_spec" => label_for_path(&detail("target_spec")?, "stem"),
+        _ if original.is_empty() => Ok("pentest".into()),
+        _ => Ok(original),
+    }
+}
+
+#[pyfunction(signature=(targets_info=None))]
+fn generate_run_name(py: Python<'_>, targets_info: Option<&Obj<'_>>) -> PyResult<String> {
+    let label = _derive_target_label_for_run_name(targets_info)?;
+    let slug = _slugify_for_run_name(&label, 32);
+    let suffix = py.import("secrets")?.call_method1("token_hex", (2,))?;
+    Ok(format!("{slug}_{suffix}"))
+}
+
+#[test]
+fn report_names_use_first_display_label() -> PyResult<()> {
+    Python::attach(|py| {
+        assert_eq!(_derive_target_label_for_run_name(None)?, "pentest");
+        for (kind, source, label) in [
+            (
+                "repository",
+                "https://example.invalid/team/sample.git/",
+                "sample",
+            ),
+            ("api_spec", "folder/sample.json", "sample"),
+            (
+                "web_application",
+                "https://example.invalid:443/demo",
+                "example.invalid:443",
+            ),
+            ("local_code", "folder/test", "test"),
+            ("ip_address", "192.0.2.1", "192.0.2.1"),
+        ] {
+            let row = kw!(py,"type"=>kind,"original"=>source);
+            let rows = PyList::new(py, [row])?;
+            assert_eq!(_derive_target_label_for_run_name(Some(&rows))?, label);
+        }
+        Ok(())
+    })
 }

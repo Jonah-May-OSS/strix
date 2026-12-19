@@ -28,6 +28,7 @@ members = [
     "tools/reporting",
     "tools/finish",
     "core/sessions",
+    "tools/output_store",
     "tools/notes",
     "tools/todo",
     "tools/coverage",

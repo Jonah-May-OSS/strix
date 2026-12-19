@@ -555,3 +555,18 @@ fn rich_panels_keep_user_content_literal() -> PyResult<()> {
         Ok(())
     })
 }
+
+pub(super) fn docker_connection_panel<'p>(exc: &Obj<'p>) -> PyResult<Obj<'p>> {
+    let body = blank(exc.py())?;
+    let endpoint = exc.getattr("endpoint")?.getattr("label")?;
+    append(&body, "DOCKER NOT AVAILABLE", "bold red")?;
+    append(&body, "\n\n", "white")?;
+    append(
+        &body,
+        &format!("Cannot connect to Docker at {endpoint}.\n"),
+        "white",
+    )?;
+    append(&body, &format!("{}\n\n", exc.getattr("detail")?), "dim red")?;
+    append(&body,"Make sure Docker is running. If `docker info` works in this shell, strix uses the same daemon. Otherwise set DOCKER_HOST.\n","white")?;
+    panel(&body, TITLE, "red")
+}

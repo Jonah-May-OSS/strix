@@ -3,10 +3,8 @@ import json
 import logging
 import os
 import re
-import secrets
 import shutil
 import subprocess
-import sys
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -15,11 +13,9 @@ from urllib.parse import parse_qs, urlparse
 
 import requests
 from rich.console import Console
-from rich.panel import Panel
-from rich.text import Text
 
-from strix.interface import display, terminal_text
-from strix.telemetry import report_error
+from strix.interface import display, environment, terminal_text
+from strix.telemetry import report_error  # noqa: F401 - native Docker diagnostics
 from strix.utils.api_spec import detect_spec_format
 
 
@@ -37,61 +33,8 @@ build_final_stats_text = terminal_text.build_final_stats_text
 build_live_stats_text = terminal_text.build_live_stats_text
 
 
-def _derive_target_label_for_run_name(targets_info: list[dict[str, Any]] | None) -> str:  # noqa: PLR0911
-    if not targets_info:
-        return "pentest"
-
-    first = targets_info[0]
-    target_type = first.get("type")
-    details = first.get("details", {}) or {}
-    original = first.get("original", "") or ""
-
-    if target_type == "web_application":
-        url = details.get("target_url", original)
-        try:
-            parsed = urlparse(url)
-            return str(parsed.netloc or parsed.path or url)
-        except Exception:
-            return str(url)
-
-    if target_type == "repository":
-        repo = details.get("target_repo", original)
-        parsed = urlparse(repo)
-        path = parsed.path or repo
-        name = path.rstrip("/").split("/")[-1] or path
-        if name.endswith(".git"):
-            name = name[:-4]
-        return str(name)
-
-    if target_type == "local_code":
-        path_str = details.get("target_path", original)
-        try:
-            return str(Path(path_str).name or path_str)
-        except Exception:
-            return str(path_str)
-
-    if target_type == "ip_address":
-        return str(details.get("target_ip", original) or original)
-
-    if target_type == "api_spec":
-        if details.get("source") == "postman_api":
-            return "postman-collection"
-        spec_path = details.get("target_spec", original)
-        try:
-            return str(Path(spec_path).stem or spec_path)
-        except Exception:
-            return str(spec_path)
-
-    return str(original or "pentest")
-
-
-def generate_run_name(targets_info: list[dict[str, Any]] | None = None) -> str:
-    base_label = _derive_target_label_for_run_name(targets_info)
-    slug = _slugify_for_run_name(base_label)
-
-    random_suffix = secrets.token_hex(2)
-
-    return f"{slug}_{random_suffix}"
+_derive_target_label_for_run_name = display._derive_target_label_for_run_name
+generate_run_name = display.generate_run_name
 
 
 _SUPPORTED_SCOPE_MODES = {"auto", "diff", "full"}
@@ -1166,75 +1109,9 @@ def clone_repository(repo_url: str, run_name: str, dest_name: str | None = None)
         ) from e
 
 
-def check_docker_connection() -> Any:
-    from strix.runtime.docker_connection import DockerConnectionError, connect_docker
-
-    try:
-        return connect_docker()
-    except DockerConnectionError as exc:
-        report_error("docker_unavailable", exc.cause)
-        console = Console()
-        error_text = Text()
-        error_text.append("DOCKER NOT AVAILABLE", style="bold red")
-        error_text.append("\n\n", style="white")
-        error_text.append(f"Cannot connect to Docker at {exc.endpoint.label}.\n", style="white")
-        error_text.append(f"{exc.detail}\n\n", style="dim red")
-        error_text.append(
-            "Make sure Docker is running. If `docker info` works in this shell, strix uses "
-            "the same daemon. Otherwise set DOCKER_HOST.\n",
-            style="white",
-        )
-
-        panel = Panel(
-            error_text,
-            title="[bold white]STRIX",
-            title_align="left",
-            border_style="red",
-            padding=(1, 2),
-        )
-        console.print("\n", panel, "\n")
-        sys.exit(1)
-
-
-def image_exists(client: Any, image_name: str) -> bool:
-    from docker.errors import ImageNotFound
-
-    try:
-        client.images.get(image_name)
-    except ImageNotFound:
-        return False
-    else:
-        return True
-
-
-def validate_config_file(config_path: str) -> Path:
-    console = Console()
-    path = Path(config_path)
-
-    if not path.exists():
-        console.print(f"[bold red]Error:[/] Config file not found: {config_path}")
-        sys.exit(1)
-
-    if path.suffix != ".json":
-        console.print("[bold red]Error:[/] Config file must be a .json file")
-        sys.exit(1)
-
-    try:
-        with path.open("r", encoding="utf-8") as f:
-            data = json.load(f)
-    except json.JSONDecodeError as e:
-        console.print(f"[bold red]Error:[/] Invalid JSON in config file: {e}")
-        sys.exit(1)
-
-    if not isinstance(data, dict):
-        console.print("[bold red]Error:[/] Config file must contain a JSON object")
-        sys.exit(1)
-
-    if "env" not in data or not isinstance(data.get("env"), dict):
-        console.print("[bold red]Error:[/] Config file must have an 'env' object")
-        sys.exit(1)
-
-    return path
+check_docker_connection = environment.check_docker_connection
+image_exists = environment.image_exists
+validate_config_file = display.validate_config_file
 
 
 # --- Workspace files -------------------------------------------------------

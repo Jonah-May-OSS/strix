@@ -272,8 +272,84 @@ fn serve_asset(handler: &Obj<'_>, state: &Obj<'_>, path: &str, query: &Obj<'_>) 
     finish_body(handler, &content)
 }
 
+fn get_request(handler: &Obj<'_>, parts: &Obj<'_>, path: &str) -> PyResult<()> {
+    let py = handler.py();
+    let state = handler.getattr("_viewer_state")?;
+    if path == "/api/capabilities" {
+        let payload = PyDict::new(py);
+        payload.set_item("can_steer", !state.getattr("steer_handler")?.is_none())?;
+        return send_json(handler, 200, &payload, None);
+    }
+    let is_api = path.starts_with("/api/");
+    let query = py
+        .import("urllib.parse")?
+        .call_method1("parse_qs", (parts.getattr("query")?, !is_api))?;
+    if is_api {
+        api(handler, &state, path, &query)
+    } else {
+        serve_asset(handler, &state, path, &query)
+    }
+}
+
 #[pymethods]
 impl ReportHandler {
+    #[pyo3(name = "do_GET")]
+    fn do_get(slf: &Bound<'_, Self>) -> PyResult<()> {
+        use pyo3::exceptions::{
+            PyBrokenPipeError, PyConnectionAbortedError, PyConnectionResetError,
+        };
+        let py = slf.py();
+        let parts = py
+            .import("urllib.parse")?
+            .call_method1("urlsplit", (slf.getattr("path")?,))?;
+        let path = parts.getattr("path")?.extract::<String>()?;
+        let Err(err) = get_request(slf, &parts, &path) else {
+            return Ok(());
+        };
+        let logger = py
+            .import("strix.interface.viewer.server")?
+            .getattr("logger")?;
+        if err.is_instance_of::<PyBrokenPipeError>(py)
+            || err.is_instance_of::<PyConnectionAbortedError>(py)
+            || err.is_instance_of::<PyConnectionResetError>(py)
+        {
+            logger.call_method1("debug", ("viewer client disconnected during %s", path))?;
+            return Ok(());
+        }
+        if !err.is_instance_of::<PyException>(py) {
+            return Err(err);
+        }
+        let opts = PyDict::new(py);
+        opts.set_item("exc_info", err.value(py))?;
+        logger.call_method(
+            "exception",
+            ("viewer request failed: %s", path),
+            Some(&opts),
+        )?;
+        error(slf, 500, "internal error")
+    }
+
+    fn _approval_status(slf: &Bound<'_, Self>, run_dir: &Obj<'_>, current: bool) -> PyResult<()> {
+        let py = slf.py();
+        let state = slf.getattr("_viewer_state")?;
+        let callback = state.getattr("approval_state")?;
+        let payload = PyDict::new(py);
+        payload.set_item("pending", PyList::empty(py))?;
+        payload.set_item("can_decide", false)?;
+        if current
+            && !callback.is_none()
+            && !state.getattr("approval_decide")?.is_none()
+            && state
+                .getattr("reader")?
+                .call_method1("running", (run_dir,))?
+                .is_truthy()?
+            && callback.is_truthy()?
+        {
+            payload.call_method1("update", (callback.call0()?,))?;
+        }
+        send_json(slf, 200, &payload, None)
+    }
+
     #[new]
     #[pyo3(signature=(*_args, **_kwargs))]
     fn new(_args: &Bound<'_, PyTuple>, _kwargs: Option<&Bound<'_, PyDict>>) -> Self {

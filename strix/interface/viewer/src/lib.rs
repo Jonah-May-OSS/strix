@@ -1,20 +1,10 @@
 //! Host the saved-run viewer. Only the local worker reads the report.
 use pyo3::{
-    exceptions::{
-        PyAttributeError, PyException, PyKeyError, PyKeyboardInterrupt, PyOSError, PyValueError,
-    },
+    exceptions::{PyException, PyKeyError, PyKeyboardInterrupt, PyOSError, PyValueError},
     prelude::*,
     types::{PyBytes, PyDict, PyList},
 };
 type Obj<'p> = Bound<'p, PyAny>;
-
-#[pyfunction]
-fn __getattr__<'p>(py: Python<'p>, name: &str) -> PyResult<Obj<'p>> {
-    if name == "serve" {
-        return py.import("strix.interface.viewer.server")?.getattr("serve");
-    }
-    Err(PyAttributeError::new_err(name.to_owned()))
-}
 
 fn send(input: &Obj<'_>, value: &Obj<'_>) -> PyResult<()> {
     let py = input.py();
@@ -182,6 +172,7 @@ fn start(py: Python<'_>, argv: &Bound<'_, PyList>) -> PyResult<i32> {
     }
 }
 
+mod browser;
 mod http;
 mod reader;
 
@@ -191,7 +182,7 @@ fn viewer(m: &Bound<'_, PyModule>) -> PyResult<()> {
     reader::register(m)?;
     m.add_class::<http::ReportHandler>()?;
     m.add("__all__", ["serve"])?;
-    m.add_function(wrap_pyfunction!(__getattr__, m)?)?;
+    browser::register(m)?;
     let session = PyModule::new(py, "strix.interface.viewer.session")?;
     session.add_function(wrap_pyfunction!(_host, &session)?)?;
     session.add_function(wrap_pyfunction!(start, &session)?)?;
