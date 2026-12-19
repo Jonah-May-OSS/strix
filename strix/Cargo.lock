@@ -378,6 +378,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "strix-coverage"
+version = "0.1.0"
+dependencies = [
+ "pyo3",
+ "pyo3-build-config",
+]
+
+[[package]]
 name = "strix-interface"
 version = "0.1.0"
 dependencies = [
@@ -431,6 +439,14 @@ dependencies = [
 
 [[package]]
 name = "strix-native"
+version = "0.1.0"
+dependencies = [
+ "pyo3",
+ "pyo3-build-config",
+]
+
+[[package]]
+name = "strix-notes"
 version = "0.1.0"
 dependencies = [
  "pyo3",
@@ -565,6 +581,14 @@ dependencies = [
  "pyo3-build-config",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "strix-todo"
+version = "0.1.0"
+dependencies = [
+ "pyo3",
+ "pyo3-build-config",
 ]
 
 [[package]]

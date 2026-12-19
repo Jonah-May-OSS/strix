@@ -80,6 +80,8 @@ cache-keys = [
   { file = "strix/Cargo.toml" },
   { file = "strix/Cargo.lock" },
   { file = "strix/bindings.rs" },
+  { file = "strix/tools/record_bindings.rs" },
+  { file = "strix/tools/ledger_bindings.rs" },
   { file = "strix/src/*.rs" },
   { file = "strix/**/Cargo.toml" },
   { file = "strix/**/src/**/*.rs" },
@@ -302,7 +304,6 @@ ignore = [
 "strix/interface/viewer/server.py" = ["N802", "PLC0415"]
 # Lazy imports inside functions to avoid circular dependency with
 # strix.telemetry / strix.report.dedupe / cvss.
-"strix/tools/notes/tools.py" = ["PLC0415", "TC002"]
 "strix/tools/finish/tool.py" = ["PLC0415", "TC002"]
 "strix/tools/reporting/tool.py" = ["PLC0415", "TC002"]
 # Lazy imports of strix.tools.mcp.client avoid a circular import (client imports
@@ -325,7 +326,6 @@ ignore = [
 # time to derive the JSON schema, which evaluates annotations at runtime —
 # so RunContextWrapper / Tool / TResponseInputItem must be imported eagerly,
 # not under TYPE_CHECKING.
-"strix/tools/todo/tools.py" = ["TC002"]
 "strix/tools/thinking/tool.py" = ["TC002"]
 "strix/tools/web_search/tool.py" = ["TC002"]
 "strix/tools/proxy/tools.py" = ["TC002", "PLR0911"]
