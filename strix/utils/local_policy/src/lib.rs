@@ -2,6 +2,7 @@
 #[path = "../../../interface/shared/api.rs"]
 mod api;
 use api::*;
+mod settings;
 
 #[pyfunction(name="local_policy",pass_module,signature=(operation,**fields))]
 fn request<'p>(m: &Module<'p>, operation: &str, fields: Option<&Map<'p>>) -> PyResult<Obj<'p>> {
@@ -18,9 +19,12 @@ fn request<'p>(m: &Module<'p>, operation: &str, fields: Option<&Map<'p>>) -> PyR
     }
     let result = (|| {
         let json = py.import("json")?;
-        let payload = json
-            .call_method("dumps", (body,), Some(&kw!(py,"allow_nan"=>false)))?
-            .call_method0("encode")?;
+        let payload = if operation == "settings" && body.contains("data")? {
+            settings::encode(&body)?
+        } else {
+            json.call_method("dumps", (body,), Some(&kw!(py,"allow_nan"=>false)))?
+                .call_method0("encode")?
+        };
         let options = kw!(py,"timeout"=>10);
         // Keep private requests out of the reusable display process.
         let response = match operation {

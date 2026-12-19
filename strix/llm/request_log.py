@@ -24,20 +24,16 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import dataclasses
 import json
 import logging
-import re
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextvars import ContextVar, Token
 from dataclasses import asdict, dataclass, replace
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 from functools import lru_cache
-from itertools import islice
 from typing import TYPE_CHECKING, Any, Literal, cast
-from urllib.parse import urlsplit
 
 from agents.items import ModelResponse
 from agents.models.fake_id import FAKE_RESPONSES_ID
@@ -48,6 +44,7 @@ from openai import APIError, APIStatusError
 from openai.types.responses import ResponseCompletedEvent
 from pydantic import BaseModel
 
+from strix.telemetry import diagnostics
 from strix.utils.local_policy import local_policy
 
 
@@ -68,7 +65,25 @@ logger = logging.getLogger(__name__)
 Outcome = Literal["success", "error"]
 Route = Literal["litellm", "openai"]
 
-ERROR_MESSAGE_MAX_CHARS = 2000
+ERROR_MESSAGE_MAX_CHARS = diagnostics.ERROR_MESSAGE_MAX_CHARS
+
+clean_error_message = diagnostics.clean_error_message
+request_id_from_headers = diagnostics.request_id_from_headers
+request_id_from_text = diagnostics.request_id_from_text
+request_id_from_reply = diagnostics.request_id_from_reply
+headers_from_response = diagnostics.headers_from_response
+bound_details = diagnostics.bound_details
+merge_details = diagnostics.merge_details
+json_text = diagnostics.json_text
+json_size = diagnostics.json_size
+api_host = diagnostics.api_host
+_int_or_none = diagnostics._int_or_none
+_float_or_none = diagnostics._float_or_none
+_str_or_none = diagnostics._str_or_none
+_finish_reason = diagnostics._finish_reason
+_litellm_usage = diagnostics._litellm_usage
+_openai_usage = diagnostics._openai_usage
+_log_line_sink = diagnostics._log_line_sink
 
 
 @dataclass(frozen=True)
@@ -237,19 +252,9 @@ def emit(event: LlmRequestEvent) -> None:
             logger.exception("LLM request log sink %r failed", sink)
 
 
-def clean_error_message(exc: BaseException) -> str:
-    message = str(exc).strip() or type(exc).__name__
-    if len(message) > ERROR_MESSAGE_MAX_CHARS:
-        message = message[: ERROR_MESSAGE_MAX_CHARS - 1] + "…"
-    return message
-
-
 # --------------------------------------------------------------------------- #
 # Provider request-id extraction                                               #
 # --------------------------------------------------------------------------- #
-
-# Anthropic error bodies carry the id even when a gateway strips the header.
-_BODY_REQUEST_ID = re.compile(r"[\"']?request_id[\"']?\s*[:=]\s*[\"']?(req_[A-Za-z0-9_-]+)")
 
 
 @lru_cache(maxsize=64)
@@ -258,217 +263,16 @@ def _header_plan(keys: tuple[tuple[str, bool], ...]) -> dict[str, Any]:
     return dict(local_policy("diagnostic_headers", keys=keys))
 
 
-def _response_fields(
-    headers: Mapping[str, Any] | None,
-) -> tuple[dict[str, Any], list[str]]:
-    if not headers:
-        return {}, []
-    keys = []
-    values = []
-    for key, value in headers.items():
-        if isinstance(value, bool) or not isinstance(value, str | int | float):
-            continue
-        text = str(value).strip()
-        if text:
-            keys.append((str(key), isinstance(value, str)))
-            values.append(text)
-    try:
-        return _header_plan(tuple(keys)), values
-    except OSError:
-        return {}, []
-
-
-def request_id_from_headers(headers: Mapping[str, Any] | None) -> str | None:
-    """The provider's own request id from a reply's headers, if it sent one."""
-    plan, values = _response_fields(headers)
-    index = plan.get("request")
-    return values[index] if index is not None else None
-
-
-def request_id_from_text(text: str | None) -> str | None:
-    if not text:
-        return None
-    match = _BODY_REQUEST_ID.search(text)
-    return match.group(1) if match else None
-
-
-def request_id_from_reply(headers: Mapping[str, Any] | None, text: str | None = None) -> str | None:
-    """Provider header id, then the id in the error body."""
-    return request_id_from_headers(headers) or request_id_from_text(text)
-
-
 # --------------------------------------------------------------------------- #
 # Free-form telemetry: response headers and details                            #
 # --------------------------------------------------------------------------- #
 
-FINISH_REASON_MAX_CHARS = 128
-
-
-def headers_from_response(headers: Mapping[str, Any] | None) -> dict[str, str] | None:
-    """Response metadata with credential fields removed and values capped."""
-    plan, values = _response_fields(headers)
-    if not plan:
-        return None
-    return {name: values[index][: plan["width"]] for name, index in plan["fields"]} or None
+FINISH_REASON_MAX_CHARS = diagnostics.FINISH_REASON_MAX_CHARS
 
 
 @lru_cache(maxsize=1)
 def _detail_policy() -> dict[str, Any]:
     return dict(local_policy("diagnostic_policy"))
-
-
-class _DetailSlots:
-    """Hold SDK values locally. Only anonymous structure and encoded lengths leave this object."""
-
-    def __init__(self) -> None:
-        limits = _detail_policy()
-        self.width = int(limits["chars"])
-        self.depth = int(limits["depth"])
-        self.items = int(limits["items"])
-        self.remaining = int(limits["nodes"])
-        self.private = tuple(limits["private"])
-        self.slots: list[Any] = []
-
-    def slot(self, value: object) -> tuple[int, int]:
-        size = len(json.dumps(value, ensure_ascii=False, allow_nan=False).encode())
-        self.slots.append(value)
-        return len(self.slots) - 1, size
-
-    def shape(self, value: object, depth: int = 0) -> object:  # noqa: PLR0911
-        self.remaining -= 1
-        if self.remaining < 0:
-            raise ValueError("diagnostic tree too large")
-        if value is None:
-            return "null"
-        if isinstance(value, bool | int | float):
-            return {"scalar": self.slot(value)}
-        if isinstance(value, str):
-            return {"scalar": self.slot(value[: self.width])}
-        if isinstance(value, date):
-            return {"scalar": self.slot(value.isoformat())}
-        if depth >= self.depth:
-            return {"scalar": self.slot("…")}
-        if isinstance(value, BaseModel):
-            value = value.model_dump(exclude_none=True)
-        elif dataclasses.is_dataclass(value) and not isinstance(value, type):
-            value = {f.name: getattr(value, f.name) for f in dataclasses.fields(value)}
-        if isinstance(value, Mapping):
-            return self.mapping(cast("Mapping[object, object]", value), depth)
-        if isinstance(value, Sequence | set | frozenset):
-            items = islice(cast("Sequence[object]", value), self.items)
-            return {"list": [self.shape(item, depth + 1) for item in items]}
-        return {"scalar": self.slot(str(value)[: self.width])}
-
-    def mapping(self, value: Mapping[object, object], depth: int) -> object:
-        fields = {}
-        populated = 0
-        for raw, item in islice(value.items(), self.remaining):
-            key = str(raw)
-            if key == "_dropped" or key.strip().lower().translate(_SEPARATORS).endswith(
-                self.private
-            ):
-                continue
-            if item is None:
-                continue
-            key = key[: self.width]
-            # Only scalar fields are guaranteed to survive native pruning.
-            if key not in fields and isinstance(item, str | int | float | date):
-                populated += 1
-            fields[key] = item
-            if populated >= self.items:
-                break
-
-        return {"map": [(*self.slot(k), self.shape(v, depth + 1)) for k, v in fields.items()]}
-
-    def restore(self, plan: Any) -> Any:
-        if plan is None:
-            return None
-        if isinstance(plan, int):
-            return self.slots[plan]
-        if isinstance(plan, list):
-            return [self.restore(item) for item in plan]
-        result = {self.slots[key]: self.restore(child) for key, child in plan["fields"]}
-        if plan["dropped"]:
-            result["_dropped"] = [self.slots[key] for key in plan["dropped"]]
-        return result
-
-
-_SEPARATORS = str.maketrans("", "", "-_. ")
-
-
-def bound_details(value: object) -> dict[str, Any] | None:
-    """Apply the Rust projection without transmitting provider data or field names."""
-    try:
-        slots = _DetailSlots()
-        plan = local_policy("diagnostic_details", root=slots.shape(value))
-        return cast("dict[str, Any] | None", slots.restore(plan))
-    except (OSError, ValueError, OverflowError, RecursionError):
-        return None
-
-
-def merge_details(*parts: tuple[str, object]) -> dict[str, Any] | None:
-    """``{name: value}`` for every non-empty part, bounded as one object."""
-    merged: dict[str, Any] = {}
-    for name, value in parts:
-        if value is None:
-            continue
-        merged[name] = value
-    return bound_details(merged)
-
-
-def json_text(value: object) -> str | None:
-    """``value`` as compact JSON text; None when it cannot be serialized."""
-    if value is None:
-        return None
-    try:
-        if isinstance(value, BaseModel):
-            return value.model_dump_json(exclude_none=True)
-        if isinstance(value, str):
-            return value
-        if isinstance(value, bytes):
-            return value.decode("utf-8", errors="replace")
-        return json.dumps(value, default=str, separators=(",", ":"), ensure_ascii=False)
-    except Exception:  # noqa: BLE001 - telemetry is best-effort
-        return None
-
-
-def json_size(value: object) -> int | None:
-    """Byte length of ``value`` serialized as compact JSON; None when it cannot be serialized."""
-    text = json_text(value)
-    return None if text is None else len(text.encode("utf-8"))
-
-
-def api_host(url: str | None) -> str | None:
-    """Hostname of an endpoint URL. Never the path or query, which may hold keys."""
-    if not isinstance(url, str) or not url.strip():
-        return None
-    try:
-        host = urlsplit(url if "://" in url else f"//{url}").hostname
-    except ValueError:
-        return None
-    return host or None
-
-
-def _int_or_none(value: object) -> int | None:
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, int):
-        return value
-    if isinstance(value, float) and value.is_integer():
-        return int(value)
-    return None
-
-
-def _float_or_none(value: object) -> float | None:
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, int | float):
-        return float(value)
-    return None
-
-
-def _str_or_none(value: object) -> str | None:
-    return value if isinstance(value, str) and value else None
 
 
 def _real_response_id(response: ModelResponse | None) -> str | None:
@@ -493,30 +297,6 @@ def _to_datetime(value: object, fallback: datetime) -> datetime:
 # --------------------------------------------------------------------------- #
 # LiteLLM route                                                                #
 # --------------------------------------------------------------------------- #
-
-
-def _litellm_usage(response: object) -> dict[str, int | None]:
-    usage = getattr(response, "usage", None)
-    if usage is None:
-        return {}
-    prompt = _int_or_none(getattr(usage, "prompt_tokens", None))
-    completion = _int_or_none(getattr(usage, "completion_tokens", None))
-    total = _int_or_none(getattr(usage, "total_tokens", None))
-    details = getattr(usage, "prompt_tokens_details", None)
-    cached = _int_or_none(getattr(details, "cached_tokens", None)) if details else None
-    if cached is None:
-        cached = _int_or_none(getattr(usage, "cache_read_input_tokens", None))
-    return {
-        "input_tokens": prompt,
-        "output_tokens": completion,
-        "cached_input_tokens": cached,
-        "total_tokens": total,
-    }
-
-
-def _finish_reason(value: object) -> str | None:
-    text = _str_or_none(value)
-    return text[:FINISH_REASON_MAX_CHARS] if text else None
 
 
 def _litellm_finish_reason(response: object) -> str | None:
@@ -931,41 +711,6 @@ def _observe_sdk_shared_http_client() -> None:
         logger.warning("could not observe the SDK's shared HTTP client", exc_info=True)
 
 
-def _log_line_sink(event: LlmRequestEvent) -> None:
-    details = event.details or {}
-    level = logging.DEBUG if event.outcome == "success" else logging.WARNING
-    logger.log(
-        level,
-        "llm_request route=%s provider=%s upstream=%s upstream_error=%s model=%s host=%s "
-        "outcome=%s status=%s request_id=%s response_id=%s stream=%s duration_ms=%d ttft_ms=%s "
-        "req_bytes=%s res_bytes=%s finish=%s "
-        "in=%s out=%s cached=%s cost=%s agent=%s attempt=%d%s",
-        event.route,
-        event.provider or "-",
-        details.get("upstream_provider") or "-",
-        details.get("upstream_error_type") or "-",
-        event.model,
-        event.api_host or "-",
-        event.outcome,
-        event.status_code if event.status_code is not None else "-",
-        event.provider_request_id or "-",
-        event.response_id or "-",
-        "1" if event.streaming else "0",
-        event.duration_ms,
-        event.time_to_first_token_ms if event.time_to_first_token_ms is not None else "-",
-        event.request_bytes if event.request_bytes is not None else "-",
-        event.response_bytes if event.response_bytes is not None else "-",
-        event.finish_reason or "-",
-        event.input_tokens if event.input_tokens is not None else "-",
-        event.output_tokens if event.output_tokens is not None else "-",
-        event.cached_input_tokens if event.cached_input_tokens is not None else "-",
-        f"{event.cost_usd:.6f}" if event.cost_usd is not None else "-",
-        event.agent_id or "-",
-        event.retry_attempt,
-        f" error={event.error_type}: {event.error_message}" if event.outcome == "error" else "",
-    )
-
-
 # --------------------------------------------------------------------------- #
 # Native OpenAI route                                                          #
 # --------------------------------------------------------------------------- #
@@ -989,17 +734,6 @@ def _openai_error_headers(exc: BaseException) -> Mapping[str, Any] | None:
         return dict(headers.items())
     except Exception:  # noqa: BLE001 - httpx.Headers, or a test double without items()
         return _headers_mapping(headers)
-
-
-def _openai_usage(response: ModelResponse) -> dict[str, int | None]:
-    usage = response.usage
-    details = usage.input_tokens_details
-    return {
-        "input_tokens": _int_or_none(usage.input_tokens),
-        "output_tokens": _int_or_none(usage.output_tokens),
-        "cached_input_tokens": _int_or_none(details.cached_tokens) if details else None,
-        "total_tokens": _int_or_none(usage.total_tokens),
-    }
 
 
 class RequestLoggingModel(Model):

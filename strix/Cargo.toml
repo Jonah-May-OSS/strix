@@ -1,0 +1,35 @@
+[workspace]
+resolver = "2"
+members = [
+    "report",
+    "telemetry",
+    "interface/terminal_text",
+    "interface",
+    "interface/viewer",
+    "interface/cloud/render",
+    "interface/cloud/arguments",
+    "interface/cloud/payment_proxy",
+    "interface/auth_cli",
+    "interface/platform_cli",
+    "interface/cloud/billing",
+    "interface/cloud/session",
+    "interface/cloud/workspaces",
+    "interface/tui/approval_history",
+    "interface/resume_picker",
+    "interface/viewer/native",
+    "interface/tui",
+    "interface/tui/backend",
+    "interface/tui/live_view",
+    "core/paths",
+    "utils/resource_paths",
+    "utils/local_policy",
+    "config/loader",
+    "config",
+]
+
+[workspace.dependencies]
+pyo3 = { version = "0.27.2", features = ["abi3-py312"] }
+pyo3-build-config = "0.27.2"
+
+[profile.release]
+strip = true

@@ -7,33 +7,39 @@ import shutil
 import subprocess
 import sys
 import sysconfig
+import tomllib
 from pathlib import Path
 from typing import Any
 
 from hatchling.builders.hooks.plugin.interface import BuildHookInterface
 
 
-def _build_bindings(root: Path, cargo: str, package: str) -> tuple[Path, str]:
-    crate = root / "strix" / package
-    package = crate.name
+def _build_bindings(root: Path, cargo: str) -> dict[str, Path]:
+    """Resolve prebuilt extensions and compile the rest in one Cargo invocation."""
+    workspace = root / "strix"
     target = root / "reporting" / "target" / "bindings"
-    extension = "__init__.pyd" if os.name == "nt" else "__init__.abi3.so"
-    library = {"win32": f"{package}.dll", "darwin": f"lib{package}.dylib"}.get(
-        sys.platform, f"lib{package}.so"
-    )
-    # Linux releases build the extension inside the matching manylinux image.
-    if prebuilt := os.environ.get(f"STRIX_{package.upper()}_EXTENSION"):
-        built = Path(prebuilt).resolve(strict=True)
-        if built.name != library:
-            raise ValueError(f"Expected a native {package} library named {library}")
-        return built, extension
-    env = dict(os.environ, PYO3_PYTHON=sys.executable, PYO3_BUILD_EXTENSION_MODULE="1")
+    manifest = tomllib.loads((workspace / "Cargo.toml").read_text(encoding="utf-8"))
+    libraries = {}
     command = [cargo, "build", "--locked", "--release", "--target-dir", str(target)]
-    # The extension runs inside CPython, even when the separate reporter
-    # executable is cross-compiled for a static musl target.
-    subprocess.run(command, cwd=crate, env=env, check=True)  # noqa: S603
-    built = target / "release" / library
-    return built, extension
+    for package in manifest["workspace"]["members"]:
+        crate = tomllib.loads((workspace / package / "Cargo.toml").read_text(encoding="utf-8"))
+        name = crate["lib"]["name"]
+        library = {"win32": f"{name}.dll", "darwin": f"lib{name}.dylib"}.get(
+            sys.platform, f"lib{name}.so"
+        )
+        if prebuilt := os.environ.get(f"STRIX_{name.upper()}_EXTENSION"):
+            built = Path(prebuilt).resolve(strict=True)
+            if built.name != library:
+                raise ValueError(f"Expected a native {name} library named {library}")
+        else:
+            command.extend(["--package", crate["package"]["name"]])
+            built = target / "release" / library
+        libraries[package] = built
+
+    if "--package" in command:
+        env = dict(os.environ, PYO3_PYTHON=sys.executable, PYO3_BUILD_EXTENSION_MODULE="1")
+        subprocess.run(command, cwd=workspace, env=env, check=True)  # noqa: S603
+    return libraries
 
 
 class CustomBuildHook(BuildHookInterface):  # type: ignore[type-arg]
@@ -52,33 +58,8 @@ class CustomBuildHook(BuildHookInterface):  # type: ignore[type-arg]
         cargo = shutil.which("cargo")
         if not cargo:
             raise RuntimeError("Cargo is required to build the native reporting package")
-        for package in (
-            "report",
-            "telemetry",
-            "interface/terminal_text",
-            "interface",
-            "interface/viewer",
-            "interface/cloud/render",
-            "interface/cloud/arguments",
-            "interface/cloud/payment_proxy",
-            "interface/auth_cli",
-            "interface/platform_cli",
-            "interface/cloud/billing",
-            "interface/cloud/session",
-            "interface/cloud/workspaces",
-            "interface/tui/approval_history",
-            "interface/resume_picker",
-            "interface/viewer/native",
-            "interface/tui",
-            "interface/tui/backend",
-            "interface/tui/live_view",
-            "core/paths",
-            "utils/resource_paths",
-            "utils/local_policy",
-            "config/loader",
-            "config",
-        ):
-            built, extension = _build_bindings(root, cargo, package)
+        extension = "__init__.pyd" if os.name == "nt" else "__init__.abi3.so"
+        for package, built in _build_bindings(root, cargo).items():
             if version != "editable":
                 build_data["force_include"][str(built)] = f"strix/{package}/{extension}"
                 continue

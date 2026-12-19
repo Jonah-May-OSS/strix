@@ -10,10 +10,10 @@ import secrets
 import socket
 import subprocess
 import time
-from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any
 
+from strix.interface import display
 from strix.utils.local_policy import process_environment
 
 
@@ -194,10 +194,4 @@ def check_return_code(return_code: int) -> None:
         raise TuiProcessExitedError(return_code)
 
 
-def package_version() -> str:
-    """Report the installed package version for the Go splash/stats
-    ("dev" when metadata is unavailable)."""
-    try:
-        return version("strix-agent")
-    except PackageNotFoundError:
-        return "dev"
+package_version = display.package_version

@@ -45,7 +45,7 @@ _emit_interrupted = display._emit_interrupted
 
 
 _PLACEHOLDER = re.compile(r"\{([^{}]+)\}")
-_CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+
 _WAIT_POLL_S = 15
 _DEFAULT_WAIT_TIMEOUT_S = 4 * 60 * 60
 _TERMINAL_STATUSES = frozenset(
@@ -68,12 +68,8 @@ _RETRYABLE_IDEMPOTENCY_CODES = frozenset(
 )
 
 
-def _dest(name: str) -> str:
-    return _CAMEL_BOUNDARY.sub("_", name).lower()
-
-
-def _metavar(name: str) -> str:
-    return _CAMEL_BOUNDARY.sub("_", name).upper()
+_dest = display._dest
+_metavar = display._metavar
 
 
 def _positive_seconds(value: str) -> float:

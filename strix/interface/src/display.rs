@@ -187,6 +187,13 @@ pub fn register(parent: &Module<'_>) -> PyResult<()> {
     export!(
         &m,
         get_version,
+        package_version,
+        _open_output_sink,
+        _dest,
+        _metavar,
+        is_binary_install,
+        get_install_method,
+        get_upgrade_command,
         resume_run_list_message,
         _revision_count,
         _effort_fraction,
@@ -204,4 +211,79 @@ fn slug_boundaries() {
     );
     assert_eq!(_slugify_for_run_name("a b", 2), "a");
     assert_eq!(_slugify_for_run_name("ü", 32), "pentest");
+}
+
+#[pyfunction]
+fn package_version(py: Python<'_>) -> PyResult<Obj<'_>> {
+    let metadata = py.import("importlib.metadata")?;
+    match metadata.call_method1("version", ("strix-agent",)) {
+        Err(e) if e.is_instance(py, &metadata.getattr("PackageNotFoundError")?) => {
+            Ok(PyString::new(py, "dev").into_any())
+        }
+        other => other,
+    }
+}
+
+#[pyfunction]
+pub(super) fn _open_output_sink(py: Python<'_>) -> PyResult<Obj<'_>> {
+    let path = py
+        .import("pathlib")?
+        .call_method1("Path", (py.import("os")?.getattr("devnull")?,))?;
+    path.call_method(
+        "open",
+        ("a",),
+        Some(&kw!(py,"buffering"=>1,"encoding"=>"utf-8")),
+    )
+}
+
+fn separated(name: &str) -> String {
+    let mut result = String::with_capacity(name.len());
+    let mut boundary = false;
+    for c in name.chars() {
+        if boundary && c.is_ascii_uppercase() {
+            result.push('_')
+        }
+        result.push(c);
+        boundary = c.is_ascii_lowercase() || c.is_ascii_digit();
+    }
+    result
+}
+#[pyfunction]
+pub(super) fn _dest(name: &str) -> String {
+    separated(name).to_lowercase()
+}
+#[pyfunction]
+pub(super) fn _metavar(name: &str) -> String {
+    separated(name).to_uppercase()
+}
+
+#[pyfunction]
+fn is_binary_install(py: Python<'_>) -> PyResult<bool> {
+    attr(py.import("sys")?.as_any(), "frozen")?.is_truthy()
+}
+
+fn installation(py: Python<'_>) -> PyResult<Obj<'_>> {
+    let update = py.import("strix.interface.update_check")?;
+    update.call_method1(
+        "_installation",
+        (
+            update.call_method0("is_binary_install")?,
+            py.import("sys")?.getattr("prefix")?,
+        ),
+    )
+}
+
+#[pyfunction]
+fn get_install_method(py: Python<'_>) -> PyResult<Obj<'_>> {
+    installation(py)?.get_item(0)
+}
+
+#[pyfunction(signature=(method=None))]
+fn get_upgrade_command<'p>(py: Python<'p>, method: Option<&str>) -> PyResult<Obj<'p>> {
+    let plan = installation(py)?;
+    let commands = plan.get_item(1)?;
+    match method.filter(|s| !s.is_empty()) {
+        Some(v) => commands.get_item(v),
+        None => commands.get_item(plan.get_item(0)?),
+    }
 }

@@ -25,6 +25,7 @@ from rich.console import Console
 from rich.prompt import Prompt
 
 from strix import interface
+from strix.interface import display
 from strix.interface.viewer.native import executable, run_native
 from strix.telemetry._common import get_version
 from strix.utils.local_policy import process_environment
@@ -43,8 +44,7 @@ _show_notice = interface.show_notice
 notify_update = interface.notify_update
 
 
-def is_binary_install() -> bool:
-    return bool(getattr(sys, "frozen", False))
+is_binary_install = display.is_binary_install
 
 
 @lru_cache(maxsize=1)
@@ -55,13 +55,8 @@ def _installation(binary: bool, prefix: str) -> tuple[str, dict[str, str]]:
     return result["method"], result["commands"]
 
 
-def get_install_method() -> str:
-    return _installation(is_binary_install(), sys.prefix)[0]
-
-
-def get_upgrade_command(method: str | None = None) -> str:
-    detected, commands = _installation(is_binary_install(), sys.prefix)
-    return commands[method or detected]
+get_install_method = display.get_install_method
+get_upgrade_command = display.get_upgrade_command
 
 
 _cache_lock = threading.Lock()

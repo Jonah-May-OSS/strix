@@ -243,29 +243,7 @@ export STRIX_REPORT_BIN="$PWD/reporting/target/debug/strix-report"
 export PYO3_PYTHON="$PWD/.venv/bin/python"
 export PYTHONPATH="$PWD:$("$PYO3_PYTHON" -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
 export STRIX_TELEMETRY=0 LITELLM_LOCAL_MODEL_COST_MAP=True
-cargo test --locked --manifest-path strix/report/Cargo.toml -- --test-threads=1
-cargo test --locked --manifest-path strix/interface/Cargo.toml -- --test-threads=1
-cargo test --locked --manifest-path strix/interface/viewer/Cargo.toml -- --test-threads=1
-cargo test --locked --manifest-path strix/interface/cloud/render/Cargo.toml -- --test-threads=1
-cargo test --locked --manifest-path strix/interface/cloud/arguments/Cargo.toml -- --test-threads=1
-cargo test --locked --manifest-path strix/interface/cloud/payment_proxy/Cargo.toml -- --test-threads=1
-cargo test --locked --manifest-path strix/interface/auth_cli/Cargo.toml -- --test-threads=1
-cargo test --locked --manifest-path strix/interface/platform_cli/Cargo.toml -- --test-threads=1
-cargo test --locked --manifest-path strix/interface/cloud/billing/Cargo.toml -- --test-threads=1
-cargo test --locked --manifest-path strix/interface/cloud/session/Cargo.toml -- --test-threads=1
-cargo test --locked --manifest-path strix/interface/cloud/workspaces/Cargo.toml -- --test-threads=1
-cargo test --locked --manifest-path strix/interface/tui/approval_history/Cargo.toml -- --test-threads=1
-cargo test --locked --manifest-path strix/interface/resume_picker/Cargo.toml -- --test-threads=1
-cargo test --locked --manifest-path strix/interface/viewer/native/Cargo.toml -- --test-threads=1
-cargo test --locked --manifest-path strix/interface/tui/Cargo.toml -- --test-threads=1
-cargo test --locked --manifest-path strix/interface/tui/backend/Cargo.toml -- --test-threads=1
-cargo test --locked --manifest-path strix/interface/tui/live_view/Cargo.toml -- --test-threads=1
-cargo test --locked --manifest-path strix/core/paths/Cargo.toml -- --test-threads=1
-cargo test --locked --manifest-path strix/utils/resource_paths/Cargo.toml -- --test-threads=1
-cargo test --locked --manifest-path strix/utils/local_policy/Cargo.toml -- --test-threads=1
-cargo test --locked --manifest-path strix/config/loader/Cargo.toml -- --test-threads=1
-cargo test --locked --manifest-path strix/config/Cargo.toml -- --test-threads=1
-cargo test --locked --manifest-path strix/interface/terminal_text/Cargo.toml -- --test-threads=1
+cargo test --workspace --locked --manifest-path strix/Cargo.toml -- --test-threads=1
 cargo test --locked --manifest-path reporting/Cargo.toml
 uv run --frozen pytest
 ```

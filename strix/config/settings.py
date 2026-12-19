@@ -2,22 +2,18 @@
 
 from __future__ import annotations
 
-import json
 from typing import Annotated, Any, Literal
 
 from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+from strix.config import normalize_case, split_effort_models
 
 
 ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 ApiType = Literal["responses", "chat_completions"]
 
 DEFAULT_MAX_TURNS = 500
-
-
-def _lowercase(value: object) -> object:
-    """Enum-like env values are matched case-insensitively (``None`` is ``none``)."""
-    return value.strip().lower() if isinstance(value, str) else value
 
 
 _BASE_CONFIG = SettingsConfigDict(
@@ -119,23 +115,8 @@ class LlmSettings(BaseSettings):
         alias="LLM_MAX_TOOL_CALLS_PER_TURN",
     )
 
-    @field_validator("api_type", "reasoning_effort", mode="before")
-    @classmethod
-    def _normalize_case(cls, value: object) -> object:
-        return _lowercase(value)
-
-    @field_validator("effort_models", mode="before")
-    @classmethod
-    def _split_effort_models(cls, value: object) -> object:
-        """Accept a comma-separated list or a JSON array of model names."""
-        if value is None:
-            return []
-        if isinstance(value, str):
-            text = value.strip()
-            value = json.loads(text) if text.startswith("[") else text.split(",")
-        if isinstance(value, list):
-            return [name.strip() for name in value if isinstance(name, str) and name.strip()]
-        return value
+    _normalize_case = field_validator("api_type", "reasoning_effort", mode="before")(normalize_case)
+    _split_effort_models = field_validator("effort_models", mode="before")(split_effort_models)
 
 
 class DedupeSettings(BaseSettings):
@@ -159,10 +140,7 @@ class DedupeSettings(BaseSettings):
         repr=False,
     )
 
-    @field_validator("reasoning_effort", mode="before")
-    @classmethod
-    def _normalize_case(cls, value: object) -> object:
-        return _lowercase(value)
+    _normalize_case = field_validator("reasoning_effort", mode="before")(normalize_case)
 
 
 class ActionApprovalSettings(BaseSettings):
@@ -180,10 +158,7 @@ class ActionApprovalSettings(BaseSettings):
     api_key: str | None = Field(default=None, alias="ACTION_APPROVAL_API_KEY", repr=False)
     api_base: str | None = Field(default=None, alias="ACTION_APPROVAL_API_BASE")
 
-    @field_validator("mode", "on_timeout", mode="before")
-    @classmethod
-    def _normalize_case(cls, value: object) -> object:
-        return _lowercase(value)
+    _normalize_case = field_validator("mode", "on_timeout", mode="before")(normalize_case)
 
 
 class ContextSettings(BaseSettings):

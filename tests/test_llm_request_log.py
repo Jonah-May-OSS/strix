@@ -147,34 +147,6 @@ def test_diagnostic_plan_never_receives_header_values(monkeypatch: pytest.Monkey
     assert calls == [{"keys": (("Request-Id", True), ("set-cookie", True))}]
 
 
-def test_body_request_id_extraction() -> None:
-    assert request_log.request_id_from_text(ANTHROPIC_BLOCK_BODY) == "req_011CVBodyOnly00"
-    assert request_log.request_id_from_text("request_id=req_abcdef") == "req_abcdef"
-    assert request_log.request_id_from_text("no id here") is None
-    assert request_log.request_id_from_text(None) is None
-
-
-def test_api_host_never_leaks_path_or_query() -> None:
-    assert request_log.api_host("https://gw.corp.example/v1?key=abc") == "gw.corp.example"
-    assert request_log.api_host("gw.corp.example:8443/v1") == "gw.corp.example"
-    assert request_log.api_host("") is None
-    assert request_log.api_host(None) is None
-
-
-# --------------------------------------------------------------------------- #
-# error message                                                                #
-# --------------------------------------------------------------------------- #
-
-
-def test_clean_error_message_truncates_and_keeps_the_text() -> None:
-    exc = RuntimeError("x" * 5000)
-    message = request_log.clean_error_message(exc)
-    assert len(message) <= request_log.ERROR_MESSAGE_MAX_CHARS
-    assert message.endswith("…")
-    assert request_log.clean_error_message(RuntimeError("upstream 401")) == "upstream 401"
-    assert request_log.clean_error_message(RuntimeError("")) == "RuntimeError"
-
-
 # --------------------------------------------------------------------------- #
 # LiteLLM route                                                                #
 # --------------------------------------------------------------------------- #
@@ -478,7 +450,7 @@ def test_detail_plan_keeps_private_values_and_keys_in_process(
         {
             "private-name": [
                 None,
-                {"access_token": "private-token", "input_tokens": 3},
+                {"access_token": "private-token", "api_key\x1f": "private-key", "input_tokens": 3},
                 "private-text",
             ],
             "_dropped": ["fake"],

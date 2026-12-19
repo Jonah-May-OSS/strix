@@ -6,12 +6,10 @@ import asyncio
 import contextlib
 import json
 import logging
-import os
 import shutil
 import sys
 from copy import deepcopy
-from pathlib import Path
-from typing import TYPE_CHECKING, Any, TextIO
+from typing import TYPE_CHECKING, Any
 
 from strix.config import load_settings, persist_current
 from strix.core.agents import AgentCoordinator
@@ -63,8 +61,7 @@ class GoTuiPreActivationError(RuntimeError):
     """A sidecar failure raised before the Go TUI activates."""
 
 
-def _open_output_sink() -> TextIO:
-    return Path(os.devnull).open("a", buffering=1, encoding="utf-8")
+_open_output_sink = display._open_output_sink
 
 
 class GoTuiRuntime:

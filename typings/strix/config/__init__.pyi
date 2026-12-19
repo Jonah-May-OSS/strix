@@ -1,3 +1,5 @@
+from typing import Any
+
 from strix.config.loader import (
     apply_config_override as apply_config_override,
 )
@@ -45,3 +47,6 @@ __all__ = [
     "load_settings",
     "persist_current",
 ]
+
+def normalize_case(value: Any) -> Any: ...
+def split_effort_models(value: Any) -> Any: ...

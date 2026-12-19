@@ -15,6 +15,7 @@ macro_rules! fields {
 }
 
 mod common;
+mod diagnostics;
 mod events;
 mod logging;
 
@@ -43,12 +44,13 @@ fn report_error(py: Python<'_>, error_type: &str, exc: Option<&Obj<'_>>) -> PyRe
 fn telemetry(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
     let modules = py.import("sys")?.getattr("modules")?;
-    for name in ["_common", "events", "logging"] {
+    for name in ["_common", "events", "logging", "diagnostics"] {
         let full = format!("strix.telemetry.{name}");
         let child = PyModule::new(py, &full)?;
         match name {
             "_common" => common::register(&child)?,
             "events" => events::register(&child)?,
+            "diagnostics" => diagnostics::register(&child)?,
             _ => logging::register(&child)?,
         }
         modules.set_item(&full, &child)?;

@@ -3,19 +3,17 @@ name = "strix-backend"
 version = "0.1.0"
 edition = "2021"
 publish = false
+build = "../../../bindings.rs"
 
 [lib]
 name = "backend"
 crate-type = ["cdylib", "rlib"]
 
-[profile.release]
-strip = true
-
 [dependencies]
-pyo3 = { version = "0.27.2", features = ["abi3-py312"] }
+pyo3.workspace = true
 
 [dev-dependencies]
-pyo3 = { version = "0.27.2", features = ["auto-initialize"] }
+pyo3 = { workspace = true, features = ["auto-initialize"] }
 
 [build-dependencies]
-pyo3-build-config = "0.27.2"
+pyo3-build-config.workspace = true
