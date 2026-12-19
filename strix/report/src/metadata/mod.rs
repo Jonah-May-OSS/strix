@@ -1,6 +1,7 @@
 //! Local report schema validation, dependency ratings, and saved-report views.
 use super::*;
 use pyo3::types::{PySlice, PyString};
+mod contracts;
 mod dependency;
 mod edits;
 mod locations;
@@ -84,6 +85,10 @@ fn _validate_analysis_fields(
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(contracts::report_tool, m)?)?;
+    m.add_function(wrap_pyfunction!(contracts::saved_report, m)?)?;
+    m.add_function(wrap_pyfunction!(narrative::finish_report, m)?)?;
+    m.add_function(wrap_pyfunction!(narrative::coverage_summary, m)?)?;
     m.add("_MAX_CONTEXTUAL_REASONING_CHARS", REASON_LIMIT)?;
     m.add(
         "_VALID_CONFIDENCE",

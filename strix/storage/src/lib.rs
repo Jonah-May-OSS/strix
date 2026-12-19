@@ -10,6 +10,7 @@ use std::{
 };
 
 mod approval;
+mod approval_queue;
 mod images;
 mod ledger;
 mod mirror;
@@ -169,6 +170,7 @@ fn storage(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(approval::parse_approval, m)?)?;
     m.add_function(wrap_pyfunction!(approval::emit_approval, m)?)?;
     m.add_function(wrap_pyfunction!(approval::pending_approvals, m)?)?;
+    m.add_class::<approval_queue::ApprovalQueue>()?;
     m.add_class::<review_paths::ReviewFiles>()?;
     m.add_function(wrap_pyfunction!(review_paths::script_paths, m)?)?;
     m.add_function(wrap_pyfunction!(snapshot::run_snapshot, m)?)?;

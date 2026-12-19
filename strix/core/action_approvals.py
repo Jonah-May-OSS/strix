@@ -14,8 +14,8 @@ import json
 import logging
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass, fields
-from datetime import UTC, datetime, timedelta
+from dataclasses import fields
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
 
 from agents.model_settings import ModelSettings
@@ -222,18 +222,12 @@ class LlmJudge:
         return storage.parse_approval(content, CATEGORIES)
 
 
-@dataclass
-class _Approval:
-    event: dict[str, Any]
-    future: asyncio.Future[str]
-
-
 def _context(ctx: Any) -> dict[str, Any]:
     inner = getattr(ctx, "context", ctx)
     return cast("dict[str, Any]", inner) if isinstance(inner, dict) else {}
 
 
-class ActionApprovalGuard:
+class ActionApprovalGuard(storage.ApprovalQueue):
     """One scan's judge and pending approvals. Sink callbacks run synchronously."""
 
     def __init__(
@@ -246,75 +240,10 @@ class ActionApprovalGuard:
         self.settings = settings
         self.judge = LlmJudge(settings, default_model=default_model)
         self.event_sink = event_sink
-        self._pending: dict[str, _Approval] = {}
+        self._pending: dict[str, Any] = {}
         self._checks: dict[asyncio.Task[str | None], str] = {}
         self._stopped_agents: set[str] = set()
         self._closed = False
-
-    def _emit(self, event: dict[str, Any], event_type: str, **fields: Any) -> None:
-        try:
-            storage.emit_approval(self.event_sink, event, event_type, **fields)
-        except Exception:
-            logger.exception("Action approval event sink failed")
-
-    def pending(self) -> list[dict[str, Any]]:
-        """Return snapshots of unresolved approval requests."""
-        return storage.pending_approvals(self._pending)
-
-    def resolve(self, approval_id: str, approved: bool, decided_by: str | None = None) -> bool:
-        """Settle an exact pending ID once; unknown or expired IDs return False."""
-        item = self._pending.get(approval_id)
-        if item is None:
-            return False
-        # A refusal counts for as long as the request is pending, and an action that was not
-        # shown whole is never approved. Only an approval can arrive too late.
-        if not approved:
-            return self._settle(approval_id, "denied", decided_by)
-        if item.event.get("truncated"):
-            return False
-        if datetime.now(UTC) >= datetime.fromisoformat(item.event["expires_at"]):
-            self._settle(approval_id, "timed_out", None)
-            return False
-        return self._settle(approval_id, "approved", decided_by)
-
-    def _settle(self, approval_id: str, decision: str, decided_by: str | None) -> bool:
-        item = self._pending.pop(approval_id, None)
-        if item is None or item.future.done():
-            return False
-        item.future.set_result(decision)
-        self._emit(item.event, "resolved", decision=decision, decided_by=decided_by)
-        allowed = self._allowed(decision, item.event)
-        self._emit(
-            item.event,
-            "checked",
-            decision="allowed" if allowed else "blocked",
-            decided_by=decided_by,
-        )
-        return True
-
-    def _allowed(self, decision: str, event: dict[str, Any]) -> bool:
-        """A timeout runs an action only when the scan says so and all of it was checked."""
-        return decision == "approved" or (
-            decision == "timed_out"
-            and self.settings.on_timeout == "allow"
-            and not event.get("truncated")
-        )
-
-    def resume_agent(self, agent_id: str) -> None:
-        self._stopped_agents.discard(agent_id)
-
-    def block_pending(self, agent_id: str | None = None) -> None:
-        """Stop one agent's checks, or permanently close this scan's guard."""
-        if agent_id is None:
-            self._closed = True
-        else:
-            self._stopped_agents.add(agent_id)
-        for approval_id, item in list(self._pending.items()):
-            if agent_id is None or item.event["agent_id"] == agent_id:
-                self._settle(approval_id, "blocked", None)
-        for task, acting_agent in list(self._checks.items()):
-            if agent_id is None or acting_agent == agent_id:
-                task.cancel()
 
     async def check(self, ctx: Any, tool_name: str, args: dict[str, Any]) -> str | None:
         """Return None to execute, or a short tool result explaining why not."""
@@ -440,18 +369,7 @@ class ActionApprovalGuard:
         return await self._ask(event, reason)
 
     async def _ask(self, event: dict[str, Any], reason: str) -> str | None:
-        approval_id = str(uuid.uuid4())
-        event.update(
-            type="requested",
-            approval_id=approval_id,
-            decision="pending",
-            expires_at=(
-                datetime.now(UTC) + timedelta(seconds=self.settings.timeout_seconds)
-            ).isoformat(),
-        )
-        future: asyncio.Future[str] = asyncio.get_running_loop().create_future()
-        self._pending[approval_id] = _Approval(event, future)
-        self._emit(event, "requested")
+        approval_id, future = self._request(event)
         try:
             try:
                 async with asyncio.timeout(self.settings.timeout_seconds):

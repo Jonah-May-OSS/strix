@@ -1,6 +1,20 @@
 from collections.abc import Callable
 from typing import Any
 
+from agents import FunctionTool
+
+def report_tool(name: str, dispatch: Callable[..., Any]) -> FunctionTool: ...
+def coverage_summary(agent_graph: dict[str, Any]) -> dict[str, Any]: ...
+def finish_report(
+    *,
+    parent_id: str | None,
+    agent_graph: dict[str, Any],
+    executive_summary: str,
+    methodology: str,
+    technical_analysis: str,
+    recommendations: str,
+) -> dict[str, Any]: ...
+
 _VALID_CONFIDENCE: frozenset[str]
 _VALID_FIX_EFFORT: frozenset[str]
 
@@ -118,4 +132,11 @@ def save_narrative(
     recommendations: str,
     agent_graph: dict[str, Any],
     coverage: Callable[[dict[str, Any]], dict[str, Any]],
+) -> dict[str, Any]: ...
+def saved_report(
+    name: str,
+    data: dict[str, Any],
+    agent_id: str | None,
+    agent_name: str | None,
+    warning: str | None,
 ) -> dict[str, Any]: ...
