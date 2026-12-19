@@ -1,0 +1,20 @@
+[package]
+name = "strix-source-upload"
+version = "0.1.0"
+edition = "2021"
+publish = false
+build = "../../../bindings.rs"
+
+[lib]
+name = "source_upload"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+pyo3.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+pyo3 = { workspace = true, features = ["auto-initialize"] }
+
+[build-dependencies]
+pyo3-build-config.workspace = true

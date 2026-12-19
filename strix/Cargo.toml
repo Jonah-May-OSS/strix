@@ -50,6 +50,7 @@ members = [
     "interface/auth_cli",
     "interface/platform_cli",
     "interface/cloud/billing",
+    "interface/cloud/source_upload",
     "interface/cloud/session",
     "interface/cloud/workspaces",
     "interface/tui/approval_history",

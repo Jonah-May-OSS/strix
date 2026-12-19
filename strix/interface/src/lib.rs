@@ -12,6 +12,7 @@ mod notices;
 #[path = "../shared/api.rs"]
 mod api;
 mod cloud_display;
+mod cloud_output;
 mod cloud_policy;
 mod display;
 mod file_identity;
