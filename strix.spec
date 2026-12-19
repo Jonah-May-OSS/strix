@@ -149,6 +149,7 @@ hiddenimports = [
     'strix.tools.coverage.tools',
     'agents.usage',
     'agents.models.interface',
+    'agents.models.fake_id',
     'openai.types.responses',
     'strix.interface.viewer',
     'strix.interface.viewer.native',
