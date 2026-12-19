@@ -10,6 +10,8 @@ from __future__ import annotations
 from argparse import SUPPRESS
 from dataclasses import dataclass
 
+from strix.interface.cloud import arguments
+
 
 @dataclass(frozen=True)
 class P:
@@ -111,6 +113,10 @@ _GIT_TOKEN_BODY = (
     P("installation_id", "int", help="Existing installation ID to update."),
 )
 
+
+DEFAULT_VERBS = arguments.DEFAULT_VERBS
+GROUP_HELP = arguments.GROUP_HELP
+_ADMIN = arguments.administrative_commands(Cmd, P)
 
 SPEC: dict[str, dict[str, Cmd]] = {
     "scans": {
@@ -635,47 +641,7 @@ SPEC: dict[str, dict[str, Cmd]] = {
             ),
         ),
     },
-    "billing": {
-        "credits": Cmd("GET", "/billing/credits", "Get the credit balance of the workspace."),
-        "topup": Cmd(
-            "POST",
-            "/billing/topup",
-            "Buy credits with an agent payment (HTTP 402 flow).",
-            body=(P("credits", "int", required=True, help="Number of credits to buy."),),
-        ),
-        "subscribe": Cmd(
-            "POST",
-            "/billing/checkout",
-            "Create a checkout link for a plan or a credit pack. A person completes the payment.",
-            body=(
-                P(
-                    "product",
-                    required=True,
-                    flag="plan",
-                    help="Product to buy: strix_cloud, strix_startup, or strix_top_up.",
-                ),
-                P("success_url", help="Page to open after the payment."),
-            ),
-            link="checkout_url",
-        ),
-        "portal": Cmd(
-            "POST",
-            "/billing/portal",
-            "Create a billing portal link. A person manages the card and the plan there.",
-            link="portal_url",
-        ),
-        "auto-topup": Cmd("GET", "/billing/auto-topup", "Get the automatic top-up settings."),
-        "auto-topup update": Cmd(
-            "PUT",
-            "/billing/auto-topup",
-            "Update the automatic top-up settings.",
-            body=(
-                P("enabled", "bool", required=True, help="Turn automatic top-up on or off."),
-                P("topup_credits", "int", required=True, help="Credits to buy on each top-up."),
-                P("monthly_cap_credits", "int", help="Monthly credit cap for automatic top-ups."),
-            ),
-        ),
-    },
+    "billing": _ADMIN["billing"],
     "chat": {
         "list": Cmd("GET", "/chat", "List chat sessions."),
         "start": Cmd(
@@ -777,99 +743,8 @@ SPEC: dict[str, dict[str, Cmd]] = {
         ),
         "share": Cmd("POST", "/chat/{chatId}/share", "Create a share link for a chat session."),
     },
-    "knowledge": {
-        "list": Cmd(
-            "GET",
-            "/knowledge",
-            "List knowledge documents.",
-            query=(
-                *_q("source_type", "search"),
-                P("limit", "int", help="Maximum documents to return."),
-            ),
-        ),
-        "add": Cmd(
-            "POST",
-            "/knowledge",
-            "Add a knowledge document.",
-            body=(
-                P("title", required=True, help="Document title."),
-                P("content", required=True, help="Document content."),
-                P("tags", "list", help="Tags for the document."),
-                P("metadata", "json", help="JSON metadata for the document."),
-            ),
-        ),
-        "update": Cmd(
-            "PATCH",
-            "/knowledge/{documentId}",
-            "Update a knowledge document.",
-            body=(
-                P("title", help="Document title."),
-                P("content", help="Document content."),
-                P("tags", "list", help="Tags for the document."),
-                P("metadata", "json", help="JSON metadata for the document."),
-            ),
-        ),
-        "delete": Cmd("DELETE", "/knowledge/{documentId}", "Delete a knowledge document."),
-        "policies": Cmd("GET", "/knowledge/policies", "List knowledge policies."),
-        "policies add": Cmd(
-            "POST",
-            "/knowledge/policies",
-            "Add a knowledge policy.",
-            body=(
-                P("policy_key", required=True, flag="key", help="Policy key."),
-                P("policy_value", required=True, flag="content", help="Policy content."),
-                P("policy_type", help="Policy type. Defaults to constraint."),
-                P("is_active", "bool", flag="enabled", help="Turn the policy on or off."),
-                P("metadata", "json", help="JSON metadata for the policy."),
-            ),
-        ),
-        "policies delete": Cmd(
-            "DELETE", "/knowledge/policies/{policyKey}", "Delete a knowledge policy."
-        ),
-        "repos": Cmd("GET", "/knowledge/repos", "List repositories with knowledge entries."),
-        "repos entries": Cmd(
-            "GET", "/knowledge/repos/{repo}/entries", "List the knowledge entries of a repository."
-        ),
-        "repos profile": Cmd(
-            "PATCH",
-            "/knowledge/repos/{repo}/profile",
-            "Update the knowledge profile of a repository. Use --data for the fields.",
-        ),
-    },
-    "org": {
-        "get": Cmd("GET", "/organization", "Get the organization."),
-        "update": Cmd(
-            "PATCH",
-            "/organization",
-            "Update the organization.",
-            body=(P("name", required=True, help="Organization name."),),
-        ),
-        "members": Cmd("GET", "/organization/members", "List the organization members."),
-        "members invite": Cmd(
-            "POST",
-            "/organization/members",
-            "Invite a member to the organization.",
-            body=(
-                P("email", required=True, help="Email address of the new member."),
-                P("role", help="Member role, for example admin, analyst, or viewer."),
-                P("scopes", "list", help="RBAC scopes for the member."),
-            ),
-        ),
-        "members update": Cmd(
-            "PATCH",
-            "/organization/members/{membershipId}",
-            "Update a member of the organization.",
-            body=(
-                P("role", required=True, help="Member role."),
-                P("scopes", "list", help="RBAC scopes for the member."),
-            ),
-        ),
-        "members remove": Cmd("DELETE", "/organization/members/{membershipId}", "Remove a member."),
-        "invitations": Cmd("GET", "/organization/invitations", "List open invitations."),
-        "invitations revoke": Cmd(
-            "DELETE", "/organization/invitations/{invitationId}", "Revoke an invitation."
-        ),
-    },
+    "knowledge": _ADMIN["knowledge"],
+    "org": _ADMIN["org"],
     "integrations": {
         "list": Cmd("GET", "/integrations", "List the connected integrations."),
         "connect": Cmd(
@@ -934,120 +809,13 @@ SPEC: dict[str, dict[str, Cmd]] = {
         ),
         "delete": Cmd("DELETE", "/connectors/{connectorId}", "Delete a network connector."),
     },
-    "webhooks": {
-        "list": Cmd("GET", "/webhooks", "List webhooks."),
-        "create": Cmd(
-            "POST",
-            "/webhooks",
-            "Create a webhook.",
-            body=(
-                P("url", required=True, help="Delivery URL."),
-                P("events", "list", required=True, help="Event names to deliver."),
-                P("business_unit", help="Business unit filter."),
-                P("is_active", "bool", help="Turn the webhook on or off."),
-            ),
-        ),
-        "get": Cmd("GET", "/webhooks/{webhookId}", "Get one webhook."),
-        "update": Cmd(
-            "PATCH",
-            "/webhooks/{webhookId}",
-            "Update a webhook.",
-            body=(
-                P("url", help="Delivery URL."),
-                P("events", "list", help="Event names to deliver."),
-                P("business_unit", help="Business unit filter."),
-                P("is_active", "bool", help="Turn the webhook on or off."),
-                P("rotate_secret", "bool", help="Create a new signing secret."),
-            ),
-        ),
-        "delete": Cmd("DELETE", "/webhooks/{webhookId}", "Delete a webhook."),
-        "deliveries": Cmd(
-            "GET",
-            "/webhooks/{webhookId}/deliveries",
-            "List the deliveries of a webhook.",
-            query=(
-                P("page", "int", help="Results page (starts at 1)."),
-                P("limit", "int", help="Results per page (1-100)."),
-            ),
-        ),
-    },
-    "analytics": {
-        "overview": Cmd(
-            "GET",
-            "/analytics/overview",
-            "Get the analytics overview.",
-            query=_q("range", "from", "to"),
-        ),
-        "stats": Cmd("GET", "/analytics/stats", "Get the analytics statistics."),
-        "scan-frequency": Cmd(
-            "GET", "/analytics/scan-frequency", "Get the scan frequency data.", query=_q("tz")
-        ),
-    },
-    "audit": {
-        "list": Cmd(
-            "GET",
-            "/audit",
-            "List audit log entries.",
-            query=(
-                P("page", "int", help="Results page (starts at 1)."),
-                P("limit", "int", help="Results per page (1-1000)."),
-                *_q("action", "resource_type", "actor_id", "date_from", "date_to"),
-                P(
-                    "format",
-                    help="Output format: json, csv, ndjson, jsonl, snowflake, or splunk.",
-                ),
-                P("all", "bool", help="Stream all matches when exporting instead of one page."),
-            ),
-        ),
-    },
-    "costs": {
-        "overview": Cmd(
-            "GET",
-            "/llm-costs",
-            "Self-hosted only: show the LLM cost overview.",
-            query=_q("range", "from", "to"),
-        ),
-        "run": Cmd(
-            "GET",
-            "/llm-costs/runs/{runType}/{runId}",
-            "Self-hosted only: get the LLM costs of one run.",
-        ),
-    },
-    "llm-settings": {
-        "get": Cmd("GET", "/llm-settings", "Self-hosted only: get the LLM settings."),
-        "update": Cmd(
-            "PUT",
-            "/llm-settings",
-            "Self-hosted only: update the LLM settings.",
-            body=(
-                P(
-                    "modelConfigs",
-                    "json",
-                    required=True,
-                    flag="model-configs",
-                    help="JSON list of model configurations.",
-                ),
-                P("assignments", "json", required=True, help="JSON map of model assignments."),
-            ),
-        ),
-    },
-    "settings": {
-        "notifications": Cmd("GET", "/settings/notifications", "Get the notification settings."),
-        "notifications update": Cmd(
-            "PATCH",
-            "/settings/notifications",
-            "Update the notification settings.",
-            body=(
-                P("sla_reminders_enabled", "bool", help="Turn SLA reminders on or off."),
-                P("sla_reminder_email", "bool", help="Send SLA reminders by email."),
-                P("sla_reminder_slack", "bool", help="Send SLA reminders to Slack."),
-                P("sla_warning_days", "int", help="Days before an SLA warning."),
-            ),
-        ),
-    },
-    "license": {
-        "show": Cmd("GET", "/license", "Get the license information."),
-    },
+    "webhooks": _ADMIN["webhooks"],
+    "analytics": _ADMIN["analytics"],
+    "audit": _ADMIN["audit"],
+    "costs": _ADMIN["costs"],
+    "llm-settings": _ADMIN["llm-settings"],
+    "settings": _ADMIN["settings"],
+    "license": _ADMIN["license"],
     "tokens": {
         "list": Cmd("GET", "/tokens", "List API tokens.", query=_q("type")),
         "create": Cmd(
@@ -1098,67 +866,5 @@ SPEC: dict[str, dict[str, Cmd]] = {
         ),
         "delete": Cmd("DELETE", "/uploads/{uploadId}", "Delete an upload."),
     },
-    "workspaces": {
-        "list": Cmd("GET", "/workspaces", "List the workspaces of your account."),
-        "create": Cmd(
-            "POST",
-            "/workspaces",
-            "Create a workspace and become its admin.",
-            body=(P("name", required=True, help="Workspace name."),),
-        ),
-    },
-}
-
-
-# Default verbs let a bare group name run its most common read command.
-DEFAULT_VERBS: dict[str, str] = {
-    "scans": "list",
-    "vulns": "list",
-    "domains": "list",
-    "repos": "list",
-    "workspaces": "list",
-    "schedules": "list",
-    "pr-reviews": "list",
-    "billing": "credits",
-    "chat": "list",
-    "knowledge": "list",
-    "org": "get",
-    "integrations": "list",
-    "connectors": "list",
-    "webhooks": "list",
-    "analytics": "overview",
-    "costs": "overview",
-    "audit": "list",
-    "llm-settings": "get",
-    "settings": "notifications",
-    "license": "show",
-    "tokens": "list",
-    "supply-chain": "summary",
-}
-
-
-GROUP_HELP: dict[str, str] = {
-    "scans": "Start, watch, and manage scans",
-    "vulns": "Triage and remediate vulnerabilities",
-    "domains": "Manage domain assets and test users",
-    "repos": "Manage repository assets and supply-chain scans",
-    "supply-chain": "Organization supply-chain summary",
-    "schedules": "Manage scan schedules",
-    "pr-reviews": "Manage pull request reviews",
-    "billing": "Credits, top-ups, and automatic top-up",
-    "chat": "Interactive pentest chat sessions",
-    "knowledge": "Manage the knowledge base",
-    "org": "Manage the organization and its members",
-    "integrations": "Connect Git providers and other integrations",
-    "workspaces": "List, create, and switch workspaces",
-    "connectors": "Manage network connectors",
-    "webhooks": "Manage webhooks",
-    "analytics": "Read analytics data",
-    "audit": "Read the audit log",
-    "costs": "Self-hosted only: read LLM cost data",
-    "llm-settings": "Self-hosted only: manage LLM model settings",
-    "settings": "Manage notification settings",
-    "license": "Read license information",
-    "tokens": "Manage API tokens",
-    "uploads": "Upload files for scans",
+    "workspaces": _ADMIN["workspaces"],
 }

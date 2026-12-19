@@ -1,5 +1,11 @@
 //! Keep argparse's grammar and translate usage errors into the CLI contract.
-use pyo3::{prelude::*, types::PyDict};
+#[macro_use]
+#[path = "../../../shared/api.rs"]
+mod api;
+use api::*;
+mod admin;
+mod options;
+use options::{collect, common_parser, resolve, validate_body};
 
 #[pyfunction]
 fn error(parser: &Bound<'_, PyAny>, message: &str) -> PyResult<()> {
@@ -30,7 +36,9 @@ fn arguments(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let parser = py
         .import("builtins")?
         .call_method1("type", ("CloudArgumentParser", (base,), attrs))?;
-    m.add("CloudArgumentParser", parser)
+    m.add("CloudArgumentParser", parser)?;
+    admin::register(m)?;
+    export!(m, collect, common_parser, resolve, validate_body)
 }
 
 #[test]

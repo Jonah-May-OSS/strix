@@ -6,8 +6,6 @@ sends the HTTP request, renders the result, and returns the exit code.
 
 from __future__ import annotations
 
-import argparse
-import json
 import re
 import sys
 import time
@@ -20,16 +18,19 @@ from rich.markup import escape
 
 import strix.interface.cloud.http as http  # noqa: PLR0402
 from strix.interface import cloud_policy, display
-from strix.interface.cloud.arguments import CloudArgumentParser
+from strix.interface.cloud import arguments
 from strix.interface.cloud.billing import run_topup
 from strix.interface.cloud.render import emit, json_mode
 from strix.interface.cloud.source_scan import LocalSourceScan
-from strix.interface.cloud.spec import DEFAULT_VERBS, SPEC, Cmd, P
 from strix.interface.terminal_text import sanitize_terminal_text
 
 
 if TYPE_CHECKING:
+    import argparse
+
     import requests
+
+    from strix.interface.cloud.spec import Cmd
 
 
 _emit_error = display._emit_error
@@ -61,10 +62,11 @@ _RETRYABLE_IDEMPOTENCY_CODES = frozenset(
 
 
 _dest = display._dest
-_metavar = display._metavar
+_collect = arguments.collect
+_validate_body = arguments.validate_body
+resolve = arguments.resolve
 
 
-_positive_seconds = cloud_policy._positive_seconds
 _audit_export_format = cloud_policy._audit_export_format
 _one_time_secret_warning = cloud_policy._one_time_secret_warning
 _uses_raw_binary_stdout = cloud_policy._uses_raw_binary_stdout
@@ -88,23 +90,6 @@ def _resolve_idempotency_key(cmd: Cmd, args: argparse.Namespace) -> str | None:
             exit_code=http.EXIT_USAGE,
         )
     return key
-
-
-def resolve(group: str, tokens: list[str]) -> tuple[Cmd, list[str]] | None:
-    """Find the command for a verb. Two-word verbs match before one-word verbs."""
-    commands = SPEC.get(group)
-    if commands is None:
-        return None
-    if len(tokens) >= 2:
-        two = f"{tokens[0]} {tokens[1]}"
-        if two in commands:
-            return commands[two], tokens[2:]
-    if tokens and tokens[0] in commands:
-        return commands[tokens[0]], tokens[1:]
-    default = DEFAULT_VERBS.get(group)
-    if default is not None and (not tokens or tokens[0].startswith("-")):
-        return commands[default], tokens
-    return None
 
 
 def run(group: str, verb_label: str, cmd: Cmd, argv: list[str]) -> int:
@@ -388,133 +373,10 @@ def _set_default_scan_engagement(body: dict[str, Any], *, has_local_source: bool
         body["engagement_type"] = "code_review"
 
 
-def _validate_body(cmd: Cmd, body: dict[str, Any]) -> None:
-    missing = [
-        "--" + (param.flag or param.name.replace("_", "-"))
-        for param in cmd.body
-        if param.required and body.get(param.name) is None
-    ]
-    if missing:
-        raise http.CloudError(
-            "missing required request field(s): "
-            + ", ".join(missing)
-            + ". Supply them as options or with --data @file/-.",
-            exit_code=http.EXIT_USAGE,
-        )
-    if (
-        cmd.method == "POST"
-        and cmd.path == "/tokens"
-        and body.get("expires_at") is not None
-        and body.get("expires_in_days") is not None
-    ):
-        raise http.CloudError(
-            "--expires-at and --expires-in-days are mutually exclusive.",
-            exit_code=http.EXIT_USAGE,
-        )
-
-
 def _build_parser(group: str, verb_label: str, cmd: Cmd) -> argparse.ArgumentParser:
-    parser = CloudArgumentParser(prog=f"strix cloud {group} {verb_label}", description=cmd.help)
-    for name in _PLACEHOLDER.findall(cmd.path):
-        parser.add_argument(_dest(name), metavar=_metavar(name))
-    for param in cmd.query:
-        _add_option(parser, param, required=param.required)
-    for param in cmd.body:
-        # Required body fields may be supplied securely through --data @file/-;
-        # validate them only after the two body sources are merged.
-        _add_option(parser, param, required=False)
-    json_help = "Print the raw JSON response."
-    if cmd.binary:
-        json_help = "With --output, print structured download metadata as JSON."
-    elif cmd.path == "/audit":
-        json_help = "Print JSON results, or download metadata when exporting with --output."
-    parser.add_argument("--json", action="store_true", help=json_help)
-    parser.add_argument("--token", default=None, help="API token override.")
-    parser.add_argument(
-        "--workspace-id",
-        default=None,
-        metavar="ORG_ID",
-        help="Expected workspace for an override CLI token (or STRIX_WORKSPACE_ID).",
+    parser = arguments.common_parser(
+        group, verb_label, cmd, _PLACEHOLDER.findall(cmd.path), _DEFAULT_WAIT_TIMEOUT_S
     )
-    parser.add_argument("--app-url", default=None, metavar="URL", help="Platform URL override.")
-    parser.add_argument(
-        "--timeout",
-        default=None,
-        type=_positive_seconds,
-        metavar="SECONDS",
-        help="Request timeout in seconds.",
-    )
-    if cmd.method in ("POST", "PUT", "PATCH"):
-        parser.add_argument(
-            "--data",
-            default=None,
-            metavar="JSON",
-            help="JSON object with extra request fields. Use @file to read a file, or - for stdin.",
-        )
-    _add_idempotency_option(parser, cmd)
-    if cmd.path == "/billing/auto-topup" and cmd.method == "PUT":
-        parser.add_argument(
-            "--no-monthly-cap",
-            action="store_true",
-            help="Remove the monthly cap. Omit this flag to keep the stored cap.",
-        )
-    if cmd.binary or cmd.path == "/audit":
-        output_help = (
-            "Write the CSV or NDJSON-compatible export to this file."
-            if cmd.path == "/audit" and not cmd.binary
-            else "Write to this file."
-        )
-        parser.add_argument("--output", default=None, metavar="FILE", help=output_help)
-        parser.add_argument(
-            "--force",
-            action="store_true",
-            help="Replace --output if it already exists.",
-        )
-    if cmd.link:
-        parser.add_argument(
-            "--no-browser",
-            action="store_true",
-            help="Do not open the browser. Print the URL only.",
-        )
-    if cmd.wait_path or cmd.wait_self:
-        parser.add_argument(
-            "--wait", action="store_true", help="Wait until the operation reaches a final state."
-        )
-        parser.add_argument(
-            "--wait-timeout",
-            type=_positive_seconds,
-            default=float(_DEFAULT_WAIT_TIMEOUT_S),
-            metavar="SECONDS",
-            help=(
-                "Maximum total time to wait before returning an error "
-                f"(default: {_DEFAULT_WAIT_TIMEOUT_S})."
-            ),
-        )
-    if cmd.path == "/billing/topup":
-        payment_mode = parser.add_mutually_exclusive_group()
-        payment_mode.add_argument(
-            "--yes",
-            action="store_true",
-            help=(
-                "Explicitly authorize payment without a TTY prompt. Required in "
-                "non-interactive mode."
-            ),
-        )
-        payment_mode.add_argument(
-            "--no-pay",
-            action="store_true",
-            help="Print the payment challenge instead of paying it.",
-        )
-        parser.add_argument(
-            "--payment-method",
-            default=None,
-            metavar="PM_ID",
-            help=(
-                "Pay with the mppx wallet client and this Stripe payment method "
-                "instead of the Stripe Link wallet. Defaults to "
-                "MPPX_STRIPE_PAYMENT_METHOD."
-            ),
-        )
     if cmd.path == "/scans" and cmd.method == "POST":
         parser.add_argument(
             "--source",
@@ -570,20 +432,6 @@ def _build_parser(group: str, verb_label: str, cmd: Cmd) -> argparse.ArgumentPar
             help="Include nested archives. Use only when they are required source inputs.",
         )
     return parser
-
-
-def _add_idempotency_option(parser: argparse.ArgumentParser, cmd: Cmd) -> None:
-    if not cmd.idempotent:
-        return
-    parser.add_argument(
-        "--idempotency-key",
-        default=None,
-        metavar="KEY",
-        help=(
-            "Stable key for an exact retry after an ambiguous response. A fresh UUID is "
-            "generated when omitted; never reuse a key for a different request."
-        ),
-    )
 
 
 def _wait_status_error(
@@ -679,62 +527,6 @@ def _attach_idempotency_recovery(payload: dict[str, Any], idempotency_key: str |
             "retry_same_request": True,
         }
     )
-
-
-def _add_option(parser: argparse.ArgumentParser, param: P, *, required: bool) -> None:
-    flag = "--" + (param.flag or param.name.replace("_", "-"))
-    if param.kind == "bool":
-        parser.add_argument(
-            flag,
-            dest=param.name,
-            action=argparse.BooleanOptionalAction,
-            default=None,
-            required=required,
-            help=param.help,
-        )
-    elif param.kind == "list":
-        parser.add_argument(
-            flag,
-            dest=param.name,
-            nargs="+",
-            default=None,
-            required=required,
-            help=param.help,
-        )
-    elif param.kind in ("int", "float"):
-        parser.add_argument(
-            flag,
-            dest=param.name,
-            type=int if param.kind == "int" else float,
-            default=None,
-            required=required,
-            help=param.help,
-        )
-    else:
-        parser.add_argument(flag, dest=param.name, default=None, required=required, help=param.help)
-
-
-def _collect(args: argparse.Namespace, params: tuple[P, ...]) -> dict[str, Any]:
-    values: dict[str, Any] = {}
-    for param in params:
-        value = getattr(args, param.name, None)
-        if value is None:
-            continue
-        if param.kind in ("json", "json-list") and isinstance(value, str):
-            try:
-                value = json.loads(value)
-            except ValueError as exc:
-                raise http.CloudError(
-                    f"--{param.name.replace('_', '-')} must be JSON",
-                    exit_code=http.EXIT_USAGE,
-                ) from exc
-        if param.kind == "json-list" and not isinstance(value, list):
-            raise http.CloudError(
-                f"--{param.name.replace('_', '-')} must be a JSON array",
-                exit_code=http.EXIT_USAGE,
-            )
-        values[param.name] = value
-    return values
 
 
 def _created_id(created: Any) -> str | None:

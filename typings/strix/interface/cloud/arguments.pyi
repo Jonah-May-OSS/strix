@@ -1,5 +1,19 @@
 import argparse
-from typing import NoReturn
+from typing import Any, NoReturn
+
+from strix.interface.cloud.spec import Cmd, P
 
 class CloudArgumentParser(argparse.ArgumentParser):
     def error(self, message: str) -> NoReturn: ...
+
+def collect(args: argparse.Namespace, params: tuple[P, ...]) -> dict[str, Any]: ...
+def common_parser(
+    group: str, verb_label: str, cmd: Cmd, placeholders: list[str], timeout: int
+) -> CloudArgumentParser: ...
+def resolve(group: str, tokens: list[str]) -> tuple[Cmd, list[str]] | None: ...
+def validate_body(cmd: Cmd, body: dict[str, Any]) -> None: ...
+
+DEFAULT_VERBS: dict[str, str]
+GROUP_HELP: dict[str, str]
+
+def administrative_commands(cmd: type[Cmd], param_type: type[P]) -> dict[str, dict[str, Cmd]]: ...

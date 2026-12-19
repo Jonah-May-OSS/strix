@@ -40,7 +40,16 @@ pub fn register(m: &Module<'_>) -> PyResult<()> {
         "ProtocolHandshakeError",
         py.get_type::<ProtocolHandshakeError>(),
     )?;
-    export!(m, envelope, validate_ready, structured_error)
+    export!(
+        m,
+        envelope,
+        validate_ready,
+        structured_error,
+        decode_message,
+        error_identity,
+        frame_size,
+        frame
+    )
 }
 
 #[test]
@@ -144,6 +153,123 @@ fn ready_requires_ordered_capabilities() -> PyResult<()> {
         assert!(validate_ready(&encode()?)
             .unwrap_err()
             .is_instance_of::<PyValueError>(py));
+        Ok(())
+    })
+}
+
+// Wire lengths are big-endian. Check the peer's advertised size before
+// allocating a buffer or asking the event loop to read the payload.
+#[pyfunction]
+fn frame_size(header: &[u8], maximum: usize) -> PyResult<usize> {
+    use pyo3::exceptions::PyConnectionError;
+    let bytes: [u8; 4] = header
+        .try_into()
+        .map_err(|_| PyConnectionError::new_err("invalid TUI IPC frame header"))?;
+    let size = u32::from_be_bytes(bytes) as usize;
+    if size == 0 || size > maximum {
+        return Err(PyConnectionError::new_err(format!(
+            "invalid TUI IPC frame size: {size}"
+        )));
+    }
+    Ok(size)
+}
+
+#[pyfunction]
+fn frame<'p>(py: Python<'p>, raw: &[u8]) -> PyResult<Bound<'p, PyBytes>> {
+    let size = u32::try_from(raw.len())
+        .map_err(|_| PyValueError::new_err("TUI IPC frame exceeds wire limit"))?;
+    PyBytes::new_with(py, raw.len() + 4, |out| {
+        out[..4].copy_from_slice(&size.to_be_bytes());
+        out[4..].copy_from_slice(raw);
+        Ok(())
+    })
+}
+
+type Command<'p> = (Obj<'p>, Obj<'p>, Map<'p>);
+
+#[pyfunction]
+fn decode_message<'p>(raw: &Bound<'p, PyBytes>) -> PyResult<Command<'p>> {
+    use pyo3::exceptions::PyTypeError;
+    let message = decoded(raw)?;
+    let object = message
+        .cast::<PyDict>()
+        .map_err(|_| PyTypeError::new_err("message must be an object"))?;
+    let id = get(&message, "request_id")?;
+    if !id.is_instance_of::<PyString>() || !id.is_truthy()? {
+        return Err(PyValueError::new_err(
+            "command request_id must be a non-empty string",
+        ));
+    }
+    if !get(&message, "version")?.eq(VERSION)? {
+        return Err(PyValueError::new_err(format!(
+            "unsupported protocol version; expected {VERSION}"
+        )));
+    }
+    let name = get(&message, "type")?;
+    let payload = object
+        .get_item("payload")?
+        .unwrap_or_else(|| PyDict::new(raw.py()).into_any());
+    if !name.is_instance_of::<PyString>() || !payload.is_instance_of::<PyDict>() {
+        return Err(PyTypeError::new_err("invalid command envelope"));
+    }
+    if name.len()? > 128 {
+        return Err(PyValueError::new_err("command name exceeds 128 characters"));
+    }
+    Ok((id, name, payload.cast_into::<PyDict>()?))
+}
+
+// Only reparse on a validation failure. A valid ID lets the UI associate
+// an error with its request even when the rest of the envelope is invalid.
+#[pyfunction]
+fn error_identity<'p>(raw: &Bound<'p, PyBytes>) -> PyResult<(Option<Obj<'p>>, Obj<'p>)> {
+    let py = raw.py();
+    let empty = PyString::new(py, "").into_any();
+    let message = match decoded(raw) {
+        Ok(value) if value.is_instance_of::<PyDict>() => value,
+        Err(e) if !e.is_instance_of::<PyException>(py) => return Err(e),
+        _ => return Ok((None, empty)),
+    };
+    let id = get(&message, "request_id")?;
+    if !id.is_instance_of::<PyString>() || !id.is_truthy()? {
+        return Ok((None, empty));
+    }
+    let name = get(&message, "type")?;
+    let label = if name.is_instance_of::<PyString>() {
+        name.get_item(pyo3::types::PySlice::new(py, 0, 128, 1))?
+    } else {
+        empty
+    };
+    Ok((Some(id), label))
+}
+
+#[test]
+fn wire_header_and_limits() -> PyResult<()> {
+    Python::attach(|py| {
+        let bytes = frame(py, b"hello")?;
+        assert_eq!(bytes.as_bytes(), b"\x00\x00\x00\x05hello");
+        let header = &bytes.as_bytes()[..4];
+        assert_eq!(frame_size(header, 5)?, 5);
+        assert!(frame_size(header, 4).is_err());
+        assert!(frame_size(&[0; 4], 5).is_err());
+        assert!(frame_size(&[0; 3], 5).is_err());
+        Ok(())
+    })
+}
+
+#[test]
+fn correlate_rejected_commands_without_accepting_invalid_payloads() -> PyResult<()> {
+    Python::attach(|py| {
+        let raw = PyBytes::new(py, br#"{"version":3,"type":"status","request_id":"1"}"#);
+        assert!(decode_message(&raw)?.2.is_empty());
+        let invalid = PyBytes::new(
+            py,
+            br#"{"version":3,"type":"status","request_id":"1","payload":[]}"#,
+        );
+        assert!(decode_message(&invalid).is_err());
+        let (id, name) = error_identity(&invalid)?;
+        assert!(id.unwrap().eq("1")?);
+        assert!(name.eq("status")?);
+        assert!(error_identity(&PyBytes::new(py, b"\xff"))?.0.is_none());
         Ok(())
     })
 }

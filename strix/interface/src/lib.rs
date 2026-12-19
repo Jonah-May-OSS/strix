@@ -20,6 +20,7 @@ mod cloud_policy;
 mod display;
 mod environment;
 mod file_identity;
+mod git_metadata;
 mod options;
 mod panels;
 mod source_privacy;
@@ -164,6 +165,7 @@ fn interface(m: &Bound<'_, PyModule>) -> PyResult<()> {
     notices::register(m)?;
     display::register(m)?;
     environment::register(m)?;
+    git_metadata::register(m)?;
     cloud_policy::register(m)?;
     m.add_function(wrap_pyfunction!(run_offline, m)?)?;
     m.add_function(wrap_pyfunction!(main, m)?)?;
