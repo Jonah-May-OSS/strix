@@ -11,7 +11,11 @@ const CATEGORIES: [&str; 6] = [
     "wiki",
 ];
 
-fn failure<'p>(py: Python<'p>, message: &str, field: Option<&str>) -> PyResult<Dict<'p>> {
+pub(super) fn failure<'p>(
+    py: Python<'p>,
+    message: &str,
+    field: Option<&str>,
+) -> PyResult<Dict<'p>> {
     let out = failure_result(py, message)?;
     if let Some(key) = field {
         out.set_item(key, py.None())?;
@@ -30,7 +34,7 @@ fn receipt<'p>(records: &Dict<'p>, id: &str, title: &str, verb: &str) -> PyResul
 
 #[pyfunction(signature=(records,allocate,title,content,category="general",tags=None,agent_id=None,agent_name=None))]
 #[allow(clippy::too_many_arguments)]
-fn create_note<'p>(
+pub(super) fn create_note<'p>(
     records: &Dict<'p>,
     allocate: &Obj<'p>,
     title: &str,
@@ -80,7 +84,7 @@ fn create_note<'p>(
 }
 
 #[pyfunction(signature=(records,note_id,caller_agent_id=None))]
-fn get_note<'p>(
+pub(super) fn get_note<'p>(
     records: &Dict<'p>,
     note_id: &str,
     caller_agent_id: Option<&str>,
@@ -107,7 +111,7 @@ fn get_note<'p>(
 }
 
 #[pyfunction(signature=(records,note_id,title=None,content=None,tags=None))]
-fn update_note<'p>(
+pub(super) fn update_note<'p>(
     records: &Dict<'p>,
     note_id: &str,
     title: Option<&str>,
@@ -144,7 +148,7 @@ fn update_note<'p>(
 }
 
 #[pyfunction]
-fn delete_note<'p>(records: &Dict<'p>, note_id: &str) -> PyResult<Dict<'p>> {
+pub(super) fn delete_note<'p>(records: &Dict<'p>, note_id: &str) -> PyResult<Dict<'p>> {
     let Some(row) = records.get_item(note_id)? else {
         return failure_result(records.py(), &format!("Note with ID '{note_id}' not found"));
     };

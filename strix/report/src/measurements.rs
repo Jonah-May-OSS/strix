@@ -75,6 +75,10 @@ fn usage_identity<'p>(
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(begin_timing, m)?)?;
     m.add_function(wrap_pyfunction!(finish_timing, m)?)?;
+    m.add_function(wrap_pyfunction!(mcp_roster_payload, m)?)?;
+    m.add_function(wrap_pyfunction!(record_mcp_connections, m)?)?;
+    m.add_function(wrap_pyfunction!(persist_mcp_status, m)?)?;
+    m.add_function(wrap_pyfunction!(note_exit_reason, m)?)?;
     m.add_function(wrap_pyfunction!(usage_identity, m)?)
 }
 
@@ -93,6 +97,67 @@ fn attribution_has_explicit_fallbacks() -> PyResult<()> {
         let info = usage_identity(&ctx, &agent, &model, "model")?;
         assert!(info.as_any().get_item("agent_id")?.eq("Example")?);
         assert!(info.as_any().get_item("model")?.eq("local")?);
+        Ok(())
+    })
+}
+
+/// Persist only public lifecycle fields. Registry rows can carry other
+/// attributes which must never enter the run log.
+#[pyfunction]
+fn mcp_roster_payload<'p>(registry: &Obj<'p>) -> PyResult<Vec<Dict<'p>>> {
+    let mut rows = Vec::new();
+    for item in registry.call_method0("statuses")?.try_iter()? {
+        let item = item?;
+        let row = PyDict::new(registry.py());
+        for name in ["name", "provider", "tool_count", "dead", "state"] {
+            row.set_item(name, item.getattr(name)?)?;
+        }
+        rows.push(row);
+    }
+    Ok(rows)
+}
+
+#[pyfunction]
+fn record_mcp_connections(connection_names: &Obj<'_>) -> PyResult<()> {
+    let state = state::active(connection_names.py())?;
+    if !state.is_none() {
+        state.call_method1("record_mcp_connections", (connection_names,))?;
+    }
+    Ok(())
+}
+
+#[pyfunction]
+fn persist_mcp_status(roster: &Obj<'_>) -> PyResult<()> {
+    let state = state::active(roster.py())?;
+    if !state.is_none() {
+        state.call_method1("record_mcp_connection_status", (roster,))?;
+    }
+    Ok(())
+}
+
+#[pyfunction]
+fn note_exit_reason(reason: &Obj<'_>) -> PyResult<()> {
+    let state = state::active(reason.py())?;
+    if !state.is_none() && state.getattr("scan_ended_exit_reason")?.is_none() {
+        state.setattr("scan_ended_exit_reason", reason)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn roster_excludes_private_attributes() -> PyResult<()> {
+    Python::attach(|py| {
+        let namespace = py.import("types")?.getattr("SimpleNamespace")?;
+        let item = namespace.call0()?;
+        for name in ["name", "provider", "tool_count", "dead", "state", "private"] {
+            item.setattr(name, name)?;
+        }
+        let registry = namespace.call0()?;
+        let rows = PyList::new(py, [item])?;
+        registry.setattr("statuses", rows.getattr("copy")?)?;
+        let result = mcp_roster_payload(&registry)?;
+        assert_eq!(result[0].len(), 5);
+        assert!(!result[0].contains("private")?);
         Ok(())
     })
 }

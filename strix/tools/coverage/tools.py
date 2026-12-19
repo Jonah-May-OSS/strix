@@ -16,27 +16,16 @@ client-facing artifact is ``{run_dir}/coverage.json``.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
-import threading
 import uuid
-from typing import TYPE_CHECKING, Any
+from functools import partial
 
 from agents import RunContextWrapper, function_tool
 
 from strix import storage
 
 
-if TYPE_CHECKING:
-    from pathlib import Path
-
-
-logger = logging.getLogger(__name__)
-
-
-_coverage_storage: dict[str, dict[str, Any]] = {}
-_coverage_lock = threading.RLock()
-_coverage_path: Path | None = None
+_store = storage.RecordMirror("coverage", logging.getLogger(__name__))
 _ENTRY_ID_GENERATION_ATTEMPTS = 1024
 VALID_OUTCOMES = storage.VALID_OUTCOMES
 _caller_identity = storage.record_author
@@ -44,104 +33,15 @@ _validate = storage.validate_coverage
 
 
 def _generate_entry_id() -> str | None:
-    return storage.unused_record_id(_coverage_storage, uuid.uuid4, _ENTRY_ID_GENERATION_ATTEMPTS)
+    return storage.unused_record_id(_store.records, uuid.uuid4, _ENTRY_ID_GENERATION_ATTEMPTS)
 
 
-def hydrate_coverage_from_disk(state_dir: Path) -> None:
-    global _coverage_path  # noqa: PLW0603
-    with _coverage_lock:
-        _coverage_path = state_dir / "coverage.json"
-        storage.restore_records(_coverage_storage, _coverage_path, logger)
-
-
-def _persist_locked() -> None:
-    """Mirror the ledger to disk. Callers must already hold ``_coverage_lock``.
-
-    Serialization and the rename happen in one critical section. Releasing
-    the lock in between would let a writer holding an older serialization win
-    the rename and silently roll back a concurrent agent's entry, so the
-    ledger would hydrate short on resume.
-    """
-    storage.persist_records(_coverage_storage, _coverage_path, logger)
-
-
-def get_coverage_entries() -> list[dict[str, Any]]:
-    """Return every coverage entry, newest last. Used by ``finish_scan``."""
-    with _coverage_lock:
-        return storage.coverage_entries(_coverage_storage)
-
-
-def outcome_counts() -> dict[str, int]:
-    return storage.outcome_counts(get_coverage_entries())
-
-
-def _record_impl(
-    *,
-    surface: str,
-    risk_area: str,
-    outcome: str,
-    evidence: str,
-    agent_id: str | None,
-    agent_name: str | None,
-) -> dict[str, Any]:
-    with _coverage_lock:
-        result = storage.insert_entry(
-            _coverage_storage,
-            _generate_entry_id,
-            surface=surface,
-            risk_area=risk_area,
-            outcome=outcome,
-            evidence=evidence,
-            agent_id=agent_id,
-            agent_name=agent_name,
-        )
-        if result["success"]:
-            _persist_locked()
-            logger.info(
-                "Coverage recorded: id=%s outcome=%s surface=%s",
-                result["entry_id"],
-                result["outcome"],
-                surface.strip(),
-            )
-        return result
-
-
-def _update_impl(
-    *,
-    entry_id: str,
-    outcome: str,
-    evidence: str,
-    agent_id: str | None,
-    agent_name: str | None,
-) -> dict[str, Any]:
-    with _coverage_lock:
-        result = storage.revise_entry(
-            _coverage_storage,
-            entry_id=entry_id,
-            outcome=outcome,
-            evidence=evidence,
-            agent_id=agent_id,
-            agent_name=agent_name,
-        )
-        if result["success"]:
-            _persist_locked()
-            key = result["entry_id"]
-            logger.info(
-                "Coverage updated: id=%s %s -> %s surface=%s",
-                key,
-                result["previous_outcome"],
-                result["outcome"],
-                _coverage_storage[key].get("surface", ""),
-            )
-        return result
-
-
-def _list_impl(
-    *, outcome: str | None, surface: str | None, caller_agent_id: str | None
-) -> dict[str, Any]:
-    return storage.coverage_listing(
-        get_coverage_entries(), outcome=outcome, surface=surface, caller_agent_id=caller_agent_id
-    )
+hydrate_coverage_from_disk = _store.hydrate
+get_coverage_entries = _store.entries
+outcome_counts = _store.outcome_counts
+_record_impl = partial(_store.record_entry, _generate_entry_id)
+_update_impl = _store.update_entry
+_list_impl = _store.list_entries
 
 
 @function_tool(timeout=30)
@@ -207,7 +107,8 @@ async def record_coverage(
             the test performed, or the missing piece.
     """
     agent_id, agent_name = _caller_identity(ctx)
-    result = await asyncio.to_thread(
+    return await asyncio.to_thread(
+        storage.render_record,
         _record_impl,
         surface=surface,
         risk_area=risk_area,
@@ -216,7 +117,6 @@ async def record_coverage(
         agent_id=agent_id,
         agent_name=agent_name,
     )
-    return json.dumps(result, ensure_ascii=False, default=str)
 
 
 @function_tool(timeout=30)
@@ -262,7 +162,8 @@ async def update_coverage(
             know why this closed differently the second time.
     """
     agent_id, agent_name = _caller_identity(ctx)
-    result = await asyncio.to_thread(
+    return await asyncio.to_thread(
+        storage.render_record,
         _update_impl,
         entry_id=entry_id,
         outcome=outcome,
@@ -270,7 +171,6 @@ async def update_coverage(
         agent_id=agent_id,
         agent_name=agent_name,
     )
-    return json.dumps(result, ensure_ascii=False, default=str)
 
 
 @function_tool(timeout=30)
@@ -299,7 +199,10 @@ async def list_coverage(
             surface name.
     """
     caller_agent_id, _ = _caller_identity(ctx)
-    result = await asyncio.to_thread(
-        _list_impl, outcome=outcome, surface=surface, caller_agent_id=caller_agent_id
+    return await asyncio.to_thread(
+        storage.render_record,
+        _list_impl,
+        outcome=outcome,
+        surface=surface,
+        caller_agent_id=caller_agent_id,
     )
-    return json.dumps(result, ensure_ascii=False, default=str)

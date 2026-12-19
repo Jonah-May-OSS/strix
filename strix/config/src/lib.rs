@@ -6,6 +6,7 @@ mod catalog;
 mod documents;
 mod history;
 mod model_names;
+mod sdk_defaults;
 mod validation;
 
 const MODELS: [&str; 8] = [
@@ -53,6 +54,7 @@ fn config(m: &Bound<'_, PyModule>) -> PyResult<()> {
     history::register(m)?;
     budget::register(m)?;
     catalog::register(m)?;
+    sdk_defaults::register(m)?;
     documents::register(m)?;
     let mut names = MODELS.to_vec();
     names.extend(FUNCTIONS);

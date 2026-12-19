@@ -1,8 +1,19 @@
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 type _Index = dict[tuple[str, str], Path | None]
 
+def register_dir(
+    path: str | Path, registered: list[Path], preferred: set[Path], priority: bool
+) -> None: ...
+def search_dirs(
+    registered: tuple[Path, ...], configured: tuple[Path, ...], builtin: Path
+) -> tuple[Path, ...]: ...
+def document_matches(roots: tuple[Path, ...], hidden: frozenset[str], name: str) -> list[Path]: ...
+def validate_requested(
+    requested: list[str], limit: int | None, index: Callable[[], _Index]
+) -> str | None: ...
 def configured_dirs(variable: str) -> tuple[Path, ...]: ...
 def index_documents(roots: tuple[Path, ...], hidden: frozenset[str]) -> _Index: ...
 def catalog_rows(

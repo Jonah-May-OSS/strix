@@ -3,31 +3,19 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
-import threading
 import uuid
-from typing import TYPE_CHECKING, Any
+from functools import partial
 
 from agents import RunContextWrapper, function_tool
 
 from strix import storage
-from strix.tools.nullish import clean_optional
 
 
-if TYPE_CHECKING:
-    from pathlib import Path
-
-logger = logging.getLogger(__name__)
-
-
-_notes_storage: dict[str, dict[str, Any]] = {}
-_notes_lock = threading.RLock()
+_store = storage.RecordMirror("notes", logging.getLogger(__name__))
+_notes_storage = _store.records
+_notes_lock = _store.lock
 _NOTE_ID_GENERATION_ATTEMPTS = 1024
-
-_notes_path: Path | None = None
-
-
 _caller_identity = storage.record_author
 
 
@@ -35,97 +23,12 @@ def _generate_note_id() -> str | None:
     return storage.unused_record_id(_notes_storage, uuid.uuid4, _NOTE_ID_GENERATION_ATTEMPTS)
 
 
-def hydrate_notes_from_disk(state_dir: Path) -> None:
-    global _notes_path  # noqa: PLW0603
-    with _notes_lock:
-        _notes_path = state_dir / "notes.json"
-        storage.restore_records(_notes_storage, _notes_path, logger)
-
-
-def _persist() -> None:
-    with _notes_lock:
-        storage.persist_records(_notes_storage, _notes_path, logger)
-
-
-def _create_note_impl(
-    title: str,
-    content: str,
-    category: str = "general",
-    tags: list[str] | None = None,
-    agent_id: str | None = None,
-    agent_name: str | None = None,
-) -> dict[str, Any]:
-    with _notes_lock:
-        try:
-            result = storage.create_note(
-                _notes_storage,
-                _generate_note_id,
-                title,
-                content,
-                category,
-                tags,
-                agent_id,
-                agent_name,
-            )
-        except (ValueError, TypeError) as e:
-            return {"success": False, "error": f"Failed to create note: {e}", "note_id": None}
-        if result["success"]:
-            _persist()
-        return result
-
-
-def _list_notes_impl(
-    category: str | None = None,
-    tags: list[str] | None = None,
-    search: str | None = None,
-    include_content: bool = False,
-    caller_agent_id: str | None = None,
-) -> dict[str, Any]:
-    with _notes_lock:
-        return storage.note_listing(
-            _notes_storage,
-            category=clean_optional(category),
-            tags=tags,
-            search=clean_optional(search),
-            include_content=include_content,
-            caller_agent_id=caller_agent_id,
-        )
-
-
-def _get_note_impl(note_id: str, caller_agent_id: str | None = None) -> dict[str, Any]:
-    with _notes_lock:
-        try:
-            result = storage.get_note(_notes_storage, note_id, caller_agent_id)
-        except (ValueError, TypeError) as e:
-            return {"success": False, "error": f"Failed to get note: {e}", "note": None}
-        return result
-
-
-def _update_note_impl(
-    note_id: str,
-    title: str | None = None,
-    content: str | None = None,
-    tags: list[str] | None = None,
-) -> dict[str, Any]:
-    with _notes_lock:
-        try:
-            result = storage.update_note(_notes_storage, note_id, title, content, tags)
-        except (ValueError, TypeError) as e:
-            return {"success": False, "error": f"Failed to update note: {e}"}
-        if result["success"]:
-            _persist()
-        return result
-
-
-def _delete_note_impl(note_id: str) -> dict[str, Any]:
-    with _notes_lock:
-        try:
-            result = storage.delete_note(_notes_storage, note_id)
-        except (ValueError, TypeError) as e:
-            return {"success": False, "error": f"Failed to delete note: {e}"}
-        if result["success"]:
-            _persist()
-        return result
+hydrate_notes_from_disk = _store.hydrate
+_create_note_impl = partial(_store.create_note, _generate_note_id)
+_list_notes_impl = _store.list_notes
+_get_note_impl = _store.get_note
+_update_note_impl = _store.update_note
+_delete_note_impl = _store.delete_note
 
 
 @function_tool(timeout=30)
@@ -168,12 +71,15 @@ async def create_note(
         tags: Optional free-form tags.
     """
     agent_id, agent_name = _caller_identity(ctx)
-    return json.dumps(
-        await asyncio.to_thread(
-            _create_note_impl, title, content, category, tags, agent_id, agent_name
-        ),
-        ensure_ascii=False,
-        default=str,
+    return await asyncio.to_thread(
+        storage.render_record,
+        _create_note_impl,
+        title,
+        content,
+        category,
+        tags,
+        agent_id,
+        agent_name,
     )
 
 
@@ -207,17 +113,14 @@ async def list_notes(
             when True the full ``content`` is included.
     """
     caller_agent_id, _ = _caller_identity(ctx)
-    return json.dumps(
-        await asyncio.to_thread(
-            _list_notes_impl,
-            category=category,
-            tags=tags,
-            search=search,
-            include_content=include_content,
-            caller_agent_id=caller_agent_id,
-        ),
-        ensure_ascii=False,
-        default=str,
+    return await asyncio.to_thread(
+        storage.render_record,
+        _list_notes_impl,
+        category=category,
+        tags=tags,
+        search=search,
+        include_content=include_content,
+        caller_agent_id=caller_agent_id,
     )
 
 
@@ -229,11 +132,7 @@ async def get_note(ctx: RunContextWrapper, note_id: str) -> str:
         note_id: Note id from ``create_note`` or a ``list_notes`` entry.
     """
     caller_agent_id, _ = _caller_identity(ctx)
-    return json.dumps(
-        await asyncio.to_thread(_get_note_impl, note_id, caller_agent_id),
-        ensure_ascii=False,
-        default=str,
-    )
+    return await asyncio.to_thread(storage.render_record, _get_note_impl, note_id, caller_agent_id)
 
 
 @function_tool(timeout=30)
@@ -256,16 +155,13 @@ async def update_note(
         content: New content, or ``None`` to keep.
         tags: New tags list, or ``None`` to keep.
     """
-    return json.dumps(
-        await asyncio.to_thread(
-            _update_note_impl,
-            note_id=note_id,
-            title=title,
-            content=content,
-            tags=tags,
-        ),
-        ensure_ascii=False,
-        default=str,
+    return await asyncio.to_thread(
+        storage.render_record,
+        _update_note_impl,
+        note_id=note_id,
+        title=title,
+        content=content,
+        tags=tags,
     )
 
 
@@ -276,6 +172,4 @@ async def delete_note(ctx: RunContextWrapper, note_id: str) -> str:
     Args:
         note_id: Note id to delete.
     """
-    return json.dumps(
-        await asyncio.to_thread(_delete_note_impl, note_id), ensure_ascii=False, default=str
-    )
+    return await asyncio.to_thread(storage.render_record, _delete_note_impl, note_id)

@@ -280,6 +280,10 @@ pub(super) fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = PyModule::new(py, "strix.config.documents")?;
     m.setattr("__package__", "strix.config")?;
     m.add_function(wrap_pyfunction!(configured_dirs, &m)?)?;
+    m.add_function(wrap_pyfunction!(register_dir, &m)?)?;
+    m.add_function(wrap_pyfunction!(search_dirs, &m)?)?;
+    m.add_function(wrap_pyfunction!(document_matches, &m)?)?;
+    m.add_function(wrap_pyfunction!(validate_requested, &m)?)?;
     m.add_function(wrap_pyfunction!(parse_frontmatter, &m)?)?;
     m.add_function(wrap_pyfunction!(index_documents, &m)?)?;
     m.add_function(wrap_pyfunction!(catalog_rows, &m)?)?;
@@ -323,6 +327,139 @@ fn frontmatter_preserves_unicode_and_normalizes_yaml_scalars() -> PyResult<()> {
         assert!(meta.as_any().get_item("empty")?.eq("")?);
         assert!(meta.as_any().get_item("n")?.eq("7")?);
         assert!(body.eq("β\n")?);
+        Ok(())
+    })
+}
+
+/// Search roots retain pathlib semantics (including case-insensitive equality
+/// on Windows). Respect registration order and re-read environment overrides.
+#[pyfunction]
+fn register_dir(
+    path: &Obj<'_>,
+    registered: &Bound<'_, PyList>,
+    preferred: &Bound<'_, PySet>,
+    priority: bool,
+) -> PyResult<()> {
+    let py = path.py();
+    let dir = py.import("pathlib")?.call_method1("Path", (path,))?;
+    if priority {
+        preferred.add(&dir)?;
+    }
+    if !registered.contains(&dir)? {
+        registered.append(&dir)?;
+        logger(py)?.call_method1("info", ("Registered extra skill dir: %s", dir))?;
+    }
+    Ok(())
+}
+
+#[pyfunction]
+fn search_dirs<'p>(
+    registered: &Obj<'p>,
+    configured: &Obj<'p>,
+    builtin: &Obj<'p>,
+) -> PyResult<Bound<'p, pyo3::types::PyTuple>> {
+    let paths = PyList::empty(registered.py());
+    for dirs in [registered, configured] {
+        for path in dirs.try_iter()? {
+            let path = path?;
+            if path.call_method0("is_dir")?.is_truthy()? && !paths.contains(&path)? {
+                paths.append(path)?;
+            }
+        }
+    }
+    if builtin.call_method0("is_dir")?.is_truthy()? {
+        paths.append(builtin)?;
+    }
+    Ok(paths.to_tuple())
+}
+
+fn root_candidate<'p>(dir: &Obj<'p>, file: &str) -> PyResult<Option<Obj<'p>>> {
+    let path = dir.call_method1("joinpath", (file,))?;
+    if !path.call_method0("exists")?.is_truthy()? || !path.getattr("suffix")?.eq(".md")? {
+        return Ok(None);
+    }
+    let name = path.getattr("name")?;
+    Ok(
+        (!name.eq("README.md")? && !name.call_method1("startswith", ("__",))?.is_truthy()?)
+            .then_some(path),
+    )
+}
+
+/// Qualified lookups select the first match. Bare names retain every
+/// distinct category, so ambiguity can be reported by the caller.
+#[pyfunction]
+fn document_matches<'p>(roots: &Obj<'p>, hidden: &Obj<'p>, name: &str) -> PyResult<Vec<Obj<'p>>> {
+    let mut seen = BTreeSet::new();
+    let mut matches = Vec::new();
+    let (group, stem) = match name.split_once('/') {
+        Some((group, stem)) => (Some(group), stem),
+        None => (None, name),
+    };
+    let file = format!("{stem}.md");
+    for root in roots.try_iter()? {
+        let root = root?;
+        if let Some(group) = group {
+            let candidate = if group == "root" {
+                root_candidate(&root, &file)?
+            } else {
+                let path = root.call_method1("joinpath", (group, &file))?;
+                path.call_method0("exists")?.is_truthy()?.then_some(path)
+            };
+            if let Some(path) = candidate {
+                return Ok(vec![path]);
+            }
+            continue;
+        }
+        for dir in sorted(root.call_method0("iterdir")?)?.iter() {
+            if !dir.call_method0("is_dir")?.is_truthy()? {
+                continue;
+            }
+            let category = dir.getattr("name")?.extract::<String>()?;
+            if category.starts_with("__") || hidden.contains(&category)? || seen.contains(&category)
+            {
+                continue;
+            }
+            let path = dir.call_method1("joinpath", (&file,))?;
+            if path.call_method0("exists")?.is_truthy()? {
+                seen.insert(category);
+                matches.push(path);
+            }
+        }
+        if !seen.contains("root") {
+            if let Some(path) = root_candidate(&root, &file)? {
+                seen.insert("root".to_owned());
+                matches.push(path);
+            }
+        }
+    }
+    Ok(matches)
+}
+
+#[pyfunction]
+fn validate_requested(
+    requested: &Bound<'_, PyList>,
+    limit: Option<i64>,
+    index: &Obj<'_>,
+) -> PyResult<Option<String>> {
+    let count = requested.len();
+    if let Some(limit) = limit {
+        if count as i64 > limit {
+            return Ok(Some(format!("Cannot specify more than {limit} skills per agent; got {count}. Aim for 1-3 related skills per specialist.")));
+        }
+    }
+    if count == 0 {
+        return Ok(None);
+    }
+    validate_names(index.call0()?.cast()?, requested.extract()?)
+}
+
+#[test]
+fn empty_or_over_limit_requests_skip_indexing() -> PyResult<()> {
+    Python::attach(|py| {
+        let list = PyList::empty(py);
+        assert_eq!(validate_requested(&list, None, &list)?, None);
+        list.append("name")?;
+        assert!(validate_requested(&list, Some(0), &list)?.is_some());
         Ok(())
     })
 }

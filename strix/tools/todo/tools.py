@@ -2,21 +2,12 @@
 
 from __future__ import annotations
 
-import json
 import logging
-import threading
 import uuid
-from typing import TYPE_CHECKING, Any
 
 from agents import RunContextWrapper, function_tool
 
 from strix import storage
-
-
-if TYPE_CHECKING:
-    from pathlib import Path
-
-logger = logging.getLogger(__name__)
 
 
 VALID_PRIORITIES = storage.VALID_PRIORITIES
@@ -28,43 +19,9 @@ _normalize_bulk_updates = storage._normalize_bulk_updates
 _normalize_bulk_todos = storage._normalize_bulk_todos
 _apply_single_update = storage._apply_single_update
 
-_todos_storage: dict[str, dict[str, dict[str, Any]]] = {}
-
-_todos_path: Path | None = None
-_todos_io_lock = threading.RLock()
-
-
-def hydrate_todos_from_disk(state_dir: Path) -> None:
-    global _todos_path  # noqa: PLW0603
-    with _todos_io_lock:
-        _todos_path = state_dir / "todos.json"
-        storage.restore_records(_todos_storage, _todos_path, logger, grouped=True)
-
-
-def _persist() -> None:
-    with _todos_io_lock:
-        storage.persist_records(_todos_storage, _todos_path, logger)
-
-
-def _agent_id_from(ctx: RunContextWrapper) -> str:
-    inner = ctx.context if isinstance(ctx.context, dict) else {}
-    return str(inner.get("agent_id") or "default")
-
-
-def _get_agent_todos(agent_id: str) -> dict[str, dict[str, Any]]:
-    return _todos_storage.setdefault(agent_id, {})
-
-
-def _write_todos(agent_id: str, operation: Any, value: str, **kwargs: Any) -> str:
-    with _todos_io_lock:
-        try:
-            result = operation(_get_agent_todos(agent_id), value, **kwargs)
-        except (ValueError, TypeError) as e:
-            prefix = "Failed to create todo: " if operation is storage.create_todos else ""
-            result = {"success": False, "error": f"{prefix}{e}"}
-        if result["success"] or any(result.get(key) for key in ("updated", "marked", "deleted")):
-            _persist()
-        return json.dumps(result, ensure_ascii=False, default=str)
+_store = storage.RecordMirror("todos", logging.getLogger(__name__))
+_todos_storage = _store.records
+hydrate_todos_from_disk = _store.hydrate
 
 
 @function_tool(timeout=30)
@@ -107,7 +64,7 @@ async def create_todo(ctx: RunContextWrapper, todos: str) -> str:
         skipped rather than duplicated; skipped titles come back under
         ``skipped``.
     """
-    return _write_todos(_agent_id_from(ctx), storage.create_todos, todos, new_uuid=uuid.uuid4)
+    return _store.todos(ctx, storage.create_todos, todos, new_uuid=uuid.uuid4)
 
 
 @function_tool(timeout=30)
@@ -126,19 +83,7 @@ async def list_todos(
         priority: Filter — ``"low"`` / ``"normal"`` / ``"high"`` /
             ``"critical"``.
     """
-    with _todos_io_lock:
-        try:
-            result = storage.todo_listing(_get_agent_todos(_agent_id_from(ctx)), status, priority)
-        except (ValueError, TypeError) as e:
-            result = {
-                "success": False,
-                "error": f"Failed to list todos: {e}",
-                "todos": [],
-                "filtered_count": 0,
-                "total_count": 0,
-                "summary": dict.fromkeys(VALID_STATUSES, 0),
-            }
-        return json.dumps(result, ensure_ascii=False, default=str)
+    return _store.todos(ctx, storage.todo_listing, status=status, priority=priority)
 
 
 @function_tool(timeout=30)
@@ -170,11 +115,7 @@ async def update_todo(ctx: RunContextWrapper, updates: str) -> str:
             ``[{"todo_id": "abc", "status": "in_progress",
             "priority": "high"}]``.
     """
-    return _write_todos(_agent_id_from(ctx), storage.update_todos, updates)
-
-
-def _mark(*, agent_id: str, todo_ids: str, new_status: str) -> str:
-    return _write_todos(agent_id, storage.change_todos, todo_ids, new_status=new_status)
+    return _store.todos(ctx, storage.update_todos, updates)
 
 
 @function_tool(timeout=30)
@@ -187,7 +128,7 @@ async def mark_todo_done(ctx: RunContextWrapper, todo_ids: str) -> str:
         todo_ids: JSON array of todo IDs to mark done. For one todo,
             pass a one-item list.
     """
-    return _mark(agent_id=_agent_id_from(ctx), todo_ids=todo_ids, new_status="done")
+    return _store.todos(ctx, storage.change_todos, todo_ids, new_status="done")
 
 
 @function_tool(timeout=30)
@@ -200,7 +141,7 @@ async def mark_todo_pending(ctx: RunContextWrapper, todo_ids: str) -> str:
         todo_ids: JSON array of todo IDs to reset to pending. For one
             todo, pass a one-item list.
     """
-    return _mark(agent_id=_agent_id_from(ctx), todo_ids=todo_ids, new_status="pending")
+    return _store.todos(ctx, storage.change_todos, todo_ids, new_status="pending")
 
 
 @function_tool(timeout=30)
@@ -213,4 +154,4 @@ async def delete_todo(ctx: RunContextWrapper, todo_ids: str) -> str:
         todo_ids: JSON array of todo IDs to delete. For one todo, pass
             a one-item list.
     """
-    return _write_todos(_agent_id_from(ctx), storage.change_todos, todo_ids, new_status=None)
+    return _store.todos(ctx, storage.change_todos, todo_ids, new_status=None)

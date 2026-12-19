@@ -21,7 +21,6 @@ import json
 import logging
 import re
 import subprocess
-import threading
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -43,12 +42,11 @@ _MAX_AMENDMENTS = 40
 _GIT_TIMEOUT_SECONDS = 10
 _DEFAULT_PORTS = {"http": "80", "https": "443"}
 
-_store_lock = threading.RLock()
+_store = storage.RecordMirror("threat_models", logger)
+_store_lock = _store.lock
+_MODELS = _store.records
+hydrate_threat_models_from_disk = _store.hydrate
 
-# The whole store: target identity -> model. It holds exactly the models this
-# scan derived, and is mirrored to the run's state directory for resume.
-_MODELS: dict[str, dict[str, Any]] = {}
-_store_path: Path | None = None
 
 _REQUIRED_SECTIONS = (
     "overview",
@@ -205,29 +203,6 @@ def _resolve_target(
     return (_snap_to_scan_target(raw, known) if known else raw), None
 
 
-def hydrate_threat_models_from_disk(state_dir: Path) -> None:
-    """Point the store at this run's mirror and load whatever it already holds.
-
-    A resumed scan is the same scan, so its agents have to keep the baseline
-    the earlier ones agreed on. The mirror lives under the run directory, so a
-    different scan never reads it.
-    """
-    global _store_path  # noqa: PLW0603
-    with _store_lock:
-        _store_path = state_dir / "threat_models.json"
-        storage.restore_records(_MODELS, _store_path, logger)
-
-
-def _persist_locked() -> None:
-    """Mirror the store to disk. Callers must already hold ``_store_lock``.
-
-    Serializing and renaming in one critical section keeps a writer holding an
-    older serialization from winning the rename and dropping a concurrent
-    agent's model or amendment.
-    """
-    storage.persist_records(_MODELS, _store_path, logger)
-
-
 def _missing_sections(content: str) -> list[str]:
     lowered = content.lower()
     return [section for section in _REQUIRED_SECTIONS if section not in lowered]
@@ -332,7 +307,7 @@ def _save_impl(
             "written_by": agent_name,
             "content": body,
         }
-        _persist_locked()
+        _store.flush()
 
     message = (
         "Threat model shared with this scan. Subagents should call get_threat_model "
@@ -373,7 +348,7 @@ def _append_amendment(
         if len(json.dumps(sized, ensure_ascii=False).encode("utf-8")) > _MAX_MODEL_BYTES:
             return None, "Threat model with this amendment exceeds 512KB; tighten it."
         model["amendments"] = candidate
-        _persist_locked()
+        _store.flush()
         return candidate, None
 
 

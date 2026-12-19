@@ -8,16 +8,12 @@ from typing import TYPE_CHECKING, Any
 from agents.model_settings import ModelSettings
 from openai.types.shared import Reasoning
 
+from strix import config
 from strix.config.models import (
     DEFAULT_MODEL_RETRY,
-    attribution_headers,
-    bedrock_route_supports_prompt_caching,
-    is_bedrock_route,
-    is_claude_model,
     is_known_openai_bare_model,
     model_supports_reasoning,
     request_timeout_extra_args,
-    routes_through_litellm,
 )
 from strix.core.sessions import scrub_images_from_items
 
@@ -283,13 +279,8 @@ def make_model_settings(
     return model_settings
 
 
-def _request_headers(
-    model_name: str, extra_headers: dict[str, str] | None
-) -> dict[str, str] | None:
-    headers: dict[str, str] = dict(attribution_headers(model_name))
-    if extra_headers:
-        headers.update(extra_headers)
-    return headers or None
+_request_headers = config.request_headers
+_prompt_cache_extra_args = config.prompt_cache_extra_args
 
 
 def _reasoning_settings(
@@ -309,34 +300,6 @@ def _reasoning_settings(
     if effort != "max":
         return ModelSettings(reasoning=Reasoning(effort=effort))
     return ModelSettings(extra_body={**(extra_body or {}), "reasoning_effort": "max"})
-
-
-def _prompt_cache_extra_args(model_name: str) -> dict[str, Any] | None:
-    """LiteLLM ``cache_control_injection_points`` for Claude prompt caching.
-
-    A breakpoint on each system message, plus a rolling last-message one. The
-    system prompt is split into up to three messages, which with the last
-    message uses all four breakpoints Claude allows. There is none on
-    ``tool_config``: the tools come before the system prompt, so its first
-    breakpoint caches them too. Unmapped Bedrock models get no points at all:
-    Bedrock rejects the passed-through field outright.
-
-    The field is LiteLLM's own, consumed by its transform, so it only goes to
-    routes LiteLLM serves. A bare ``claude-...`` name is served by the SDK's
-    OpenAI client instead (a gateway in front of Claude), and that client raises
-    ``TypeError`` on request kwargs it does not know.
-    """
-    if not is_claude_model(model_name) or not routes_through_litellm(model_name):
-        return None
-    if is_bedrock_route(model_name) and not bedrock_route_supports_prompt_caching(model_name):
-        return None
-
-    return {
-        "cache_control_injection_points": [
-            {"location": "message", "role": "system"},
-            {"location": "message", "index": -1},
-        ]
-    }
 
 
 def child_initial_input(

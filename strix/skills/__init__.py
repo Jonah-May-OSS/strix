@@ -23,7 +23,6 @@ _SKILL_TEMPLATES = Environment(
 )
 
 _INTERNAL_SKILL_CATEGORIES: frozenset[str] = frozenset({"scan_modes", "coordination", "analysis"})
-_ROOT_SKILL_CATEGORY = "root"
 
 # ``os.pathsep``-separated list of extra skill roots, read on every lookup so the
 # CLI can set it before the first prompt renders.
@@ -48,12 +47,7 @@ def register_skill_dir(path: str | Path, *, priority: bool = False) -> None:
     the operator's own, ahead of the built-in set, the same as the skills from
     ``STRIX_SKILLS_DIR``.
     """
-    resolved = Path(path)
-    if priority:
-        _PRIORITY_SKILL_DIRS.add(resolved)
-    if resolved not in _EXTRA_SKILL_DIRS:
-        _EXTRA_SKILL_DIRS.append(resolved)
-        logger.info("Registered extra skill dir: %s", resolved)
+    documents.register_dir(path, _EXTRA_SKILL_DIRS, _PRIORITY_SKILL_DIRS, priority)
 
 
 def registered_skill_dirs() -> tuple[Path, ...]:
@@ -72,79 +66,18 @@ def skill_search_dirs() -> tuple[Path, ...]:
     Order: directories from :func:`register_skill_dir`, then the entries of
     ``STRIX_SKILLS_DIR``, then the packaged skills.
     """
-    roots = [d for d in registered_skill_dirs() if d.is_dir()]
-    roots.extend(d for d in env_skill_dirs() if d.is_dir() and d not in roots)
-    builtin = get_strix_resource_path("skills")
-    if builtin.is_dir():
-        roots.append(builtin)
-    return tuple(roots)
+    return documents.search_dirs(
+        registered_skill_dirs(), env_skill_dirs(), get_strix_resource_path("skills")
+    )
 
 
 def _document_index() -> dict[tuple[str, str], Path | None]:
     return documents.index_documents(skill_search_dirs(), _INTERNAL_SKILL_CATEGORIES)
 
 
-def _is_selectable_root_skill_file(file_path: Path) -> bool:
-    return file_path.suffix == ".md" and not (
-        file_path.name.startswith("__") or file_path.name == "README.md"
-    )
-
-
-def _qualified_skill_file(skills_dir: Path, category: str, name: str) -> Path | None:
-    if category == _ROOT_SKILL_CATEGORY:
-        candidate = skills_dir / f"{name}.md"
-        if candidate.exists() and _is_selectable_root_skill_file(candidate):
-            return candidate
-        return None
-
-    candidate = skills_dir / category / f"{name}.md"
-    return candidate if candidate.exists() else None
-
-
 def get_all_skill_names() -> set[str]:
     """Return every user-selectable skill name (bare, no category prefix)."""
     return documents.document_names(_document_index())
-
-
-def _qualified_skill_file_for_name(skill_name: str) -> Path | None:
-    category, _, name = skill_name.partition("/")
-    for skills_dir in skill_search_dirs():
-        candidate = _qualified_skill_file(skills_dir, category, name)
-        if candidate is not None:
-            return candidate
-    return None
-
-
-def _qualified_skill_files(skill_name: str) -> list[Path]:
-    candidate = _qualified_skill_file_for_name(skill_name)
-    return [candidate] if candidate is not None else []
-
-
-def _bare_skill_files(skill_name: str) -> list[Path]:
-    seen: set[tuple[str, str]] = set()
-    candidates: list[Path] = []
-    for skills_dir in skill_search_dirs():
-        for category_dir in sorted(skills_dir.iterdir()):
-            if not category_dir.is_dir() or category_dir.name.startswith("__"):
-                continue
-            if category_dir.name in _INTERNAL_SKILL_CATEGORIES:
-                continue
-            key = (category_dir.name, skill_name)
-            if key in seen:
-                continue
-            candidate = category_dir / f"{skill_name}.md"
-            if candidate.exists():
-                seen.add(key)
-                candidates.append(candidate)
-
-        key = (_ROOT_SKILL_CATEGORY, skill_name)
-        if key in seen:
-            continue
-        root_candidate = _qualified_skill_file(skills_dir, _ROOT_SKILL_CATEGORY, skill_name)
-        if root_candidate is not None:
-            seen.add(key)
-            candidates.append(root_candidate)
-    return candidates
 
 
 def get_available_skills() -> dict[str, list[dict[str, Any]]]:
@@ -159,14 +92,7 @@ def validate_requested_skills(skill_list: list[str], max_skills: int | None = 5)
     describing what was wrong (count exceeded, unknown names).
     ``max_skills=None`` skips the count check.
     """
-    if max_skills is not None and len(skill_list) > max_skills:
-        return (
-            f"Cannot specify more than {max_skills} skills per agent; "
-            f"got {len(skill_list)}. Aim for 1-3 related skills per specialist."
-        )
-    if not skill_list:
-        return None
-    return documents.validate_names(_document_index(), skill_list)
+    return documents.validate_requested(skill_list, max_skills, _document_index)
 
 
 _LOADED_SKILLS: set[str] = set()
@@ -186,9 +112,7 @@ def get_loaded_skill_names() -> list[str]:
 
 def _candidate_skill_files(skill_name: str) -> list[Path]:
     """Resolve *skill_name* to effective matching files."""
-    if "/" in skill_name:
-        return _qualified_skill_files(skill_name)
-    return _bare_skill_files(skill_name)
+    return documents.document_matches(skill_search_dirs(), _INTERNAL_SKILL_CATEGORIES, skill_name)
 
 
 def skill_turn_limit(skill_names: list[str], turn_limits: Mapping[str, int]) -> int | None:

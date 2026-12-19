@@ -61,6 +61,7 @@ from strix.core.inputs import (
 )
 from strix.core.paths import run_dir_for, runtime_state_dir
 from strix.core.sessions import open_agent_session
+from strix.report import state as report_events
 from strix.report.state import get_global_report_state
 from strix.runtime import session_manager
 from strix.telemetry import set_scan_phase
@@ -100,18 +101,10 @@ StreamEventSink = Callable[[str, Any], None]
 McpStatusSink = Callable[[list[dict[str, Any]]], None]
 
 
-def _mcp_roster_payload(registry: McpRegistry) -> list[dict[str, Any]]:
-    """The run's MCP roster as non-secret lifecycle status dicts."""
-    return [
-        {
-            "name": status.name,
-            "provider": status.provider,
-            "tool_count": status.tool_count,
-            "dead": status.dead,
-            "state": status.state,
-        }
-        for status in registry.statuses()
-    ]
+_mcp_roster_payload = report_events.mcp_roster_payload
+_record_mcp_connections = report_events.record_mcp_connections
+_note_exit_reason = report_events.note_exit_reason
+_persist_mcp_status = report_events.persist_mcp_status
 
 
 def _mcp_prompt_roster(registry: McpRegistry) -> list[dict[str, Any]]:
@@ -125,43 +118,6 @@ def _mcp_prompt_roster(registry: McpRegistry) -> list[dict[str, Any]]:
         }
         for summary in registry.summaries()
     ]
-
-
-def _record_mcp_connections(connection_names: list[str]) -> None:
-    """Record which MCP servers this run configured, for the interfaces.
-
-    A server's tools are offered to the model under a name built from the
-    connection name and the tool's own name, which cannot be split back apart, so
-    the TUI and the run viewer need the names to match a tool call against before
-    they can show which server it went out to. Kept on the run record because the
-    viewer reads a finished run from disk.
-    """
-    report_state = get_global_report_state()
-    if report_state is None:
-        return
-    report_state.record_mcp_connections(connection_names)
-
-
-def _note_exit_reason(reason: str) -> None:
-    """Record why the scan stopped so the end-of-scan beacon reports it."""
-    report_state = get_global_report_state()
-    if report_state is not None and report_state.scan_ended_exit_reason is None:
-        report_state.scan_ended_exit_reason = reason
-
-
-def _persist_mcp_status(roster: list[dict[str, Any]]) -> None:
-    """Write the run's non-secret MCP connection status roster to run.json.
-
-    The viewer rebuilds its display by re-reading the run's files from disk, so
-    it cannot see the in-memory ``mcp_status_sink`` the TUI consumes. Persisting
-    the same non-secret roster (name / provider / tool_count / dead) gives the
-    viewer a source it can poll. Runs regardless of whether an interface sink is
-    attached, so the standalone / non-TUI CLI path records health too.
-    """
-    report_state = get_global_report_state()
-    if report_state is None:
-        return
-    report_state.record_mcp_connection_status(roster)
 
 
 def _merge_root_prompt_context(

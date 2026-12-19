@@ -3,7 +3,7 @@ use super::*;
 use pyo3::exceptions::{PyTypeError, PyValueError};
 
 const PRIORITIES: [&str; 4] = ["low", "normal", "high", "critical"];
-const STATUSES: [&str; 3] = ["pending", "in_progress", "done"];
+pub(super) const STATUSES: [&str; 3] = ["pending", "in_progress", "done"];
 
 #[pyfunction(signature=(priority,default="normal"))]
 fn _normalize_priority(priority: &Obj<'_>, default: &str) -> PyResult<String> {
