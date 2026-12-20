@@ -1,10 +1,14 @@
+import argparse
 import asyncio
 import socket
 from collections.abc import Awaitable, Callable, Iterable
 from typing import Any
 
+from strix.core.agents import AgentCoordinator
 from strix.interface.tui.backend.controller import TuiController as TuiController
+from strix.interface.tui.backend.live_view import TuiLiveView
 from strix.interface.tui.backend.server import TuiBackendServer as TuiBackendServer
+from strix.report.state import ReportState
 
 class _DisplayState:
     scan_loop: asyncio.AbstractEventLoop | None
@@ -44,6 +48,8 @@ class _DisplayState:
     def _append_message(self, text: str, level: str) -> None: ...
     def snapshot(self) -> dict[str, Any]: ...
     def state_frame(self, revision: int, previous: bytes | None) -> tuple[bytes, bytes]: ...
+    async def _quit(self, _payload: dict[str, Any]) -> dict[str, Any]: ...
+    async def _stop_agent(self, payload: dict[str, Any]) -> dict[str, Any]: ...
     async def _decide_approval(self, payload: dict[str, Any]) -> dict[str, Any]: ...
     def _viewer_approval_state(self) -> dict[str, Any]: ...
     def _viewer_approval_decide(self, approval_id: str, approved: bool) -> bool: ...
@@ -54,6 +60,30 @@ class _DisplayState:
     def event_changes(self, cursor: int) -> tuple[int, list[dict[str, Any]]]: ...
 
 class _RuntimeDisplay:
+    args: argparse.Namespace
+    live_view: TuiLiveView
+    coordinator: AgentCoordinator
+    report_state: ReportState | None
+    scan_config: dict[str, Any]
+    scan_task: asyncio.Task[None] | None
+    scan_error: BaseException | None
+    _last_sync_fingerprint: str
+    _error_noted_agents: set[str]
+    _output_syncs: set[asyncio.Task[None]]
+    model_verified: bool
+    _setup_preflight: asyncio.Task[None] | None
+    controller: TuiController
+    server: TuiBackendServer
+    def _init_runtime(self, args: argparse.Namespace) -> None: ...
+    @staticmethod
+    async def _wait_terminal(process: Any) -> None: ...
+    async def _terminal_failed(self, process: Any, exc: BaseException) -> None: ...
+    async def _close_terminal(
+        self,
+        connection: socket.socket | None,
+        prepare: asyncio.Task[None] | None,
+        sync: asyncio.Task[None] | None,
+    ) -> None: ...
     def _display_finished(self) -> None: ...
     def _display_interrupted(self) -> None: ...
     def _display_failure(self, exc: Exception) -> None: ...

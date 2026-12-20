@@ -63,6 +63,7 @@ members = [
     "interface/viewer/native",
     "interface/tui",
     "interface/tui/backend",
+    "interface/tui/backend/server",
     "interface/tui/live_view",
     "core/paths",
     "utils/resource_paths",

@@ -171,6 +171,84 @@ impl UsageAccounting {
         })
     }
 
+    async fn on_llm_start(
+        slf: Py<Self>,
+        context: Py<PyAny>,
+        agent: Py<PyAny>,
+        system_prompt: Py<PyAny>,
+        input_items: Py<PyAny>,
+    ) -> PyResult<()> {
+        let _ = (agent, system_prompt);
+        Python::attach(|py| {
+            let budget = slf.borrow(py)._budget.clone_ref(py);
+            let (budget, context, items) =
+                (budget.bind(py), context.bind(py), input_items.bind(py));
+            // Hard stops must propagate even if advisory notices fail.
+            CostBudget::before_request(budget, context)?;
+            let result = CostBudget::warn_turns(budget, context, items)
+                .and_then(|_| Self::_maybe_warn_soft_turn_limit(slf.bind(py), context, items))
+                .and_then(|_| CostBudget::warn_cost(budget, context, items));
+            if let Err(err) = result {
+                if !err.is_instance_of::<pyo3::exceptions::PyException>(py) {
+                    return Err(err);
+                }
+                let kwargs = pyo3::types::PyDict::new(py);
+                kwargs.set_item("exc_info", err.value(py))?;
+                hooks(py)?.getattr("logger")?.call_method(
+                    "exception",
+                    ("budget/turn warning injection failed",),
+                    Some(&kwargs),
+                )?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Issue soft notices ten turns early and every fifth turn from the limit.
+    fn _maybe_warn_soft_turn_limit(
+        slf: &Bound<'_, Self>,
+        context: &Object<'_>,
+        input_items: &Object<'_>,
+    ) -> PyResult<()> {
+        let py = slf.py();
+        let data = context.getattr("context")?;
+        let get = py.import("builtins")?.getattr("getattr")?;
+        let usage = get.call1((context, "usage", py.None()))?;
+        let requests = get.call1((usage, "requests", py.None()))?;
+        let limit = data.call_method1("get", (hooks(py)?.getattr("TURN_LIMIT_KEY")?,))?;
+        if !requests.is_instance_of::<pyo3::types::PyInt>()
+            || !limit.is_instance_of::<pyo3::types::PyInt>()
+        {
+            return Ok(());
+        }
+        let turns_used = requests.extract::<i64>()? as i128 + 1;
+        let limit = limit.extract::<i64>()? as i128;
+        let delta = turns_used - limit;
+        if delta != -10 && (delta < 0 || delta % 5 != 0) {
+            return Ok(());
+        }
+        let finish_tool = hooks(py)?.call_method1("subagent_finish_tool", (&data,))?;
+        let content = if delta == -10 {
+            format!("[NOTICE] You have used {turns_used} of your {limit}-turn limit. Start wrapping up: take only the steps you still need to answer your task, then call {finish_tool}. You may go past the limit only while you are still making real progress.")
+        } else {
+            format!("[NOTICE] You have used {turns_used} turns, past your {limit}-turn limit. Call {finish_tool} now with what you have, listing anything unresolved in open_items, unless your next steps are clearly making progress on your task.")
+        };
+        hooks(py)?.getattr("logger")?.call_method1(
+            "info",
+            (
+                "Turn-limit notice for agent %s: turn %d, limit %d",
+                data.call_method1("get", ("agent_id",))?,
+                turns_used,
+                limit,
+            ),
+        )?;
+        let notice = pyo3::types::PyDict::new(py);
+        notice.set_item("role", "user")?;
+        notice.set_item("content", content)?;
+        input_items.call_method1("append", (notice,))?;
+        Ok(())
+    }
+
     async fn on_llm_end(
         slf: Py<Self>,
         context: Py<PyAny>,

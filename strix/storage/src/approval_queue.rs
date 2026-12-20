@@ -297,14 +297,19 @@ impl ApprovalQueue {
     ) -> PyResult<()> {
         review_lifecycle::configure(slf, settings, event_sink, default_model)
     }
-    fn _start_review<'p>(
-        slf: &Bound<'p, Self>,
-        ctx: &Obj<'p>,
-        tool: &str,
-        args: &Dict<'p>,
-    ) -> PyResult<Option<(Obj<'p>, String)>> {
-        review_lifecycle::start(slf, ctx, tool, args)
+    async fn check(
+        slf: Py<Self>,
+        ctx: Py<PyAny>,
+        tool_name: String,
+        args: Py<PyDict>,
+    ) -> PyResult<Option<String>> {
+        review_lifecycle::review(slf, ctx, tool_name, args).await
     }
+
+    async fn _evaluate(slf: Py<Self>, state: Py<PyDict>) -> PyResult<Py<PyAny>> {
+        approval_judge::evaluate_approval(slf.into_any(), state).await
+    }
+
     async fn _check(
         slf: Py<Self>,
         context: Py<PyDict>,
