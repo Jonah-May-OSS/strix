@@ -11,7 +11,6 @@ from __future__ import annotations
 import asyncio  # noqa: F401 - native approval retry scheduling
 import logging
 from collections.abc import Callable
-from dataclasses import fields
 from typing import TYPE_CHECKING, Any
 
 from agents.retry import ModelRetryAdviceRequest  # noqa: F401 - native review retry policy
@@ -42,12 +41,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 ApprovalEventSink = Callable[[dict[str, Any]], None]
-ACTION_APPROVAL_TOOLS = frozenset(
-    {"exec_command", "write_stdin", "repeat_request", "call_mcp", "apply_patch"}
-)
-
-
-CATEGORIES = frozenset({"deletes_data", "changes_target", "disrupts_service", "safe"})
+ACTION_APPROVAL_TOOLS = storage.ACTION_APPROVAL_TOOLS
+CATEGORIES = storage.CATEGORIES
 
 LLM_SYSTEM_PROMPT = storage.LLM_SYSTEM_PROMPT
 PREFILTER_INSTRUCTIONS = storage.PREFILTER_INSTRUCTIONS
@@ -71,10 +66,7 @@ check_action = storage.check_action
 
 def separate_tool_timeout(tool: FunctionTool) -> Callable[[Any, str], Awaitable[Any]]:
     """Keep the SDK execution deadline inside, rather than around, approval waits."""
-    original = FunctionTool(
-        **{field.name: getattr(tool, field.name) for field in fields(FunctionTool) if field.init}
-    )
-    tool.timeout_seconds = None
+    original = storage.isolate_review_timeout(tool, FunctionTool)
 
     async def invoke(ctx: Any, raw_input: str) -> Any:
         if original.timeout_seconds is None:

@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import dataclasses
 import time
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -77,8 +76,7 @@ McpConnectionState = Literal[
 _RETRY_DELAY_SECONDS = 5.0
 
 
-@dataclasses.dataclass
-class McpConnectionEntry(naming.ConnectionView):
+class McpConnectionEntry(naming.ConnectionRecord):
     """One configured MCP connection a scan may reach, keyed by ``name``.
 
     Registration is inert. The first warm-up, search, schema lookup, or call
@@ -86,32 +84,6 @@ class McpConnectionEntry(naming.ConnectionView):
     shared listing task. Root and child agents therefore reuse the same session
     and catalog even when they request a cold connection concurrently.
     """
-
-    name: str
-    connection_config: McpConnectionConfig | None = dataclasses.field(
-        default=None,
-        repr=False,
-    )
-    session: SupervisedMcpSession | None = dataclasses.field(default=None, repr=False)
-    purpose: str | None = None
-    tool_count: int = 0
-    result_transform: ResultTransform | None = None
-    provider: str | None = None
-    refresh_token: Callable[[], Awaitable[str | None]] | None = dataclasses.field(
-        default=None, repr=False
-    )
-    state: McpConnectionState = "configured"
-    _catalog: list[Any] | None = dataclasses.field(default=None, repr=False)
-    _connect_task: asyncio.Task[SupervisedMcpSession] | None = dataclasses.field(
-        default=None,
-        repr=False,
-    )
-    _catalog_task: asyncio.Task[list[Any]] | None = dataclasses.field(
-        default=None,
-        repr=False,
-    )
-    _retry_after: float = dataclasses.field(default=0.0, repr=False)
-    _status_sink: Callable[[], None] | None = dataclasses.field(default=None, repr=False)
 
     async def ensure_connected(self) -> SupervisedMcpSession:
         """Return this entry's live session, connecting it once when needed."""
@@ -218,31 +190,7 @@ McpConnectionSummary = naming.McpConnectionSummary
 McpConnectionStatus = naming.McpConnectionStatus
 
 
-@dataclasses.dataclass(frozen=True)
-class McpConnectionRequest:
-    """A source-agnostic request to attach one MCP connection to a run.
-
-    The caller hands the engine an inert ``config`` (how to reach the server, its
-    name, and any auth token) plus metadata, and never a live session: the engine
-    owns connecting and cleaning up. ``provider`` is an optional source label
-    (e.g. ``"supabase"``; empty for the command-line path). ``result_transform``
-    is an optional per-connection transform run on each call's structured result
-    at the single dispatch point (strix-pro's sanitizer; empty for the
-    command-line path). ``purpose`` is the human label ``list_mcps`` reports as the
-    connection's description; when unset it falls back to ``config.notes``.
-    ``refresh_token`` optionally fetches a new bearer asynchronously after an HTTP
-    401; returning no token or the current token leaves the failure unchanged.
-    """
-
-    config: McpConnectionConfig
-    provider: str | None = None
-    result_transform: ResultTransform | None = None
-    purpose: str | None = None
-    refresh_token: Callable[[], Awaitable[str | None]] | None = dataclasses.field(
-        default=None, repr=False
-    )
-
-
+McpConnectionRequest = naming.McpConnectionRequest
 McpCallInfo = naming.McpCallInfo
 resolve_mcp_call = naming.resolve_mcp_call
 
@@ -256,9 +204,7 @@ class McpRegistry(naming.RegistryView):
     """
 
     def __init__(self) -> None:
-        self._entries: dict[str, McpConnectionEntry] = {}
-        self._status_sink: Callable[[], None] | None = None
-        self._warmup_task: asyncio.Task[None] | None = None
+        self._init_registry()
 
     def register(self, request: McpConnectionRequest) -> McpConnectionEntry:
         """Register an inert request without opening a network connection."""
@@ -313,19 +259,6 @@ class McpRegistry(naming.RegistryView):
         entry.set_status_sink(self._status_sink)
         self._entries[name] = entry
         return entry
-
-    def get(self, name: str) -> McpConnectionEntry | None:
-        """The connection registered under ``name``, or ``None``."""
-        return self._entries.get(name)
-
-    def names(self) -> list[str]:
-        """The registered connection names, in insertion order."""
-        return list(self._entries)
-
-    def clear(self) -> None:
-        """Drop every connection (the sessions themselves are closed by the
-        runner)."""
-        self._entries.clear()
 
     def start_warmup(self, *, max_concurrency: int = 6) -> asyncio.Task[None]:
         """Connect and list every configured entry with a fixed concurrency bound."""

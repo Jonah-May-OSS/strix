@@ -110,6 +110,61 @@ pub(super) fn administrative_commands<'p>(
     Ok(groups)
 }
 
+// Preserve the historic help and shell-completion order. Most groups are
+// wholly administrative. In mixed groups, insert the following block of
+// additional verbs immediately after its administrative anchor.
+fn following(group: &str, anchor: &str) -> &'static [Text] {
+    match (group, anchor) {
+        ("scans" | "chat", "list") => &["start"],
+        ("schedules" | "connectors", "list") => &["create"],
+        ("scans", "cancel") => &["message"],
+        ("scans", "report") => &["rerun", "retest-all"],
+        ("vulns", "update") => &["retest", "retest-bulk"],
+        ("repos", "remove") => &["supply-chain scan"],
+        ("schedules", "get") => &["update"],
+        ("pr-reviews", "findings") => &["start"],
+        ("chat", "get") => &["send"],
+        ("chat", "files archive") => &[
+            "credentials",
+            "credentials set",
+            "credentials clear",
+            "domains set",
+            "terminal",
+        ],
+        _ => &[],
+    }
+}
+
+#[pyfunction]
+fn command_catalog<'p>(cmd: &Obj<'p>, param_type: &Obj<'p>, extra: &Map<'p>) -> PyResult<Map<'p>> {
+    let groups = administrative_commands(cmd, param_type)?;
+    for (key, additions) in extra.iter() {
+        let group = key.extract::<String>()?;
+        let admin = groups
+            .get_item(&key)?
+            .ok_or_else(|| PyValueError::new_err(format!("Unknown group {group}")))?;
+        let remaining = additions.cast::<PyDict>()?.copy()?;
+        let ordered = PyDict::new(cmd.py());
+        for (verb, item) in admin.cast::<PyDict>()?.iter() {
+            if remaining.contains(&verb)? {
+                return Err(PyValueError::new_err(format!(
+                    "Duplicate command in {group}: {verb}"
+                )));
+            }
+            ordered.set_item(&verb, item)?;
+            for name in following(&group, &verb.extract::<String>()?) {
+                if let Some(entry) = remaining.get_item(*name)? {
+                    ordered.set_item(*name, entry)?;
+                    remaining.del_item(*name)?;
+                }
+            }
+        }
+        ordered.call_method1("update", (remaining,))?;
+        groups.set_item(key, ordered)?;
+    }
+    Ok(groups)
+}
+
 pub(super) fn register(m: &Module<'_>) -> PyResult<()> {
     for (key, items) in [("DEFAULT_VERBS", DEFAULT_VERBS), ("GROUP_HELP", GROUP_HELP)] {
         let table = PyDict::new(m.py());
@@ -118,6 +173,7 @@ pub(super) fn register(m: &Module<'_>) -> PyResult<()> {
         }
         m.add(key, table)?;
     }
+    m.add_function(wrap_pyfunction!(command_catalog, m)?)?;
     m.add_function(wrap_pyfunction!(administrative_commands, m)?)
 }
 
@@ -145,21 +201,19 @@ fn each_default_names_a_unique_read_command() {
 }
 
 const ADMIN: &[(Text, &[Command])] = &[
-    ("schedules", SCHEDULES),
-    ("uploads", UPLOADS),
     ("scans", SCANS),
     ("vulns", VULNS),
     ("domains", DOMAINS),
     ("repos", REPOS),
     ("supply-chain", SUPPLY_CHAIN),
+    ("schedules", SCHEDULES),
     ("pr-reviews", PR_REVIEWS),
-    ("chat", CHAT),
-    ("integrations", INTEGRATIONS),
-    ("connectors", CONNECTORS),
-    ("tokens", TOKENS),
     ("billing", BILLING),
+    ("chat", CHAT),
     ("knowledge", KNOWLEDGE),
     ("org", ORG),
+    ("integrations", INTEGRATIONS),
+    ("connectors", CONNECTORS),
     ("webhooks", WEBHOOKS),
     ("analytics", ANALYTICS),
     ("audit", AUDIT),
@@ -167,6 +221,8 @@ const ADMIN: &[(Text, &[Command])] = &[
     ("llm-settings", LLM_SETTINGS),
     ("settings", SETTINGS),
     ("license", LICENSE),
+    ("tokens", TOKENS),
+    ("uploads", UPLOADS),
     ("workspaces", WORKSPACES),
 ];
 
@@ -1093,3 +1149,30 @@ const UPLOADS: &[Command] = &[
         "Delete an upload.",
     ),
 ];
+
+#[test]
+fn mixed_command_help_preserves_order_and_rejects_collisions() -> PyResult<()> {
+    Python::attach(|py| {
+        let m = PyModule::new(py, "arguments")?;
+        super::schema::register(&m)?;
+        let cmd = m.getattr("Cmd")?;
+        let param = m.getattr("P")?;
+        let extra = PyDict::new(py);
+        let items = PyDict::new(py);
+        items.set_item("create", 1)?;
+        items.set_item("custom", 2)?;
+        extra.set_item("connectors", &items)?;
+        let groups = command_catalog(&cmd, &param, &extra)?;
+        let verbs = groups.get_item("connectors")?.unwrap();
+        assert_eq!(
+            verbs.cast::<PyDict>()?.keys().extract::<Vec<String>>()?,
+            ["list", "create", "get", "status", "custom"]
+        );
+        assert_eq!(items.len(), 2);
+        items.set_item("status", 3)?;
+        assert!(command_catalog(&cmd, &param, &extra)
+            .unwrap_err()
+            .is_instance_of::<PyValueError>(py));
+        Ok(())
+    })
+}

@@ -344,9 +344,7 @@ async def _create_or_discard(create: Awaitable[tuple[Any, Any]]) -> tuple[Any, A
     try:
         return await asyncio.shield(pending)
     except asyncio.CancelledError:
-        discard = asyncio.create_task(_discard_when_created(pending))
-        _DISCARD_TASKS.add(discard)
-        discard.add_done_callback(_DISCARD_TASKS.discard)
+        status.schedule_discard(pending)
         raise
 
 

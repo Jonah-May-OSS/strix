@@ -354,6 +354,11 @@ class ActionApprovalGuard(ApprovalQueue):
 
 async def enforce_budget_stop(coordinator: Any, agent_id: str, context: dict[str, Any]) -> bool: ...
 
+ACTION_APPROVAL_TOOLS: frozenset[str]
+CATEGORIES: frozenset[str]
+
+def isolate_review_timeout[T](tool: T, cls: type[T], /) -> T: ...
+
 class BudgetState:
     async def reset_budget_stops(
         self, *, budget_stopped: bool, reserve_stopped: bool, budget_paused: bool = False

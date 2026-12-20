@@ -23,6 +23,23 @@ fn clock(py: Python<'_>) -> PyResult<Obj<'_>> {
     api(py)?.getattr("time")?.getattr("monotonic")
 }
 
+/// A connection has one shared ceiling per event loop. Keep the weak-key
+/// map on the Python module so destroyed loops can be collected.
+#[pyfunction]
+pub(super) fn call_semaphore<'p>(py: Python<'p>, name: &str, limit: i64) -> PyResult<Obj<'p>> {
+    let aio = py.import("asyncio")?;
+    let loop_key = aio.call_method0("get_running_loop")?;
+    let map = api(py)?
+        .getattr("_SEMAPHORES")?
+        .call_method1("setdefault", (loop_key, PyDict::new(py)))?;
+    if let Some(existing) = map.cast::<PyDict>()?.get_item(name)? {
+        return Ok(existing);
+    }
+    let sem = aio.call_method1("Semaphore", (limit,))?;
+    map.set_item(name, &sem)?;
+    Ok(sem)
+}
+
 async fn join(task: Py<PyAny>) -> PyResult<()> {
     if let Err(err) = wait(task).await {
         Python::attach(|py| {
@@ -51,6 +68,13 @@ impl SessionHealth {
     fn _init_health(slf: &Bound<'_, Self>) -> PyResult<()> {
         let py = slf.py();
         *slf.borrow_mut() = Self::default();
+        for field in ["_task", "_queue", "_ready", "_call_semaphore"] {
+            slf.setattr(field, py.None())?;
+        }
+        slf.setattr(
+            "_reconnect_lock",
+            py.import("asyncio")?.call_method0("Lock")?,
+        )?;
         slf.setattr("_pending", pyo3::types::PySet::empty(py)?)?;
         slf.setattr("_on_dead", py.None())?;
         slf.setattr("_recorder", py.None())?;
@@ -200,6 +224,41 @@ impl SessionHealth {
         }
         pending.call_method0("clear")?;
         Ok(())
+    }
+
+    /// Detach exactly once. Python awaits each cleanup on the transport's
+    /// owning task because anyio cancel scopes cannot be transferred.
+    fn _cleanup_attempts<'p>(slf: &Bound<'p, Self>) -> PyResult<Obj<'p>> {
+        let py = slf.py();
+        let server = slf.getattr("_server")?;
+        slf.setattr("_server", py.None())?;
+        let count = if server.is_none() {
+            0
+        } else {
+            api(py)?.getattr("_MAX_ATTEMPTS")?.extract::<isize>()?
+        };
+        py.import("itertools")?
+            .call_method1("repeat", (server, count))
+    }
+
+    /// Restrict rejection details to the connection label and status.
+    fn _call_rejected_message(slf: &Bound<'_, Self>, failure: &Obj<'_>) -> PyResult<String> {
+        let name = slf.getattr("_name")?.repr()?;
+        let status = failure.getattr("status")?;
+        match failure.getattr("kind")?.extract::<String>()?.as_str() {
+            "permission"=>Ok(format!("MCP connection {name} rejected this call (status={status}): the provider denied this \
+                specific request, not the connection. The connection is still available. Check the \
+                arguments — resource and project identifiers, and required fields — and whether the \
+                configured credential is allowed to read that resource, then retry.")),
+            "protocol" if status.is_none()=>Ok(format!("MCP connection {name} rejected this call: the provider returned an error for this \
+                request, not the connection. The connection is still available. The resource may not \
+                exist or the arguments may be wrong. Check them with describe_mcp, then retry or move \
+                on.")),
+            "protocol"=>Ok(format!("MCP connection {name} rejected this call as invalid (status={status}): the request \
+                itself was malformed, not the connection. The connection is still available. Check the \
+                tool's required arguments and value formats with describe_mcp, then retry.")),
+            other=>Err(pyo3::exceptions::PyAssertionError::new_err(format!("Unexpected call failure kind: {other}")))
+        }
     }
 
     /// Send a shutdown sentinel only after successful readiness. Otherwise

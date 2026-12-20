@@ -15,6 +15,8 @@ pub(super) fn records(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(result_to_tool_output, m)?)?;
     m.add_function(wrap_pyfunction!(errored_tool_output, m)?)?;
     m.add_function(wrap_pyfunction!(resolve_mcp_call, m)?)?;
+    client_records(m)?;
+    connection_record(m)?;
     let fields = PyList::new(
         py,
         [
@@ -36,6 +38,33 @@ pub(super) fn records(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let opts = PyDict::new(py);
     opts.set_item("frozen", true)?;
     opts.set_item("module", "dataclasses")?;
+    let request = PyList::empty(py);
+    request.append(("config", "McpConnectionConfig"))?;
+    for (name, ty) in [
+        ("provider", "str | None"),
+        ("result_transform", "ResultTransform | None"),
+        ("purpose", "str | None"),
+        (
+            "refresh_token",
+            "Callable[[], Awaitable[str | None]] | None",
+        ),
+    ] {
+        let field = PyDict::new(py);
+        field.set_item("default", py.None())?;
+        field.set_item("repr", name != "refresh_token")?;
+        request.append((name, ty, dc.call_method("field", (), Some(&field))?))?;
+    }
+    let cls = dc.call_method(
+        "make_dataclass",
+        ("McpConnectionRequest", request),
+        Some(&opts),
+    )?;
+    cls.setattr("__module__", "strix.tools.mcp.registry")?;
+    cls.setattr(
+        "__doc__",
+        "Immutable connection metadata. The optional token refresh callback is excluded from repr.",
+    )?;
+    m.add("McpConnectionRequest", cls)?;
     for (name, status) in [
         ("McpConnectionSummary", false),
         ("McpConnectionStatus", true),
@@ -66,6 +95,96 @@ pub(super) fn records(m: &Bound<'_, PyModule>) -> PyResult<()> {
         }
         let class = dc.call_method("make_dataclass", (name, fields), Some(&opts))?;
         class.setattr("__module__", "strix.tools.mcp.registry")?;
+        m.add(name, class)?;
+    }
+    Ok(())
+}
+
+/// The SDK owns tasks and callbacks. Keep them in the Python object graph
+/// for cycle collection. Only explicitly public fields can enter repr.
+fn connection_record(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    let py = m.py();
+    let dc = py.import("dataclasses")?;
+    let fields = PyList::empty(py);
+    fields.append(("name", "str"))?;
+    for (name, ty) in [
+        ("connection_config", "McpConnectionConfig | None"),
+        ("session", "SupervisedMcpSession | None"),
+        ("purpose", "str | None"),
+        ("tool_count", "int"),
+        ("result_transform", "ResultTransform | None"),
+        ("provider", "str | None"),
+        (
+            "refresh_token",
+            "Callable[[], Awaitable[str | None]] | None",
+        ),
+        ("state", "McpConnectionState"),
+        ("_catalog", "list[Any] | None"),
+        ("_connect_task", "asyncio.Task[SupervisedMcpSession] | None"),
+        ("_catalog_task", "asyncio.Task[list[Any]] | None"),
+        ("_retry_after", "float"),
+        ("_status_sink", "Callable[[], None] | None"),
+    ] {
+        let opts = PyDict::new(py);
+        opts.set_item(
+            "repr",
+            matches!(
+                name,
+                "purpose" | "tool_count" | "result_transform" | "provider" | "state"
+            ),
+        )?;
+        match name {
+            "state" => opts.set_item("default", "configured")?,
+            "tool_count" => opts.set_item("default", 0)?,
+            "_retry_after" => opts.set_item("default", 0.0)?,
+            _ => opts.set_item("default", py.None())?,
+        }
+        fields.append((name, ty, dc.call_method("field", (), Some(&opts))?))?;
+    }
+    let opts = PyDict::new(py);
+    opts.set_item("bases", (py.get_type::<ConnectionView>(),))?;
+    opts.set_item("module", "dataclasses")?;
+    let cls = dc.call_method("make_dataclass", ("ConnectionRecord", fields), Some(&opts))?;
+    cls.setattr("__module__", m.name()?)?;
+    m.add("ConnectionRecord", cls)
+}
+
+// Keep tuple unpacking, keyword construction, default notes and pickle paths
+// compatible with clients that consume the connection summary.
+fn client_records(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    let py = m.py();
+    let typing = py.import("typing")?;
+    for (name, fields) in [
+        (
+            "ConnectedMcpServer",
+            &[
+                ("session", "SupervisedMcpSession"),
+                ("name", "str"),
+                ("tool_count", "int"),
+                ("notes", "str | None"),
+            ][..],
+        ),
+        (
+            "BuiltMcpServer",
+            &[
+                ("server", "MCPServer"),
+                ("recorder", "HttpStatusRecorder | None"),
+            ][..],
+        ),
+    ] {
+        let class = typing.call_method1(
+            "NamedTuple",
+            (name, PyList::new(py, fields.iter().copied())?),
+        )?;
+        class.setattr("__module__", "strix.tools.mcp.client")?;
+        if name == "ConnectedMcpServer" {
+            class
+                .getattr("__new__")?
+                .setattr("__defaults__", (py.None(),))?;
+            class
+                .getattr("_field_defaults")?
+                .set_item("notes", py.None())?;
+        }
         m.add(name, class)?;
     }
     Ok(())
@@ -269,6 +388,25 @@ impl RegistryView {
     #[new]
     fn new() -> Self {
         Self
+    }
+
+    fn _init_registry(slf: &Bound<'_, Self>) -> PyResult<()> {
+        let py = slf.py();
+        slf.setattr("_entries", PyDict::new(py))?;
+        slf.setattr("_status_sink", py.None())?;
+        slf.setattr("_warmup_task", py.None())
+    }
+
+    fn get<'p>(slf: &Bound<'p, Self>, name: &str) -> PyResult<Bound<'p, PyAny>> {
+        slf.getattr("_entries")?.call_method1("get", (name,))
+    }
+    fn names(slf: &Bound<'_, Self>) -> PyResult<Vec<String>> {
+        slf.getattr("_entries")?.cast::<PyDict>()?.keys().extract()
+    }
+    /// Removing metadata does not transfer responsibility for closing sessions.
+    fn clear(slf: &Bound<'_, Self>) -> PyResult<()> {
+        slf.getattr("_entries")?.cast::<PyDict>()?.clear();
+        Ok(())
     }
 
     fn __len__(slf: &Bound<'_, Self>) -> PyResult<usize> {
@@ -491,6 +629,44 @@ fn connection_sink_only_observes_changes() -> PyResult<()> {
         }
         sink.call_method0("assert_called_once")?;
         assert!(owner.getattr("state")?.eq("unavailable")?);
+        Ok(())
+    })
+}
+
+#[test]
+fn private_session_and_callbacks_never_enter_record_repr() -> PyResult<()> {
+    Python::attach(|py| {
+        let m = PyModule::new(py, "naming")?;
+        connection_record(&m)?;
+        let opts = PyDict::new(py);
+        for field in [
+            "connection_config",
+            "refresh_token",
+            "session",
+            "_catalog",
+            "_status_sink",
+        ] {
+            opts.set_item(field, "SECRET")?;
+        }
+        let entry = m.call_method("ConnectionRecord", ("local",), Some(&opts))?;
+        assert!(!entry.repr()?.to_string().contains("SECRET"));
+        assert!(entry.getattr("state")?.eq("configured")?);
+        assert!(entry.getattr("tool_count")?.eq(0)?);
+        assert!(entry.getattr("session")?.eq("SECRET")?);
+        Ok(())
+    })
+}
+
+#[test]
+fn connection_summary_has_optional_notes_and_stable_tuple_layout() -> PyResult<()> {
+    Python::attach(|py| {
+        let m = PyModule::new(py, "naming")?;
+        client_records(&m)?;
+        let cls = m.getattr("ConnectedMcpServer")?;
+        let record = cls.call1((py.None(), "local", 4))?;
+        assert!(record.eq((py.None(), "local", 4, py.None()))?);
+        assert!(cls.getattr("_field_defaults")?.get_item("notes")?.is_none());
+        assert!(cls.getattr("__module__")?.eq("strix.tools.mcp.client")?);
         Ok(())
     })
 }

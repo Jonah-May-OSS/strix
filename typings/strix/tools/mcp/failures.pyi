@@ -43,7 +43,18 @@ def unavailable_message(
     name: str, failure: FailureInfo, until: float | None, clock: Callable[[], float]
 ) -> str: ...
 
+class McpConnectionUnavailableError(RuntimeError): ...
+
+def call_semaphore(name: str, limit: int) -> asyncio.Semaphore: ...
+
 class SessionHealth:
+    _task: asyncio.Task[None] | None
+    _queue: asyncio.Queue[Any] | None
+    _ready: asyncio.Future[bool] | None
+    _reconnect_lock: asyncio.Lock
+    _call_semaphore: asyncio.Semaphore | None
+    def _cleanup_attempts(self) -> Any: ...
+    def _call_rejected_message(self, failure: FailureInfo) -> str: ...
     _pending: set[asyncio.Future[Any]]
     _dead: bool
     _closing: bool

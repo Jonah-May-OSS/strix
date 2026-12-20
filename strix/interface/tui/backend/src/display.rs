@@ -418,6 +418,58 @@ impl DisplayState {
         Ok(())
     }
 
+    /// Keep browser errors local to the viewer. The owning interface supplies
+    /// the live callback, and the report server owns session authorization.
+    fn _show_report<'p>(slf: &Bound<'p, Self>, steer: &Obj<'p>) -> PyResult<Map<'p>> {
+        let py = slf.py();
+        let url = slf.getattr("viewer_url")?;
+        if url.is_truthy()? {
+            optional(
+                py,
+                (|| -> PyResult<()> {
+                    py.import("strix.interface.tui.backend.controller")?
+                        .getattr("webbrowser")?
+                        .call_method1("open", (&url,))?;
+                    Ok(())
+                })(),
+            )?;
+            return Ok(kw!(py,"status"=>"running","url"=>url));
+        }
+        let error = |status: &str, message: &str| -> PyResult<Map<'p>> {
+            slf.setattr("viewer_status", status)?;
+            Ok(kw!(py,"status"=>status,"error"=>message))
+        };
+        let report = slf.getattr("report_state")?;
+        if report.is_none() {
+            return error("failed", "Scan output is not ready");
+        }
+        let start = || -> PyResult<Map<'p>> {
+            let server = py.import("strix.interface.viewer.server")?;
+            if !server.call_method0("bundle_is_built")?.is_truthy()? {
+                return error("unavailable", "Viewer UI not built");
+            }
+            let options = kw!(py,"open_browser"=>true,"steer_handler"=>steer,
+                "approval_state"=>slf.getattr("_viewer_approval_state")?,
+                "approval_decide"=>slf.getattr("_viewer_approval_decide")?);
+            let (httpd, url, token): (Obj<'p>, Obj<'p>, Obj<'p>) = server
+                .call_method(
+                    "serve",
+                    (report.call_method0("get_run_dir")?,),
+                    Some(&options),
+                )?
+                .extract()?;
+            let link = server.call_method1("authorized_url", (url, token))?;
+            slf.call_method1("_viewer_started", (httpd, link))?;
+            Ok(kw!(py,"status"=>slf.getattr("viewer_status")?,"url"=>slf.getattr("viewer_url")?))
+        };
+        match start() {
+            Err(e) if e.is_instance_of::<PyException>(py) => {
+                error("failed", "Viewer failed to start")
+            }
+            other => other,
+        }
+    }
+
     fn _viewer_started<'p>(slf: &Bound<'p, Self>, httpd: &Obj<'p>, url: &Obj<'p>) -> PyResult<()> {
         let py = slf.py();
         slf.setattr("_viewer_httpd", httpd)?;

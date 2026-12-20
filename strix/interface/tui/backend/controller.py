@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
-import webbrowser
+import webbrowser  # noqa: F401 - native viewer browser callback
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -188,48 +187,17 @@ class TuiController(_DisplayState):
         return {"sent": True}
 
     async def _open_viewer(self, _payload: dict[str, Any]) -> dict[str, Any]:
-        if self.viewer_url:
-            with contextlib.suppress(Exception):
-                webbrowser.open(self.viewer_url)
-            return {"status": "running", "url": self.viewer_url}
-        if self.report_state is None:
-            self.viewer_status = "failed"
-            return {"status": self.viewer_status, "error": "Scan output is not ready"}
-        try:
-            from strix.interface.tui.backend.messages import (
-                send_user_message_to_agent,
-            )
-            from strix.interface.viewer.server import (
-                authorized_url,
-                bundle_is_built,
-                serve,
+        def steer(agent_id: str, message: str) -> bool:
+            from strix.interface.tui.backend.messages import send_user_message_to_agent
+
+            return send_user_message_to_agent(
+                coordinator=self.coordinator,
+                loop=self.scan_loop,
+                live_view=self.live_view,
+                target_agent_id=agent_id,
+                message=message,
+                notify_changed=self.notify_changed,
+                wait_for_delivery=True,
             )
 
-            if not bundle_is_built():
-                self.viewer_status = "unavailable"
-                return {"status": self.viewer_status, "error": "Viewer UI not built"}
-
-            def steer(agent_id: str, message: str) -> bool:
-                return send_user_message_to_agent(
-                    coordinator=self.coordinator,
-                    loop=self.scan_loop,
-                    live_view=self.live_view,
-                    target_agent_id=agent_id,
-                    message=message,
-                    notify_changed=self.notify_changed,
-                    wait_for_delivery=True,
-                )
-
-            httpd, url, token = serve(
-                self.report_state.get_run_dir(),
-                open_browser=True,
-                steer_handler=steer,
-                approval_state=self._viewer_approval_state,
-                approval_decide=self._viewer_approval_decide,
-            )
-            self._viewer_started(httpd, authorized_url(url, token))
-        except Exception:  # noqa: BLE001 - viewer startup failures must not crash the TUI
-            self.viewer_status = "failed"
-            return {"status": self.viewer_status, "error": "Viewer failed to start"}
-        else:
-            return {"status": self.viewer_status, "url": self.viewer_url}
+        return self._show_report(steer)

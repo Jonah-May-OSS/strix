@@ -353,6 +353,16 @@ mod health;
 pub fn register(module: &Module<'_>) -> PyResult<()> {
     module.add_class::<health::SessionHealth>()?;
     let py = module.py();
+    module.add_function(wrap_pyfunction!(health::call_semaphore, module)?)?;
+    let base = py.get_type::<pyo3::exceptions::PyRuntimeError>();
+    let attrs = PyDict::new(py);
+    attrs.set_item("__module__", "strix.tools.mcp.session")?;
+    attrs.set_item(
+        "__doc__",
+        "The connection is unavailable temporarily or permanently.",
+    )?;
+    let name = "McpConnectionUnavailableError";
+    module.add(name, base.get_type().call1((name, (&base,), attrs))?)?;
     let typing = py.import("typing")?;
     let kind = typing
         .getattr("Literal")?

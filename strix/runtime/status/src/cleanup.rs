@@ -23,6 +23,68 @@ fn log_error(err: PyErr, level: &str, message: &str, id: Option<&str>) -> PyResu
     })
 }
 
+// A failed close must not prevent independent resources from being
+// released. Do propagate cancellation, KeyboardInterrupt and SystemExit.
+fn best_effort(result: PyResult<Py<PyAny>>) -> PyResult<()> {
+    match result {
+        Err(e) if !Python::attach(|py| e.is_instance_of::<PyException>(py)) => Err(e),
+        _ => Ok(()),
+    }
+}
+
+pub(super) async fn settle(op: PyResult<Py<PyAny>>) -> PyResult<()> {
+    best_effort(match op {
+        Ok(task) => await_sdk::wait(task).await,
+        Err(err) => Err(err),
+    })
+}
+
+/// Settle outstanding tasks before closing their databases. Write one
+/// final snapshot after closing external connections.
+#[pyfunction(signature=(coordinator,root_id,sessions,registry))]
+pub(super) async fn close_run_resources(
+    coordinator: Py<PyAny>,
+    root_id: Option<String>,
+    sessions: Py<PyList>,
+    registry: Py<PyAny>,
+) -> PyResult<()> {
+    if let Some(root) = root_id {
+        settle(Python::attach(|py| {
+            coordinator.call_method1(py, "cancel_descendants", (root,))
+        }))
+        .await?;
+    }
+    Python::attach(|py| -> PyResult<()> {
+        for session in sessions.bind(py).iter() {
+            best_effort(session.call_method0("close").map(Bound::unbind))?;
+        }
+        Ok(())
+    })?;
+    if !Python::attach(|py| registry.is_none(py)) {
+        settle(Python::attach(|py| registry.call_method0(py, "close"))).await?;
+    }
+    settle(Python::attach(|py| {
+        coordinator.call_method0(py, "_maybe_snapshot")
+    }))
+    .await
+}
+
+/// The create operation is shielded by the caller. Keep the follow-up
+/// cleanup alive even after the cancelled owner releases its references.
+#[pyfunction]
+pub(super) fn schedule_discard(pending: &Obj<'_>) -> PyResult<()> {
+    let py = pending.py();
+    let api = manager(py)?;
+    let tasks = api.getattr("_DISCARD_TASKS")?;
+    let discard = api.call_method1("_discard_when_created", (pending,))?;
+    let task = py
+        .import("asyncio")?
+        .call_method1("create_task", (discard,))?;
+    tasks.call_method1("add", (&task,))?;
+    task.call_method1("add_done_callback", (tasks.getattr("discard")?,))?;
+    Ok(())
+}
+
 async fn delete(client: &Py<PyAny>, session: Py<PyAny>) -> PyResult<()> {
     let op = Python::attach(|py| client.call_method1(py, "delete", (session,)))?;
     await_sdk::wait(op).await?;
@@ -160,4 +222,17 @@ pub(super) fn stop_container(client: &Obj<'_>, session: &Obj<'_>) -> PyResult<()
         }
     }
     Ok(())
+}
+
+#[test]
+fn disposal_errors_do_not_swallow_shutdown_signals() -> PyResult<()> {
+    Python::attach(|py| {
+        best_effort(Err(pyo3::exceptions::PyRuntimeError::new_err("closed")))?;
+        let cancelled = py.import("asyncio")?.getattr("CancelledError")?;
+        let err = PyErr::from_value(cancelled.call0()?);
+        assert!(best_effort(Err(err))
+            .unwrap_err()
+            .is_instance(py, &cancelled));
+        Ok(())
+    })
 }

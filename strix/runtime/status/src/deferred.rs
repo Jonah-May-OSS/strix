@@ -80,6 +80,32 @@ impl DeferredResources {
         )
     }
 
+    fn _apply_pending_limits(slf: &Owner<'_>, session: &Obj<'_>) -> PyResult<()> {
+        for (name, callback) in [
+            ("_pending_limits", "_set_concurrency_limits"),
+            ("_pending_archive_limits", "_set_archive_limits"),
+        ] {
+            let value = slf.getattr(name)?;
+            if !value.is_none() {
+                session.call_method1(callback, (value,))?;
+            }
+        }
+        let manifest = slf.getattr("_pending_state")?.getattr("manifest")?;
+        let state = session.getattr("state")?;
+        if manifest.ne(state.getattr("manifest")?)? {
+            let py = slf.py();
+            let update = PyDict::new(py);
+            update.set_item("manifest", manifest)?;
+            let options = PyDict::new(py);
+            options.set_item("update", update)?;
+            session.setattr(
+                "state",
+                state.call_method("model_copy", (), Some(&options))?,
+            )?;
+        }
+        Ok(())
+    }
+
     async fn running(slf: Py<Self>) -> PyResult<bool> {
         let session = Python::attach(|py| slf.getattr(py, "_resolved"))?;
         if Python::attach(|py| session.is_none(py)) {
@@ -141,6 +167,60 @@ impl DeferredResources {
         if let Some(op) = delete {
             await_sdk::wait(op).await?;
         }
+        Ok(())
+    }
+}
+
+/// A pending client can be disposed without forcing it to resolve.
+#[pyclass(module = "strix.runtime.deferred_session", subclass)]
+pub(super) struct DeferredSandboxClient {
+    #[pyo3(get, set)]
+    _session: Py<PyAny>,
+}
+
+#[pymethods]
+impl DeferredSandboxClient {
+    #[new]
+    fn new(session: Py<PyAny>) -> Self {
+        Self { _session: session }
+    }
+
+    fn __getattr__<'p>(&self, py: Python<'p>, name: &str) -> PyResult<Obj<'p>> {
+        let client = self._session.bind(py).getattr("client")?;
+        if client.is_none() {
+            return Err(pyo3::exceptions::PyAttributeError::new_err(format!(
+                "sandbox client unavailable before bring-up finishes ({name})"
+            )));
+        }
+        client.getattr(name)
+    }
+    fn __traverse__(&self, visit: pyo3::PyVisit<'_>) -> Result<(), pyo3::PyTraverseError> {
+        visit.call(&self._session)
+    }
+    fn __clear__(&mut self, py: Python<'_>) {
+        self._session = py.None();
+    }
+
+    async fn delete(slf: Py<Self>, session: Py<PyAny>) -> PyResult<()> {
+        let deferred = Python::attach(|py| {
+            session.bind(py).is_instance(
+                &py.import("strix.runtime.deferred_session")?
+                    .getattr("DeferredSandboxSession")?,
+            )
+        })?;
+        if deferred {
+            await_sdk::wait(Python::attach(|py| session.call_method0(py, "teardown"))?).await?;
+            return Ok(());
+        }
+        let owner = Python::attach(|py| slf.borrow(py)._session.clone_ref(py));
+        let real = await_sdk::wait(Python::attach(|py| owner.call_method0(py, "resolve"))?).await?;
+        let op = Python::attach(|py| {
+            let target = if session.is(&owner) { real } else { session };
+            owner
+                .getattr(py, "client")?
+                .call_method1(py, "delete", (target,))
+        })?;
+        await_sdk::wait(op).await?;
         Ok(())
     }
 }
