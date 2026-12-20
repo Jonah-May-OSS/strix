@@ -146,6 +146,8 @@ hiddenimports = [
     'strix.core.sessions',
     'strix.report',
     'strix.config.models',
+    'agents.retry',
+    'openai.types.shared',
     'strix.llm',
     'strix.llm.request_log',
     'strix.tools.coverage.tools',

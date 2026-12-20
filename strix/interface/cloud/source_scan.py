@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
-from urllib.parse import quote
 
 import strix.interface.cloud.http as http  # noqa: PLR0402
 from strix.interface import cloud_policy
@@ -25,13 +24,12 @@ if TYPE_CHECKING:
 
 prepare_scan_source = cloud_policy.prepare_scan_source
 _validate_source_digest_approval = cloud_policy._validate_source_digest_approval
-_source_cleanup_error = cloud_policy._source_cleanup_error
-_interrupted_source_upload_error = cloud_policy._interrupted_source_upload_error
-_retained_source_upload_error = cloud_policy._retained_source_upload_error
+_validate_completed_upload = cloud_policy._validate_completed_upload
+_delete_upload = cloud_policy._delete_upload
 
 
 @dataclass
-class LocalSourceScan:
+class LocalSourceScan(cloud_policy.UploadCleanup):
     """Own one local bundle and its staged upload through a scan launch."""
 
     bundle: SourceBundle | None = None
@@ -71,71 +69,6 @@ class LocalSourceScan:
         ]
         return False
 
-    def mark_launch_started(self) -> None:
-        """Record that the scan-creation request may have reached the platform."""
-        self._launch_started = self.upload_id is not None
-
-    def handle_request_failure(self, error: BaseException, *, token: str | None) -> None:
-        """Clean or retain a staged upload according to request ambiguity."""
-        if self.upload_id is None:
-            return
-        if self._launch_started:
-            if isinstance(error, KeyboardInterrupt):
-                raise _interrupted_source_upload_error(
-                    self.upload_id, self.idempotency_key
-                ) from None
-            if isinstance(error, Exception):
-                raise _retained_source_upload_error(
-                    self.upload_id, error, self.idempotency_key
-                ) from error
-            return
-        try:
-            _delete_upload(self.upload_id, token=token)
-        except (http.CloudError, KeyboardInterrupt) as cleanup_error:
-            if isinstance(error, Exception):
-                raise _source_cleanup_error(self.upload_id, error, cleanup_error) from error
-            interrupted = http.CloudError("source upload interrupted.", exit_code=130)
-            raise _source_cleanup_error(self.upload_id, interrupted, cleanup_error) from None
-
-    def handle_response_failure(
-        self,
-        error: BaseException,
-        *,
-        definitive: bool,
-        token: str | None,
-    ) -> None:
-        """Clean a rejected upload or retain one whose scan result is ambiguous."""
-        if self.upload_id is None:
-            return
-        if definitive:
-            try:
-                _delete_upload(self.upload_id, token=token)
-            except (http.CloudError, KeyboardInterrupt) as cleanup_error:
-                if isinstance(error, Exception):
-                    raise _source_cleanup_error(self.upload_id, error, cleanup_error) from error
-                interrupted = http.CloudError("source upload interrupted.", exit_code=130)
-                raise _source_cleanup_error(self.upload_id, interrupted, cleanup_error) from None
-            return
-        if isinstance(error, Exception):
-            raise _retained_source_upload_error(
-                self.upload_id, error, self.idempotency_key
-            ) from error
-
-    def wrap_result(self, result: Any, args: argparse.Namespace) -> Any:
-        """Attach the approved source manifest to a successful scan response."""
-        if self.bundle is None:
-            return result
-        return {
-            "source": self.bundle.summary(show_files=getattr(args, "show_files", False)),
-            "upload_id": self.upload_id,
-            "scan": result,
-        }
-
-    def close(self) -> None:
-        """Remove the private temporary bundle, if one was built."""
-        if self.bundle is not None:
-            remove_bundle(self.bundle)
-
 
 def _upload_scan_source(bundle: SourceBundle, *, token: str | None) -> str:
     file_name = f"strix-source-{bundle.archive_sha256[:12]}.zip"
@@ -160,10 +93,7 @@ def _upload_scan_source(bundle: SourceBundle, *, token: str | None) -> str:
     if not all(isinstance(value, str) and value for value in (upload_id, signed_url, upload_token)):
         error = http.CloudError("the platform did not return complete source upload credentials.")
         if isinstance(upload_id, str) and upload_id:
-            try:
-                _delete_upload(upload_id, token=token)
-            except (http.CloudError, KeyboardInterrupt) as cleanup_error:
-                raise _source_cleanup_error(upload_id, error, cleanup_error) from error
+            cloud_policy.discard_upload(upload_id, error, token=token)
         raise error
     try:
         http.upload_file(cast("str", signed_url), cast("str", upload_token), bundle.archive_path)
@@ -177,27 +107,6 @@ def _upload_scan_source(bundle: SourceBundle, *, token: str | None) -> str:
         )
         _validate_completed_upload(completed, expected_id=cast("str", upload_id))
     except BaseException as error:
-        try:
-            _delete_upload(cast("str", upload_id), token=token)
-        except (http.CloudError, KeyboardInterrupt) as cleanup_error:
-            if isinstance(error, Exception):
-                raise _source_cleanup_error(cast("str", upload_id), error, cleanup_error) from error
-            interrupted = http.CloudError("source upload interrupted.", exit_code=130)
-            raise _source_cleanup_error(
-                cast("str", upload_id), interrupted, cleanup_error
-            ) from None
+        cloud_policy.discard_upload(cast("str", upload_id), error, token=token)
         raise
     return cast("str", upload_id)
-
-
-def _validate_completed_upload(completed: Any, *, expected_id: str) -> None:
-    fields = cast("dict[str, Any]", completed) if isinstance(completed, dict) else {}
-    if fields.get("id") != expected_id:
-        raise http.CloudError("the platform returned an invalid source upload completion response.")
-
-
-def _delete_upload(upload_id: str, *, token: str | None) -> None:
-    response = http.request("DELETE", f"/uploads/{quote(upload_id, safe='')}", token=token)
-    if response.status_code == 404 or 200 <= response.status_code < 300:
-        return
-    http.check(response)

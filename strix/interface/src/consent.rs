@@ -140,6 +140,7 @@ fn prepare_scan_source<'p>(
 }
 
 pub(super) fn register(m: &Module<'_>) -> PyResult<()> {
+    crate::upload_cleanup::register(m)?;
     export!(m, prepare_scan_source, _validate_source_digest_approval)
 }
 

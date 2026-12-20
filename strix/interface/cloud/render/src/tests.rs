@@ -3,6 +3,10 @@ use super::*;
 // Observe the actual worker boundary as well as the Rich output. The mock
 // delegates to the installed policy implementation for every request.
 fn check(f: impl FnOnce(Python<'_>, Obj<'_>) -> PyResult<()>) -> PyResult<()> {
+    // All cases patch the same module attribute. Python releases the GIL
+    // during worker I/O, so lock before attaching to the interpreter.
+    static POLICY_PATCH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = POLICY_PATCH.lock().unwrap_or_else(|e| e.into_inner());
     Python::attach(|py| {
         let render = py.import("strix.interface.cloud.render")?;
         let original = render.getattr("local_policy")?;

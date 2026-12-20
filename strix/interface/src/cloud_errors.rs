@@ -78,7 +78,7 @@ fn _source_cleanup_note(upload_id: &str, cleanup_error: &Obj<'_>) -> String {
 }
 
 #[pyfunction]
-fn _source_cleanup_error<'p>(
+pub(super) fn _source_cleanup_error<'p>(
     upload_id: &str,
     error: &Obj<'p>,
     cleanup_error: &Obj<'p>,
@@ -165,7 +165,7 @@ fn _ambiguous_scan_launch_error<'p>(
 }
 
 #[pyfunction(signature=(upload_id,idempotency_key=None))]
-fn _interrupted_source_upload_error<'p>(
+pub(super) fn _interrupted_source_upload_error<'p>(
     py: Python<'p>,
     upload_id: &str,
     idempotency_key: Option<&str>,
@@ -174,7 +174,7 @@ fn _interrupted_source_upload_error<'p>(
 }
 
 #[pyfunction(signature=(upload_id,error,idempotency_key=None))]
-fn _retained_source_upload_error<'p>(
+pub(super) fn _retained_source_upload_error<'p>(
     upload_id: &str,
     error: &Obj<'p>,
     idempotency_key: Option<&str>,

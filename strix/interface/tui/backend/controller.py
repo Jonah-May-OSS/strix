@@ -4,21 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import math
 import webbrowser
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from strix.config import load_settings
-from strix.config.settings import DEFAULT_MAX_TURNS
+from strix.config.settings import DEFAULT_MAX_TURNS  # noqa: F401 - native display defaults
 from strix.interface.tui.backend import _DisplayState
 from strix.interface.tui.backend.live_view import TuiLiveView
-from strix.interface.tui.backend.projection import (
-    SCAN_MODES,
-    SCOPE_MODES,
-    StateProjection,
-)
 from strix.interface.utils import is_subscription_run  # noqa: F401 - native state projection
 
 
@@ -55,59 +49,7 @@ class TuiController(_DisplayState):
         self.live_view = live_view or TuiLiveView()
         self.coordinator = coordinator
         self.report_state = report_state
-        self.scan_loop: asyncio.AbstractEventLoop | None = None
-        self.setup_mode = bool(args.needs_setup)
-        self.scan_started = not self.setup_mode
-        self._start_in_progress = False
-        self.scan_state = "setup" if self.setup_mode else "running"
-        self.targets = [
-            str(target["original"])
-            for target in args.targets_info
-            if isinstance(target, dict) and target.get("original")
-        ]
-        instruction = args.instruction
-        self.instruction = instruction.strip() if isinstance(instruction, str) else ""
-        requested_scan_mode = str(args.scan_mode)
-        self.scan_mode = requested_scan_mode if requested_scan_mode in SCAN_MODES else "deep"
-        raw_budget = args.max_budget_usd
-        self.max_budget_usd = (
-            float(raw_budget)
-            if isinstance(raw_budget, int | float)
-            and not isinstance(raw_budget, bool)
-            and math.isfinite(float(raw_budget))
-            and raw_budget > 0
-            else None
-        )
-        raw_turns = args.max_turns
-        self.max_turns = (
-            raw_turns
-            if isinstance(raw_turns, int) and not isinstance(raw_turns, bool) and raw_turns > 0
-            else DEFAULT_MAX_TURNS
-        )
-        requested_scope = str(args.scope_mode)
-        self.scope_mode = requested_scope if requested_scope in SCOPE_MODES else "auto"
-        raw_diff_base = args.diff_base
-        self.diff_base = raw_diff_base.strip() if isinstance(raw_diff_base, str) else None
-        # Host directory mounted for the agent to work in when the scan has no
-        # target, set only once the user confirms it. It is a workspace, not a
-        # target: it carries no scan scope, and the instruction is the only
-        # source of truth for what to do.
-        self.workspace_mount: str | None = None
-        # A target-less launch enters the live view and asks there before
-        # anything is prepared; this holds the directory awaiting that answer.
-        self.pending_workspace_mount: str | None = None
-        self._projection = StateProjection()
-        self.messages: list[dict[str, str]] = []
-        self._next_message_id = 1
-        self.error: str | None = None
-        # The run's MCP connection roster (name / tool_count / dead), pushed by
-        # the engine via the mcp_status_sink once the connections are established
-        # and again each time one dies. Empty for a run with no MCP connections,
-        # so the Go sidebar simply omits the panel. Non-secret by construction.
-        self.mcp_connections: list[dict[str, Any]] = []
-        self.viewer_status = "idle"
-        self.viewer_url: str | None = None
-        self._viewer_httpd: Any = None
+        self._init_display(args)
         self._on_start = on_start
         self._on_verify = on_verify
         self._on_quit = on_quit

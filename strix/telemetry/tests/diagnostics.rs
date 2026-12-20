@@ -6,6 +6,9 @@ use pyo3::{
 use serde_json::{json, Value};
 
 fn diagnostics(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
+    // Both the native module and SDK import nested OpenAI types. Always
+    // initialize the parent package first on parallel test threads.
+    py.import("agents")?;
     py.import("strix.telemetry.diagnostics")
 }
 

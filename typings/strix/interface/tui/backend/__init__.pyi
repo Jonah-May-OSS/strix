@@ -7,6 +7,27 @@ from strix.interface.tui.backend.controller import TuiController as TuiControlle
 from strix.interface.tui.backend.server import TuiBackendServer as TuiBackendServer
 
 class _DisplayState:
+    scan_loop: asyncio.AbstractEventLoop | None
+    setup_mode: bool
+    scan_started: bool
+    _start_in_progress: bool
+    scan_state: str
+    targets: list[str]
+    instruction: str
+    scan_mode: str
+    max_budget_usd: float | None
+    max_turns: int
+    scope_mode: str
+    diff_base: str | None
+    workspace_mount: str | None
+    pending_workspace_mount: str | None
+    messages: list[dict[str, str]]
+    error: str | None
+    mcp_connections: list[dict[str, Any]]
+    viewer_status: str
+    viewer_url: str | None
+    _viewer_httpd: Any
+    def _init_display(self, args: Any) -> None: ...
     def set_runtime(
         self, *, report_state: Any = None, scan_loop: asyncio.AbstractEventLoop | None = None
     ) -> None: ...
@@ -30,6 +51,8 @@ class _DisplayState:
     def event_changes(self, cursor: int) -> tuple[int, list[dict[str, Any]]]: ...
 
 class _RuntimeDisplay:
+    def _hydrate_report(self) -> None: ...
+    def _report_changed(self, report: Any) -> None: ...
     def capture_event(self, agent_id: str, event: Any) -> None: ...
     def _notify_if_changed(self, changed: bool) -> None: ...
     def capture_approval(self, event: dict[str, Any]) -> None: ...
@@ -47,6 +70,25 @@ class _RuntimeDisplay:
     def _runtime_sync_fingerprint(self) -> str: ...
 
 class _DisplayFrames:
+    controller: TuiController
+    _socket: socket.socket | None
+    _reader_task: asyncio.Task[None] | None
+    _broadcast_event: asyncio.Event
+    _broadcast_task: asyncio.Task[None] | None
+    _write_lock: asyncio.Lock
+    _sync_lock: asyncio.Lock
+    _state_revision: int
+    _state_fingerprint: bytes | None
+    _collections: dict[str, Any]
+    activated: bool
+    def _init_frames(self, controller: TuiController) -> None: ...
+    def _resync_response(
+        self, request_id: str, payload: dict[str, Any]
+    ) -> tuple[dict[str, Any], str]: ...
+    def _command_result(self, request_id: str, command: str, result: Any) -> dict[str, Any]: ...
+    def _command_failure(
+        self, raw: bytes, request_id: str | None, command: str, exc: Exception
+    ) -> dict[str, Any] | None: ...
     def _connected_socket(self) -> socket.socket: ...
     def _close_socket(self) -> None: ...
     def notify_changed(self) -> None: ...

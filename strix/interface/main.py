@@ -10,6 +10,7 @@ import sys
 
 from rich.console import Console
 
+from strix import config
 from strix.config import load_settings, persist_current
 from strix.core.paths import RUNS_DIR_NAME, run_dir_for  # noqa: F401 - native console callbacks
 from strix.interface import display
@@ -71,31 +72,15 @@ _pick_run_to_resume = display._pick_run_to_resume
 
 
 async def warm_up_llm() -> None:
-    from strix.config.models import (
-        configure_sdk_model_defaults,
-        is_known_openai_bare_model,
-    )
-
     console = Console()
     logger.info("Warming up LLM connection")
 
     raw_model = ""
     try:
         settings = load_settings()
-        configure_sdk_model_defaults(settings)
-        llm = settings.llm
-        raw_model = (llm.model or "").strip()
-        if (
-            raw_model
-            and "/" not in raw_model
-            and not is_known_openai_bare_model(raw_model)
-            and not llm.api_base
-        ):
-            console.print(display.unknown_model_panel(raw_model))
-            sys.exit(1)
-
+        raw_model = config.preflight_name(settings, console)
         await preflight_model_connection(raw_model, settings=settings)
-        logger.info("LLM warm-up succeeded for model %s", (llm.model or "").strip())
+        logger.info("LLM warm-up succeeded for model %s", raw_model)
 
         if settings.dedupe.model:
             from strix.report.dedupe import resolve_dedupe_model
@@ -103,16 +88,8 @@ async def warm_up_llm() -> None:
             dedupe_model = settings.dedupe.model.strip()
             raw_model = dedupe_model
             deduper = resolve_dedupe_model(settings.dedupe, dedupe_model)
-            # A dedicated dedupe model may route to another provider, which must
-            # never receive the main endpoint's headers or body fields; it has
-            # its own DEDUPE_LLM_EXTRA_HEADERS and DEDUPE_LLM_EXTRA_BODY.
             await preflight_request(
-                deduper,
-                model_name=dedupe_model,
-                extra_headers=settings.dedupe.extra_headers,
-                extra_body=settings.dedupe.extra_body,
-                timeout=llm.preflight_timeout,
-                api_base_setting="DEDUPE_LLM_API_BASE",
+                deduper, **config.preflight_options(raw_model, settings, dedupe=True)
             )
             logger.info("LLM warm-up succeeded for dedupe model %s", dedupe_model)
 

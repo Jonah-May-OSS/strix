@@ -17,7 +17,7 @@ pyo3::create_exception!(
 );
 
 #[pyfunction(signature=(message_type,payload,*,request_id=None))]
-fn envelope<'p>(
+pub(super) fn envelope<'p>(
     py: Python<'p>,
     message_type: &str,
     payload: &Obj<'p>,
@@ -109,7 +109,7 @@ fn validate_ready(raw: &Bound<'_, PyBytes>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn structured_error<'p>(exc: &Obj<'p>) -> PyResult<Map<'p>> {
+pub(super) fn structured_error<'p>(exc: &Obj<'p>) -> PyResult<Map<'p>> {
     use pyo3::exceptions::{PyRuntimeError, PyTypeError};
     let py = exc.py();
     let (code, retryable) = if exc.is_instance_of::<PyOSError>() {
@@ -221,7 +221,7 @@ fn decode_message<'p>(raw: &Bound<'p, PyBytes>) -> PyResult<Command<'p>> {
 // Only reparse on a validation failure. A valid ID lets the UI associate
 // an error with its request even when the rest of the envelope is invalid.
 #[pyfunction]
-fn error_identity<'p>(raw: &Bound<'p, PyBytes>) -> PyResult<(Option<Obj<'p>>, Obj<'p>)> {
+pub(super) fn error_identity<'p>(raw: &Bound<'p, PyBytes>) -> PyResult<(Option<Obj<'p>>, Obj<'p>)> {
     let py = raw.py();
     let empty = PyString::new(py, "").into_any();
     let message = match decoded(raw) {

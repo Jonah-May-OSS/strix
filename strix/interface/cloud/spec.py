@@ -49,10 +49,6 @@ class Cmd:
     idempotent: bool = False
 
 
-def _q(*names: str) -> tuple[P, ...]:
-    return tuple(P(name) for name in names)
-
-
 _SCAN_START_BODY = (
     P(
         "engagement_type",
@@ -106,41 +102,13 @@ _TEST_USER_BODY = (
     P("scope_domain_ids", "list", help="Domain IDs where this user applies."),
 )
 
-_GIT_TOKEN_BODY = (
-    P("access_token", required=True, help="Provider access token.", flag="provider-token"),
-    P("instance_url", help="GitLab base URL, for example https://gitlab.com."),
-    P("account_email", help="Bitbucket account email address."),
-    P("installation_id", "int", help="Existing installation ID to update."),
-)
-
-
 DEFAULT_VERBS = arguments.DEFAULT_VERBS
 GROUP_HELP = arguments.GROUP_HELP
 _ADMIN = arguments.administrative_commands(Cmd, P)
 
 SPEC: dict[str, dict[str, Cmd]] = {
     "scans": {
-        "list": Cmd(
-            "GET",
-            "/scans",
-            "List scans.",
-            query=(
-                P("page", "int", help="Results page (starts at 1)."),
-                P("limit", "int", help="Results per page (1-100)."),
-                *_q(
-                    "status",
-                    "scan_type",
-                    "date_from",
-                    "date_to",
-                    "domain_id",
-                    "repository_id",
-                    "search",
-                ),
-                P("include_retests", "bool", help="Include per-finding retest scans."),
-                P("sort_by", help="Sort key; currently created_at."),
-                P("sort_order", help="Sort order: asc or desc."),
-            ),
-        ),
+        "list": _ADMIN["scans"]["list"],
         "start": Cmd(
             "POST",
             "/scans",
@@ -149,9 +117,9 @@ SPEC: dict[str, dict[str, Cmd]] = {
             wait_path="/scans/{id}",
             idempotent=True,
         ),
-        "get": Cmd("GET", "/scans/{scanId}", "Get one scan."),
+        "get": _ADMIN["scans"]["get"],
         "delete": Cmd("DELETE", "/scans/{scanId}", "Delete a scan."),
-        "agents": Cmd("GET", "/scans/{scanId}/agents", "List the agents of a scan."),
+        "agents": _ADMIN["scans"]["agents"],
         "cancel": Cmd("POST", "/scans/{scanId}/cancel", "Cancel a running scan."),
         "message": Cmd(
             "POST",
@@ -166,50 +134,7 @@ SPEC: dict[str, dict[str, Cmd]] = {
                 P("agent_id", help="Target one agent instead of the root agent."),
             ),
         ),
-        "report": Cmd(
-            "GET",
-            "/scans/{scanId}/report",
-            "Download the scan report.",
-            query=(
-                P(
-                    "format",
-                    help=(
-                        "Report content: technical (default), retest, attestation, or "
-                        "executive_summary. Advanced formats require Enterprise."
-                    ),
-                ),
-                P(
-                    "type",
-                    help="Rendered file type: pdf (default) or docx. DOCX requires Enterprise.",
-                ),
-                P(
-                    "providerName",
-                    flag="provider-name",
-                    help="Enterprise report-cover provider name (up to 80 characters).",
-                ),
-                P(
-                    "memberName0",
-                    flag="member-name-0",
-                    help="First Enterprise report preparer's name (up to 120 characters).",
-                ),
-                P(
-                    "memberEmail0",
-                    flag="member-email-0",
-                    help="First Enterprise report preparer's email address.",
-                ),
-                P(
-                    "memberName1",
-                    flag="member-name-1",
-                    help="Second Enterprise report preparer's name (up to 120 characters).",
-                ),
-                P(
-                    "memberEmail1",
-                    flag="member-email-1",
-                    help="Second Enterprise report preparer's email address.",
-                ),
-            ),
-            binary=True,
-        ),
+        "report": _ADMIN["scans"]["report"],
         "rerun": Cmd(
             "POST",
             "/scans/{scanId}/rerun",
@@ -226,89 +151,18 @@ SPEC: dict[str, dict[str, Cmd]] = {
                 P("upload_ids", "list", help="Upload IDs with updated code."),
             ),
         ),
-        "retests": Cmd("GET", "/scans/{scanId}/retests", "List the retests of a scan."),
-        "sarif": Cmd(
-            "GET",
-            "/scans/{scanId}/sarif",
-            "Download the scan findings as SARIF.",
-            query=_q("repository"),
-            binary=True,
-        ),
-        "sarif-upload": Cmd(
-            "POST",
-            "/scans/{scanId}/sarif",
-            "Upload the scan findings to GitHub code scanning.",
-            body=(
-                P("repository", help="Repository full name."),
-                P("ref", help="Git ref for the upload."),
-                P("commit_sha", help="Commit SHA for the upload."),
-                P("checkout_uri", help="Checkout URI for the upload."),
-                P("github_api_base_url", help="GitHub API base URL."),
-            ),
-        ),
-        "template": Cmd("GET", "/scans/{scanId}/template", "Get the scan configuration template."),
-        "trace": Cmd(
-            "GET",
-            "/scans/{scanId}/trace",
-            "List trace events for one agent of a scan.",
-            query=(
-                P("agent_id", required=True, help="Agent ID to read the trace for."),
-                P("cursor"),
-                P("limit", "int"),
-                P("tool_name"),
-            ),
-        ),
-        "trace-event": Cmd(
-            "GET", "/scans/{scanId}/trace/{eventId}", "Get one trace event of a scan."
-        ),
+        "retests": _ADMIN["scans"]["retests"],
+        "sarif": _ADMIN["scans"]["sarif"],
+        "sarif-upload": _ADMIN["scans"]["sarif-upload"],
+        "template": _ADMIN["scans"]["template"],
+        "trace": _ADMIN["scans"]["trace"],
+        "trace-event": _ADMIN["scans"]["trace-event"],
     },
     "vulns": {
-        "list": Cmd(
-            "GET",
-            "/vulnerabilities",
-            "List vulnerabilities.",
-            query=(
-                P("page", "int", help="Results page (starts at 1)."),
-                P("limit", "int", help="Results per page (1-100)."),
-                *_q(
-                    "scan_id",
-                    "severity",
-                    "status",
-                    "search",
-                    "from",
-                    "to",
-                    "domain_id",
-                    "repository_id",
-                    "finding_type",
-                    "dependency_relation",
-                    "reachability",
-                    "sort_by",
-                ),
-                P("sort_order", help="Sort order: asc or desc."),
-            ),
-        ),
-        "get": Cmd("GET", "/vulnerabilities/{vulnerabilityId}", "Get one vulnerability."),
-        "history": Cmd(
-            "GET",
-            "/vulnerabilities/{vulnerabilityId}/history",
-            "Get the change history of a vulnerability.",
-        ),
-        "update": Cmd(
-            "PATCH",
-            "/vulnerabilities/{vulnerabilityId}",
-            "Update the status or severity of a vulnerability.",
-            body=(
-                P(
-                    "status",
-                    help=(
-                        "New status: open, in_progress, snoozed, fixed, ignored, or not_affected."
-                    ),
-                ),
-                P("note", help="Note that explains the change."),
-                P("severity", help="New severity."),
-                P("severity_reason", help="Reason for the severity change."),
-            ),
-        ),
+        "list": _ADMIN["vulns"]["list"],
+        "get": _ADMIN["vulns"]["get"],
+        "history": _ADMIN["vulns"]["history"],
+        "update": _ADMIN["vulns"]["update"],
         "retest": Cmd(
             "POST",
             "/vulnerabilities/{vulnerabilityId}/retest",
@@ -337,73 +191,17 @@ SPEC: dict[str, dict[str, Cmd]] = {
                 ),
             ),
         ),
-        "fix-pr": Cmd(
-            "POST",
-            "/vulnerabilities/{vulnerabilityId}/create-fix-pr",
-            "Create a fix pull request for a vulnerability.",
-        ),
-        "push": Cmd(
-            "POST",
-            "/vulnerabilities/{vulnerabilityId}/push",
-            "Push one vulnerability to an issue tracker.",
-            body=(
-                P("provider", required=True, help="Tracker provider, for example jira or linear."),
-                P("collection_id", help="Tracker project or collection ID."),
-            ),
-        ),
-        "push-bulk": Cmd(
-            "POST",
-            "/vulnerabilities/bulk-push",
-            "Push many vulnerabilities to an issue tracker.",
-            body=(
-                P("provider", required=True, help="Tracker provider, for example jira or linear."),
-                P("vulnerability_ids", "list", required=True, help="Vulnerability IDs to push."),
-                P("collection_id", help="Tracker project or collection ID."),
-            ),
-        ),
+        "fix-pr": _ADMIN["vulns"]["fix-pr"],
+        "push": _ADMIN["vulns"]["push"],
+        "push-bulk": _ADMIN["vulns"]["push-bulk"],
     },
     "domains": {
-        "list": Cmd(
-            "GET",
-            "/domains",
-            "List domain assets.",
-            query=(
-                P("page", "int", help="Results page (starts at 1)."),
-                P("limit", "int", help="Results per page (1-100)."),
-                *_q("search", "verified", "business_unit", "tags", "sort_by"),
-                P("sort_order", help="Sort order: asc or desc."),
-            ),
-        ),
-        "add": Cmd(
-            "POST",
-            "/domains",
-            "Add a domain asset.",
-            body=(
-                P("domain", required=True, help="Domain name or URL."),
-                P("asset_type", required=True, help="Asset type, for example web_app or api."),
-                P("context", help="Extra context about the asset."),
-                P("tags", "list", help="Tags for the asset."),
-                P("business_unit", help="Business unit for the asset."),
-            ),
-        ),
-        "update": Cmd(
-            "PATCH",
-            "/domains/{domainId}",
-            "Update a domain asset.",
-            body=(
-                P("context", help="Extra context about the asset."),
-                P("tags", "list", help="Tags for the asset."),
-                P("business_unit", help="Business unit for the asset."),
-            ),
-        ),
-        "remove": Cmd("DELETE", "/domains/{domainId}", "Remove a domain asset."),
-        "verify": Cmd("POST", "/domains/{domainId}/verify", "Verify domain ownership."),
-        "auto-verify": Cmd(
-            "POST",
-            "/domains/{domainId}/auto-verify",
-            "Verify domain ownership through a DNS provider.",
-            body=(P("provider", required=True, help="DNS provider name."),),
-        ),
+        "list": _ADMIN["domains"]["list"],
+        "add": _ADMIN["domains"]["add"],
+        "update": _ADMIN["domains"]["update"],
+        "remove": _ADMIN["domains"]["remove"],
+        "verify": _ADMIN["domains"]["verify"],
+        "auto-verify": _ADMIN["domains"]["auto-verify"],
         "test-users list": Cmd(
             "GET", "/domains/{domainId}/test-users", "List the test users of a domain."
         ),
@@ -456,92 +254,22 @@ SPEC: dict[str, dict[str, Cmd]] = {
         ),
     },
     "repos": {
-        "list": Cmd(
-            "GET",
-            "/repositories",
-            "List repository assets.",
-            query=(
-                P("page", "int", help="Results page (starts at 1)."),
-                P("limit", "int", help="Results per page (1-100)."),
-                *_q("search", "business_unit", "tags", "sort_by"),
-                P("sort_order", help="Sort order: asc or desc."),
-            ),
-        ),
-        "add": Cmd("POST", "/repositories", "Add a repository asset. Use --data for the fields."),
-        "update": Cmd(
-            "PATCH",
-            "/repositories/{repositoryId}",
-            "Update a repository asset.",
-            body=(
-                P("pr_review_enabled", "bool", help="Turn PR reviews on or off."),
-                P("pr_review_approvals_enabled", "bool", help="Let reviews approve clean PRs."),
-                P("pr_review_non_blocking", "bool", help="Make review verdicts non-blocking."),
-                P("pr_review_on_push", "bool", help="Review new pushes to open PRs."),
-                P("tags", "list", help="Tags for the asset."),
-                P("business_unit", help="Business unit for the asset."),
-            ),
-        ),
-        "remove": Cmd("DELETE", "/repositories/{repositoryId}", "Remove a repository asset."),
+        "list": _ADMIN["repos"]["list"],
+        "add": _ADMIN["repos"]["add"],
+        "update": _ADMIN["repos"]["update"],
+        "remove": _ADMIN["repos"]["remove"],
         "supply-chain scan": Cmd(
             "POST",
             "/repositories/{repositoryId}/supply-chain/scan",
             "Start a supply-chain scan for a repository.",
         ),
-        "supply-chain summary": Cmd(
-            "GET",
-            "/repositories/{repositoryId}/supply-chain/summary",
-            "Get the supply-chain summary of a repository.",
-            query=_q("job_id", "snapshot_id"),
-        ),
-        "supply-chain findings": Cmd(
-            "GET",
-            "/repositories/{repositoryId}/supply-chain/findings",
-            "List the supply-chain findings of a repository.",
-            query=_q("job_id", "snapshot_id", "component_id"),
-        ),
-        "supply-chain components": Cmd(
-            "GET",
-            "/repositories/{repositoryId}/supply-chain/components",
-            "List the dependency components of a repository.",
-            query=(
-                *_q(
-                    "job_id",
-                    "snapshot_id",
-                    "component_id",
-                    "ecosystem",
-                    "status",
-                    "relationship",
-                    "source_file",
-                    "q",
-                    "changed",
-                ),
-                P("limit", "int", help="Maximum components to return."),
-                P("offset", "int", help="Number of components to skip."),
-            ),
-        ),
-        "supply-chain sbom": Cmd(
-            "GET",
-            "/repositories/{repositoryId}/supply-chain/sbom",
-            "Download the SBOM of a repository.",
-            query=_q("job_id", "snapshot_id", "format"),
-            binary=True,
-        ),
-        "supply-chain policy": Cmd(
-            "PATCH",
-            "/repositories/{repositoryId}/supply-chain/policy",
-            "Update the supply-chain policy of a repository.",
-            body=(
-                P("supply_chain_enabled", "bool", help="Turn supply-chain scans on or off."),
-                P("supply_chain_pr_checks_enabled", "bool", help="Run checks on pull requests."),
-                P("supply_chain_policy_mode", help="Policy mode for new findings."),
-            ),
-        ),
+        "supply-chain summary": _ADMIN["repos"]["supply-chain summary"],
+        "supply-chain findings": _ADMIN["repos"]["supply-chain findings"],
+        "supply-chain components": _ADMIN["repos"]["supply-chain components"],
+        "supply-chain sbom": _ADMIN["repos"]["supply-chain sbom"],
+        "supply-chain policy": _ADMIN["repos"]["supply-chain policy"],
     },
-    "supply-chain": {
-        "summary": Cmd(
-            "GET", "/supply-chain/summary", "Get the organization supply-chain summary."
-        ),
-    },
+    "supply-chain": _ADMIN["supply-chain"],
     "schedules": {
         "list": Cmd("GET", "/schedules", "List scan schedules."),
         "create": Cmd(
@@ -583,39 +311,9 @@ SPEC: dict[str, dict[str, Cmd]] = {
         ),
     },
     "pr-reviews": {
-        "list": Cmd(
-            "GET",
-            "/pr-reviews",
-            "List PR reviews.",
-            query=(
-                P("page", "int", help="Results page (starts at 1)."),
-                P("limit", "int", help="Results per page (1-100)."),
-                *_q(
-                    "search",
-                    "status",
-                    "group",
-                    "pr_state",
-                    "repository_full_name",
-                    "date_from",
-                    "date_to",
-                    "sort_by",
-                    "sort_order",
-                ),
-                P("include_counts", "bool", help="Include exact disposition counts."),
-            ),
-        ),
-        "get": Cmd("GET", "/pr-reviews/{prReviewId}", "Get one PR review."),
-        "findings": Cmd(
-            "GET",
-            "/pr-reviews/findings",
-            "List PR review findings.",
-            query=(
-                P("page", "int", help="Results page (starts at 1)."),
-                P("limit", "int", help="Results per page (1-100)."),
-                *_q("severity", "pr_state", "search", "repository_full_name"),
-                P("include_stats", "bool", help="Include all-time impact statistics."),
-            ),
-        ),
+        "list": _ADMIN["pr-reviews"]["list"],
+        "get": _ADMIN["pr-reviews"]["get"],
+        "findings": _ADMIN["pr-reviews"]["findings"],
         "start": Cmd(
             "POST",
             "/pr-reviews/start",
@@ -627,23 +325,12 @@ SPEC: dict[str, dict[str, Cmd]] = {
                 P("pr_number", "int", required=True, help="Pull request number."),
             ),
         ),
-        "settings": Cmd("GET", "/pr-reviews/settings", "Get the PR review settings."),
-        "settings update": Cmd(
-            "PATCH",
-            "/pr-reviews/settings",
-            "Update the PR review settings. Use --data for fields that have no option.",
-            body=(
-                P("review_on_push", "bool", help="Review new pushes to open PRs."),
-                P("block_on_findings", "bool", help="Block PRs that have findings."),
-                P("blocking_severities", "list", help="Severities that block a PR."),
-                P("approve_clean_prs", "bool", help="Approve PRs without findings."),
-                P("target_branches", "list", help="Branches that get reviews."),
-            ),
-        ),
+        "settings": _ADMIN["pr-reviews"]["settings"],
+        "settings update": _ADMIN["pr-reviews"]["settings update"],
     },
     "billing": _ADMIN["billing"],
     "chat": {
-        "list": Cmd("GET", "/chat", "List chat sessions."),
+        "list": _ADMIN["chat"]["list"],
         "start": Cmd(
             "POST",
             "/chat",
@@ -658,7 +345,7 @@ SPEC: dict[str, dict[str, Cmd]] = {
                 P("domain_ids", "list", help="Domain asset IDs for context."),
             ),
         ),
-        "get": Cmd("GET", "/chat/{chatId}", "Get one chat session."),
+        "get": _ADMIN["chat"]["get"],
         "send": Cmd(
             "POST",
             "/chat/{chatId}/message",
@@ -678,40 +365,21 @@ SPEC: dict[str, dict[str, Cmd]] = {
                 P("agent_id", help="Target one subagent instead of the root agent."),
             ),
         ),
-        "findings": Cmd("GET", "/chat/{chatId}/findings", "List the findings of a chat session."),
-        "finding": Cmd(
-            "GET", "/chat/{chatId}/findings/{findingId}", "Get one finding of a chat session."
-        ),
+        "findings": _ADMIN["chat"]["findings"],
+        "finding": _ADMIN["chat"]["finding"],
         "finding file": Cmd(
             "POST",
             "/chat/{chatId}/findings/{findingId}/file",
             "File a chat finding into the organization issue list.",
         ),
-        "files": Cmd("GET", "/chat/{chatId}/files", "List the files of a chat session."),
-        "files download": Cmd(
-            "GET",
-            "/chat/{chatId}/files/download",
-            "Download one file of a chat session.",
-            query=(
-                P(
-                    "path",
-                    required=True,
-                    help="Relative path in the session, or an absolute path under /workspace.",
-                ),
-            ),
-            binary=True,
-        ),
-        "files archive": Cmd(
-            "GET",
-            "/chat/{chatId}/files/archive",
-            "Download all files of a chat session as an archive.",
-            binary=True,
-        ),
+        "files": _ADMIN["chat"]["files"],
+        "files download": _ADMIN["chat"]["files download"],
+        "files archive": _ADMIN["chat"]["files archive"],
         "credentials": Cmd(
             "GET",
             "/chat/{chatId}/credentials",
             "Get the credentials of a chat session.",
-            query=_q("scan_ids"),
+            query=(P("scan_ids"),),
         ),
         "credentials set": Cmd(
             "POST",
@@ -745,68 +413,17 @@ SPEC: dict[str, dict[str, Cmd]] = {
     },
     "knowledge": _ADMIN["knowledge"],
     "org": _ADMIN["org"],
-    "integrations": {
-        "list": Cmd("GET", "/integrations", "List the connected integrations."),
-        "connect": Cmd(
-            "POST",
-            "/integrations/{provider}/connect",
-            "Connect a Git provider. The provider is gitlab or bitbucket.",
-            body=_GIT_TOKEN_BODY,
-        ),
-        "validate": Cmd(
-            "POST",
-            "/integrations/{provider}/validate",
-            "Validate a Git provider token. The provider is gitlab or bitbucket.",
-            body=_GIT_TOKEN_BODY,
-        ),
-        "install": Cmd(
-            "POST",
-            "/integrations/{provider}/install-url",
-            "Create an installation link. The provider is github or slack. A person approves it.",
-            link="url",
-        ),
-        "disconnect": Cmd(
-            "DELETE",
-            "/integrations/{provider}",
-            "Disconnect an integration.",
-            query=(
-                P(
-                    "installation_id",
-                    "int",
-                    help=(
-                        "Installation ID. Required for github, gitlab, and bitbucket; "
-                        "unsupported for other providers."
-                    ),
-                ),
-            ),
-        ),
-    },
+    "integrations": _ADMIN["integrations"],
     "connectors": {
-        "list": Cmd("GET", "/connectors", "List network connectors."),
+        "list": _ADMIN["connectors"]["list"],
         "create": Cmd(
             "POST",
             "/connectors",
             "Create a network connector.",
             body=(P("name", required=True, help="Connector name."),),
         ),
-        "get": Cmd(
-            "GET",
-            "/connectors/{connectorId}",
-            "Get one network connector.",
-            query=(
-                P(
-                    "include_command",
-                    "bool",
-                    help=(
-                        "Include the one-time Docker enrollment command. "
-                        "The command contains sensitive connector credentials."
-                    ),
-                ),
-            ),
-        ),
-        "status": Cmd(
-            "GET", "/connectors/{connectorId}/status", "Get the status of a network connector."
-        ),
+        "get": _ADMIN["connectors"]["get"],
+        "status": _ADMIN["connectors"]["status"],
         "delete": Cmd("DELETE", "/connectors/{connectorId}", "Delete a network connector."),
     },
     "webhooks": _ADMIN["webhooks"],
@@ -816,36 +433,7 @@ SPEC: dict[str, dict[str, Cmd]] = {
     "llm-settings": _ADMIN["llm-settings"],
     "settings": _ADMIN["settings"],
     "license": _ADMIN["license"],
-    "tokens": {
-        "list": Cmd("GET", "/tokens", "List API tokens.", query=_q("type")),
-        "create": Cmd(
-            "POST",
-            "/tokens",
-            "Create an API token.",
-            body=(
-                P("type", required=True, help="Token type, personal or service."),
-                P("name", required=True, help="Token name."),
-                P("scopes", "list", help="API scopes for the token."),
-                P(
-                    "rbac_scopes",
-                    "json-list",
-                    help=(
-                        "JSON array of resource restrictions; each item has type "
-                        "target, tag, or business_unit and a value."
-                    ),
-                ),
-                P(
-                    "expires_at",
-                    help=(
-                        "Absolute expiration date/time (ISO 8601; mutually exclusive "
-                        "with --expires-in-days)."
-                    ),
-                ),
-                P("expires_in_days", "int", help="Days until the token expires."),
-            ),
-        ),
-        "revoke": Cmd("DELETE", "/tokens/{tokenId}", "Revoke an API token."),
-    },
+    "tokens": _ADMIN["tokens"],
     "uploads": {
         "request": Cmd(
             "POST",

@@ -375,7 +375,43 @@ impl ReportHandler {
         let _ = (format, args);
     }
 
-    // Handle report-only POSTs here. Live callbacks stay in the application.
+    // Validate every decision against the active run before invoking the
+    // application callback. A stale tab cannot settle another run's request.
+    fn _handle_approval_decision(slf: &Bound<'_, Self>) -> PyResult<()> {
+        use pyo3::types::{PyBool, PyString};
+        let state = slf.getattr("_viewer_state")?;
+        let decide = state.getattr("approval_decide")?;
+        if decide.is_none() {
+            return error(slf, 403, "approvals_unavailable");
+        }
+        let body = Self::_read_body(slf)?;
+        let id = body.call_method1("get", ("approval_id",))?;
+        let approved = body.call_method1("get", ("approved",))?;
+        if !id.is_instance_of::<PyString>()
+            || !id.call_method0("strip")?.is_truthy()?
+            || !approved.is_instance_of::<PyBool>()
+        {
+            return error(slf, 400, "invalid_decision");
+        }
+        let requested = body.call_method1("get", ("run",))?;
+        let root = state.getattr("run_dir")?;
+        if (!requested.is_none() && !requested.eq(root.getattr("name")?)?)
+            || !state
+                .getattr("reader")?
+                .call_method1("running", (root,))?
+                .is_truthy()?
+        {
+            return error(slf, 409, "approvals_unavailable");
+        }
+        if !decide.call1((id, approved))?.is_truthy()? {
+            return error(slf, 409, "approval_already_settled_or_unknown");
+        }
+        let reply = PyDict::new(slf.py());
+        reply.set_item("ok", true)?;
+        send_json(slf, 200, &reply, None)
+    }
+
+    // Authenticate before parsing any request-specific fields.
     fn _report_post(slf: &Bound<'_, Self>, path: &str) -> PyResult<bool> {
         if !Self::_receive_body(slf)? {
             return Ok(true);
@@ -390,6 +426,7 @@ impl ReportHandler {
             .get_item("relay")?
             .get_item("forms")?;
         match path {
+            "/api/approvals/decide" => Self::_handle_approval_decision(slf)?,
             "/api/event" => Self::_handle_event(slf)?,
             key if forms.contains(key)? => Self::_handle_form(slf, &forms.get_item(key)?)?,
             "/api/auth/forget" => Self::_handle_forget(slf)?,

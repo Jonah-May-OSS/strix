@@ -5,6 +5,13 @@ use serde_json::{json, Value};
 type Obj<'p> = Bound<'p, PyAny>;
 const BLOCK: &str = r#"{"type":"error","error":{"type":"invalid_request_error","message":"Output blocked by content filtering policy"},"request_id":"req_011CVBodyOnly00"}"#;
 
+// LiteLLM imports both submodules during package initialization. Acquire
+// the parent import lock first, even when Rust runs these tests in parallel.
+fn provider_module<'p>(py: Python<'p>, name: &str) -> PyResult<Bound<'p, PyModule>> {
+    py.import("litellm")?;
+    py.import(name)
+}
+
 fn obj(py: Python<'_>, value: Value) -> PyResult<Obj<'_>> {
     py.import("json")?
         .call_method1("loads", (value.to_string(),))
@@ -105,9 +112,11 @@ impl<'p> Callback<'p> {
             py.import("httpx")?
                 .call_method1("Headers", (obj(py, headers)?,))?,
         )?;
-        let exc = py
-            .import("litellm.llms.anthropic.common_utils")?
-            .call_method("AnthropicError", (status, message), Some(&options))?;
+        let exc = provider_module(py, "litellm.llms.anthropic.common_utils")?.call_method(
+            "AnthropicError",
+            (status, message),
+            Some(&options),
+        )?;
         self.failed(exc, &status.to_string())
     }
 }
@@ -482,7 +491,7 @@ fn rate_limit_error_preserves_reply_size_and_headers() -> PyResult<()> {
 #[test]
 fn connection_errors_do_not_report_synthetic_http_statuses() -> PyResult<()> {
     Python::attach(|py| {
-        let errors = py.import("litellm.exceptions")?;
+        let errors = provider_module(py, "litellm.exceptions")?;
         for (kind, code, message, model) in [
             (
                 "APIConnectionError",
@@ -510,7 +519,7 @@ fn connection_errors_do_not_report_synthetic_http_statuses() -> PyResult<()> {
 #[test]
 fn mapped_errors_use_json_bodies_and_distinguish_html() -> PyResult<()> {
     Python::attach(|py| {
-        let errors = py.import("litellm.exceptions")?;
+        let errors = provider_module(py, "litellm.exceptions")?;
         let overload =
             r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#;
         let auth = r#"{"error":{"message":"User not found.","code":401}}"#;

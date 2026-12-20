@@ -39,7 +39,10 @@ from strix.interface.tui.sidecar import (
     wait_process,
 )
 from strix.interface.utils import read_workspace_files
-from strix.report.state import ReportState, set_global_report_state
+from strix.report.state import (  # noqa: F401, TC001 - native report setup
+    ReportState,
+    set_global_report_state,
+)
 from strix.telemetry import report_error, set_scan_phase
 from strix.utils.resource_paths import (
     get_strix_resource_path,  # noqa: F401 - native sidecar configuration
@@ -111,26 +114,7 @@ class GoTuiRuntime(_RuntimeDisplay):
             "workspace_mount": getattr(self.args, "workspace_mount", None) or "",
             "workspace_subdir": getattr(self.args, "workspace_subdir", None) or "",
         }
-        self.report_state = ReportState(self.scan_config["run_name"])
-        self.report_state.hydrate_from_run_dir()
-        self.report_state.set_scan_config(self.scan_config)
-        self.report_state.save_run_data()
-        set_global_report_state(self.report_state)
-        self.live_view.hydrate_from_run_dir(self.report_state.get_run_dir())
-        self.controller.set_runtime(
-            report_state=self.report_state,
-            scan_loop=asyncio.get_running_loop(),
-        )
-        self.report_state.vulnerability_found_callback = lambda _report: (
-            self.controller.notify_changed()
-        )
-        self.report_state.vulnerability_updated_callback = lambda _report: (
-            self.controller.notify_changed()
-        )
-        self.report_state.vulnerability_deleted_callback = lambda _report: (
-            self.controller.notify_changed()
-        )
-        self.controller.notify_changed()
+        self._hydrate_report()
 
     async def check_setup_model(self) -> None:
         """Verify the model route as soon as the start screen is up.

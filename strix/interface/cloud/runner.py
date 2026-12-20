@@ -11,7 +11,7 @@ import sys
 import time
 from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import quote
-from uuid import uuid4
+from uuid import uuid4  # noqa: F401 - native idempotency key factory
 
 from rich.console import Console
 
@@ -46,12 +46,10 @@ _PLACEHOLDER = re.compile(r"\{([^{}]+)\}")
 
 _WAIT_POLL_S = 15
 _DEFAULT_WAIT_TIMEOUT_S = 4 * 60 * 60
-_DEFINITIVE_SCAN_REJECTION_STATUSES = frozenset({400, 401, 402, 403, 404, 409, 413, 415, 422})
-_IDEMPOTENCY_KEY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/=-]{0,199}$")
 _IDEMPOTENCY_RETRY_DELAYS_S = (0.25, 1.0)
-_RETRYABLE_IDEMPOTENCY_CODES = frozenset(
-    {"idempotency_request_in_progress", "idempotency_outcome_unknown"}
-)
+_resolve_idempotency_key = cloud_policy._resolve_idempotency_key
+_idempotency_response_is_retryable = cloud_policy._idempotency_response_is_retryable
+_scan_rejection_is_definitive = cloud_policy._scan_rejection_is_definitive
 
 
 _dest = display._dest
@@ -69,20 +67,6 @@ _load_data = cloud_policy._load_data
 _merge_extra_body = cloud_policy._merge_extra_body
 _emit_binary = cloud_policy._emit_binary
 _write_binary_file = cloud_policy._write_binary_file
-
-
-def _resolve_idempotency_key(cmd: Cmd, args: argparse.Namespace) -> str | None:
-    if not cmd.idempotent:
-        return None
-    supplied = getattr(args, "idempotency_key", None)
-    key = supplied if isinstance(supplied, str) else str(uuid4())
-    if not _IDEMPOTENCY_KEY.fullmatch(key):
-        raise http.CloudError(
-            "--idempotency-key must be 1-200 characters, start with a letter or digit, and "
-            "contain only letters, digits, '.', '_', ':', '/', '=', or '-'.",
-            exit_code=http.EXIT_USAGE,
-        )
-    return key
 
 
 def run(group: str, verb_label: str, cmd: Cmd, argv: list[str]) -> int:
@@ -175,29 +159,6 @@ def _request_with_idempotency(
             response.close()
         time.sleep(_IDEMPOTENCY_RETRY_DELAYS_S[attempt])
     raise AssertionError("idempotent request retry loop exhausted without returning")
-
-
-def _idempotency_response_is_retryable(response: requests.Response) -> bool:
-    if 500 <= response.status_code < 600 or response.status_code == 429:
-        return True
-    if response.status_code != 409:
-        return False
-    payload = http.parsed(response)
-    if not isinstance(payload, dict):
-        return False
-    fields = cast("dict[str, Any]", payload)
-    return fields.get("retry_safe") is True or fields.get("code") in _RETRYABLE_IDEMPOTENCY_CODES
-
-
-def _scan_rejection_is_definitive(response: requests.Response) -> bool:
-    payload = http.parsed(response)
-    if isinstance(payload, dict):
-        fields = cast("dict[str, Any]", payload)
-        if fields.get("retry_safe") is True:
-            return False
-        if fields.get("terminal") is True:
-            return True
-    return response.status_code in _DEFINITIVE_SCAN_REJECTION_STATUSES
 
 
 def _execute(  # noqa: PLR0912, PLR0915
@@ -346,61 +307,6 @@ def _set_default_scan_engagement(body: dict[str, Any], *, has_local_source: bool
 
 
 def _build_parser(group: str, verb_label: str, cmd: Cmd) -> argparse.ArgumentParser:
-    parser = arguments.common_parser(
+    return arguments.common_parser(
         group, verb_label, cmd, _PLACEHOLDER.findall(cmd.path), _DEFAULT_WAIT_TIMEOUT_S
     )
-    if cmd.path == "/scans" and cmd.method == "POST":
-        parser.add_argument(
-            "--source",
-            default=None,
-            metavar="DIRECTORY",
-            help="Package a local directory, upload it, and attach it to this scan.",
-        )
-        parser.add_argument(
-            "--dry-run",
-            action="store_true",
-            help="Build and print the source manifest without uploading or starting a scan.",
-        )
-        source_approval = parser.add_mutually_exclusive_group()
-        source_approval.add_argument(
-            "--yes",
-            action="store_true",
-            help="Approve the source snapshot built by this invocation without a prompt.",
-        )
-        source_approval.add_argument(
-            "--approve-sha256",
-            default=None,
-            metavar="SHA256",
-            help=(
-                "Upload only if the archive exactly matches this --dry-run SHA-256 digest. "
-                "Best for agent and CI approval handoffs."
-            ),
-        )
-        parser.add_argument(
-            "--show-files",
-            action="store_true",
-            help="Include every selected relative path in the source manifest.",
-        )
-        parser.add_argument(
-            "--exclude",
-            action="append",
-            default=[],
-            metavar="GLOB",
-            help="Exclude a path glob from the upload. May be repeated.",
-        )
-        parser.add_argument(
-            "--include-hidden",
-            action="store_true",
-            help="Include hidden files except .git and secret-like filenames.",
-        )
-        parser.add_argument(
-            "--include-sensitive",
-            action="store_true",
-            help="Include files with secret-like names. Use only after reviewing --dry-run.",
-        )
-        parser.add_argument(
-            "--include-archives",
-            action="store_true",
-            help="Include nested archives. Use only when they are required source inputs.",
-        )
-    return parser

@@ -29,6 +29,7 @@ mod panels;
 mod records;
 mod source_privacy;
 mod startup;
+mod upload_cleanup;
 mod workspace;
 
 #[pyfunction(signature=(value, *, trusted_origin=None, require_trusted_origin=false))]

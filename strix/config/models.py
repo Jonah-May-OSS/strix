@@ -11,22 +11,15 @@ from typing import TYPE_CHECKING, Any, cast
 from agents import (
     set_default_openai_api,  # noqa: F401 - SDK callback used by native route selection
 )
-from agents.model_settings import ModelSettings
+from agents.model_settings import ModelSettings  # noqa: TC002 - native SDK settings
 from agents.models.interface import Model, ModelProvider
 from agents.models.multi_provider import MultiProvider
 from agents.models.openai_responses import OpenAIResponsesModel
-from agents.retry import (
-    ModelRetryBackoffSettings,
-    ModelRetrySettings,
-    RetryPolicyContext,
-    retry_policies,
-)
 from openai.types.responses import (
     ResponseCompletedEvent,
     ResponseOutputItemAddedEvent,
     ResponseOutputItemDoneEvent,
 )
-from openai.types.shared import Reasoning
 
 from strix import config
 from strix.agents.prompt import CACHE_POINT
@@ -36,7 +29,7 @@ from strix.config.tool_call_arguments import repair_input
 from strix.config.tool_call_ids import TurnCallIdRewriter, dedupe_input
 from strix.config.tool_call_limits import TurnToolCallLimiter
 from strix.llm import context_budget, request_log
-from strix.llm.provider_errors import ProviderFailure, classify_provider_failure
+from strix.llm.provider_errors import classify_provider_failure  # noqa: F401 - native quota policy
 from strix.telemetry import diagnostics
 
 
@@ -81,34 +74,9 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def provider_quota_pause(error: BaseException) -> ProviderFailure | None:
-    """Why ``error`` should pause the scan, or None. Off unless the user opted in."""
-    if not load_settings().llm.pause_on_provider_quota:
-        return None
-    return classify_provider_failure(error)
-
-
-def _unless_out_of_quota(policy: Any) -> Any:
-    """Skip retries for an exhausted provider account when the scan pauses on those."""
-
-    def decide(context: RetryPolicyContext) -> Any:
-        if provider_quota_pause(context.error) is not None:
-            return False
-        return policy(context)
-
-    return decide
-
-
-def _retry_statusless_provider_errors(context: RetryPolicyContext) -> bool:
-    """Retry statusless provider errors (e.g. mid-stream quota/billing), but not aborts."""
-    normalized = context.normalized
-    if normalized.is_abort:
-        return False
-    if provider_quota_pause(context.error) is not None:
-        return False
-    if codex.is_content_guardrail_error(context.error):
-        return False
-    return normalized.status_code is None
+provider_quota_pause = config.provider_quota_pause
+_unless_out_of_quota = config.unless_out_of_quota
+_retry_statusless_provider_errors = config.retry_statusless_provider_errors
 
 
 class _CodexResponsesModel(OpenAIResponsesModel):
@@ -125,19 +93,7 @@ class _CodexResponsesModel(OpenAIResponsesModel):
         self._reasoning_effort = reasoning_effort
 
     def _codex_settings(self, model_settings: ModelSettings) -> ModelSettings:
-        overrides = ModelSettings(store=False, response_include=["reasoning.encrypted_content"])
-        effort = self._reasoning_effort
-        if effort and effort != "none":
-            # Clamp to efforts the backend accepts.
-            match effort:
-                case "minimal":
-                    effort = "low"
-                case "xhigh" | "max":
-                    effort = "high"
-                case _:
-                    pass
-            overrides = overrides.resolve(ModelSettings(reasoning=Reasoning(effort=effort)))
-        return model_settings.resolve(overrides)
+        return config.subscription_settings(model_settings, self._reasoning_effort)
 
     async def _fetch_response(self, *args: Any, stream: bool = False, **kwargs: Any) -> Any:
         if len(args) >= 3:  # model_settings is positional arg 2
@@ -562,84 +518,17 @@ class StrixProvider(MultiProvider):
     def get_model(self, model_name: str | None) -> Model:
         llm = load_settings().llm
         slug = codex.subscription_model(model_name)
-        # The settings use 0 for no bound.
-        idle_timeout = float(llm.stream_idle_timeout) or None
-        first_event_timeout = float(llm.stream_first_event_timeout) or None
-        total_timeout = float(llm.stream_total_timeout) or None
         if slug:
-            # The ChatGPT subscription backend is always streamed; it has no
-            # non-streaming mode to fall back to, so LLM_DISABLE_STREAMING
-            # does not apply here.
-            model: Model = request_log.RequestLoggingModel(
-                _CodexResponsesModel(
-                    slug,
-                    codex.get_subscription_client(),
-                    reasoning_effort=llm.reasoning_effort,
-                ),
-                model_name=slug,
-                provider="openai-codex",
-                base_url=None,
+            model: Model = _CodexResponsesModel(
+                slug, codex.get_subscription_client(), reasoning_effort=llm.reasoning_effort
             )
         else:
             model = super().get_model(model_name)
-            resolved_name = model_name or llm.model or "unknown"
-            if _routes_via_litellm(model):
-                # LiteLLM's callbacks log every reply; only a cancelled attempt
-                # (stream idle timeout, abandoned turn) escapes them.
-                model = request_log.RequestLoggingModel(
-                    model,
-                    model_name=resolved_name,
-                    provider=_litellm_provider(resolved_name),
-                    base_url=self._override_base_url or llm.api_base,
-                    route="litellm",
-                    abandoned_only=True,
-                )
-            else:
-                model = request_log.RequestLoggingModel(
-                    model,
-                    model_name=resolved_name,
-                    provider="openai",
-                    base_url=self._override_base_url or llm.api_base,
-                )
-            if llm.disable_streaming:
-                model = _NonStreamingModel(model)
-                # The wrapper emits its single event only once the whole request
-                # is done, so an idle gap is meaningless here; the request
-                # timeout bounds it instead.
-                idle_timeout = first_event_timeout = total_timeout = None
-        return _TurnGuardModel(
-            model,
-            max_tool_calls_per_turn=llm.max_tool_calls_per_turn,
-            stream_idle_timeout=idle_timeout,
-            first_event_timeout=first_event_timeout,
-            total_timeout=total_timeout,
-        )
+        return config.observe_model(model, model_name, slug, llm, self._override_base_url)
 
 
-def _routes_via_litellm(model: Model) -> bool:
-    """LiteLLM-backed models are captured by the LiteLLM callback, not the wrapper."""
-    from agents.extensions.models.litellm_model import LitellmModel
-
-    return isinstance(model, LitellmModel)
-
-
-DEFAULT_MODEL_RETRY = ModelRetrySettings(
-    max_retries=5,
-    backoff=ModelRetryBackoffSettings(
-        initial_delay=2.0,
-        max_delay=90.0,
-        multiplier=2.0,
-        jitter=False,
-    ),
-    policy=_unless_out_of_quota(
-        retry_policies.any(
-            retry_policies.provider_suggested(),
-            retry_policies.network_error(),
-            retry_policies.http_status((429, 500, 502, 503, 504)),
-            _retry_statusless_provider_errors,
-        )
-    ),
-)
+_routes_via_litellm = config.routes_via_litellm
+DEFAULT_MODEL_RETRY = config.default_model_retry()
 
 
 configure_sdk_model_defaults = config.configure_sdk_model_defaults
