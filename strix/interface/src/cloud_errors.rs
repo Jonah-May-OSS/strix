@@ -39,7 +39,7 @@ pub(super) fn _created_id<'p>(created: &Obj<'p>) -> PyResult<Option<Obj<'p>>> {
 }
 
 #[pyfunction(signature=(result,*,error=None,interrupted=false))]
-fn _wait_status_error<'p>(
+pub(super) fn _wait_status_error<'p>(
     result: &Obj<'p>,
     error: Option<&Obj<'p>>,
     interrupted: bool,
@@ -183,7 +183,7 @@ pub(super) fn _retained_source_upload_error<'p>(
 }
 
 #[pyfunction(signature=(console,cmd,args,result,*,as_json))]
-fn render_result(
+pub(super) fn render_result(
     console: &Obj<'_>,
     cmd: &Obj<'_>,
     args: &Obj<'_>,

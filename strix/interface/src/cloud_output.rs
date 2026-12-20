@@ -395,7 +395,73 @@ fn _emit_binary(
     result
 }
 
+/// Decide where a download may write before any request is sent. The same
+/// immutable decision controls streaming, overwrites and output metadata.
+#[pyclass(frozen, module = "strix.interface.cloud_policy")]
+struct Download {
+    path: Option<Py<PyAny>>,
+    force: bool,
+    metadata: bool,
+}
+
+#[pymethods]
+impl Download {
+    fn emit(&self, console: &Obj<'_>, response: &Obj<'_>) -> PyResult<i32> {
+        let path = self.path.as_ref().map(|p| p.bind(console.py()).clone());
+        _emit_binary(console, response, path, self.force, self.metadata)
+    }
+}
+
+#[pyfunction]
+fn download_options(cmd: &Obj<'_>, args: &Obj<'_>, query: &Obj<'_>) -> PyResult<Option<Download>> {
+    let py = cmd.py();
+    let audit_export = _audit_export_format(cmd, query)?.is_some();
+    let path = attr(args, "output")?;
+    let file = path.is_truthy()?;
+    let json = attr(args, "json")?.is_truthy()?;
+    let binary = cmd.getattr("binary")?.is_truthy()? || audit_export;
+    if binary && json && !file {
+        return Err(usage(
+            py,
+            concat!(
+                "--json for a binary response requires --output FILE; omit --json only when ",
+                "intentionally redirecting the raw bytes."
+            ),
+        )?);
+    }
+    if cmd.getattr("path")?.eq("/audit")? && file && !audit_export {
+        return Err(usage(
+            py,
+            "--output requires --format csv, ndjson, jsonl, snowflake, or splunk.",
+        )?);
+    }
+    if !binary {
+        return Ok(None);
+    }
+    Ok(Some(Download {
+        path: file.then(|| path.unbind()),
+        force: attr(args, "force")?.is_truthy()?,
+        metadata: json || (file && !tty(py, "stdout")?),
+    }))
+}
+
+#[pyfunction(signature=(console,cmd,args,result,*,as_json))]
+fn present_result(
+    console: &Obj<'_>,
+    cmd: &Obj<'_>,
+    args: &Obj<'_>,
+    result: &Obj<'_>,
+    as_json: bool,
+) -> PyResult<i32> {
+    if cmd.getattr("link")?.is_truthy()? {
+        _handoff_link(console, cmd, args, result, as_json)
+    } else {
+        super::cloud_errors::render_result(console, cmd, args, result, as_json)
+    }
+}
+
 pub(super) fn register(m: &Module<'_>) -> PyResult<()> {
+    m.add_class::<Download>()?;
     export!(
         m,
         _load_data,
@@ -404,6 +470,8 @@ pub(super) fn register(m: &Module<'_>) -> PyResult<()> {
         _audit_export_format,
         _one_time_secret_warning,
         _uses_raw_binary_stdout,
+        download_options,
+        present_result,
         _argv_uses_raw_binary_stdout,
         _handoff_link,
         _write_binary_file,

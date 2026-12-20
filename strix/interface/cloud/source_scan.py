@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 import strix.interface.cloud.http as http  # noqa: PLR0402
 from strix.interface import cloud_policy
-from strix.interface.cloud.render import emit
+from strix.interface.cloud.render import emit  # noqa: F401 - native dry-run display
 from strix.interface.cloud.source_upload import (  # noqa: F401 - native archive review
     prepare_source,
     remove_bundle,
@@ -53,13 +53,7 @@ class LocalSourceScan(cloud_policy.UploadCleanup):
         self.bundle = prepare_scan_source(console, args, as_json=as_json)
         if self.bundle is None:
             return False
-        if getattr(args, "dry_run", False):
-            emit(
-                console,
-                {"source": self.bundle.summary(show_files=getattr(args, "show_files", False))},
-                as_json=as_json,
-                view="source_manifest",
-            )
+        if self.show_dry_run(console, args, as_json=as_json):
             return True
         self.upload_id = _upload_scan_source(self.bundle, token=token)
         existing = body.get("upload_ids")
@@ -84,19 +78,11 @@ def _upload_scan_source(bundle: SourceBundle, *, token: str | None) -> str:
             },
         )
     )
-    if not isinstance(requested, dict):
-        raise http.CloudError("the platform returned an invalid source upload response.")
-    fields = cast("dict[str, Any]", requested)
-    upload_id = fields.get("upload_id")
-    signed_url = fields.get("signed_url")
-    upload_token = fields.get("token")
-    if not all(isinstance(value, str) and value for value in (upload_id, signed_url, upload_token)):
-        error = http.CloudError("the platform did not return complete source upload credentials.")
-        if isinstance(upload_id, str) and upload_id:
-            cloud_policy.discard_upload(upload_id, error, token=token)
-        raise error
+    upload_id, signed_url, upload_token = cloud_policy.validate_upload_receipt(
+        requested, token=token
+    )
     try:
-        http.upload_file(cast("str", signed_url), cast("str", upload_token), bundle.archive_path)
+        http.upload_file(signed_url, upload_token, bundle.archive_path)
         completed = http.check(
             http.request(
                 "POST",
@@ -105,8 +91,8 @@ def _upload_scan_source(bundle: SourceBundle, *, token: str | None) -> str:
                 body={"upload_id": upload_id},
             )
         )
-        _validate_completed_upload(completed, expected_id=cast("str", upload_id))
+        _validate_completed_upload(completed, expected_id=upload_id)
     except BaseException as error:
-        cloud_policy.discard_upload(cast("str", upload_id), error, token=token)
+        cloud_policy.discard_upload(upload_id, error, token=token)
         raise
-    return cast("str", upload_id)
+    return upload_id

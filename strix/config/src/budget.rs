@@ -36,6 +36,7 @@ fn _crossed_stage(fraction: f64, bands: Vec<f64>) -> Option<usize> {
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<CostBudget>()?;
+    m.add_class::<UsageAccounting>()?;
     m.add("_SUBAGENT_BUDGET_RESERVE", RESERVE)?;
     m.add_function(wrap_pyfunction!(_validate_budget, m)?)?;
     m.add_function(wrap_pyfunction!(recomputed_budget_flags, m)?)?;
@@ -88,6 +89,104 @@ fn band(fraction: f64, bands: &[f64]) -> Option<usize> {
 type Object<'p> = Bound<'p, PyAny>;
 fn hooks(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     py.import("strix.core.hooks")
+}
+
+/// The SDK owns hook dispatch. Keep the cost ledger and tool clocks on the
+/// same instance so concurrent reports never share their start timestamps.
+#[pyclass(module = "strix.config", subclass)]
+struct UsageAccounting {
+    #[pyo3(get)]
+    _budget: Py<CostBudget>,
+    model: String,
+    timings: bool,
+    starts: Py<pyo3::types::PyDict>,
+}
+
+#[pymethods]
+impl UsageAccounting {
+    #[new]
+    #[pyo3(signature=(*,model,max_budget_usd=None,max_turns=None,interactive=false,budget_policy="stop",record_tool_timings=false))]
+    fn new(
+        py: Python<'_>,
+        model: String,
+        max_budget_usd: Option<f64>,
+        max_turns: Option<i64>,
+        interactive: bool,
+        budget_policy: &str,
+        record_tool_timings: bool,
+    ) -> PyResult<Self> {
+        let budget = CostBudget::new(max_budget_usd, max_turns, interactive, budget_policy)?;
+        Ok(Self {
+            _budget: Py::new(py, budget)?,
+            model,
+            timings: record_tool_timings,
+            starts: pyo3::types::PyDict::new(py).unbind(),
+        })
+    }
+
+    #[getter]
+    fn max_budget_usd(&self, py: Python<'_>) -> Option<f64> {
+        self._budget.borrow(py).limit
+    }
+    #[getter]
+    fn budget_policy(&self, py: Python<'_>) -> String {
+        self._budget.borrow(py).policy.clone()
+    }
+    fn set_max_budget_usd(&self, py: Python<'_>, max_budget_usd: Option<f64>) -> PyResult<()> {
+        self._budget.try_borrow_mut(py)?.replace(max_budget_usd)
+    }
+    fn extend_budget(&self, py: Python<'_>) -> PyResult<()> {
+        self._budget.try_borrow_mut(py)?.extend();
+        Ok(())
+    }
+
+    #[pyo3(signature=(context, agent, tool))]
+    async fn on_tool_start(
+        slf: Py<Self>,
+        context: Py<PyAny>,
+        agent: Py<PyAny>,
+        tool: Py<PyAny>,
+    ) -> PyResult<()> {
+        let _ = (agent, tool);
+        Python::attach(|py| {
+            let owner = slf.borrow(py);
+            if owner.timings {
+                hooks(py)?.call_method1("begin_timing", (&owner.starts, context))?;
+            }
+            Ok(())
+        })
+    }
+
+    async fn on_tool_end(
+        slf: Py<Self>,
+        context: Py<PyAny>,
+        agent: Py<PyAny>,
+        tool: Py<PyAny>,
+        result: Py<PyAny>,
+    ) -> PyResult<()> {
+        let _ = (agent, result);
+        Python::attach(|py| {
+            hooks(py)?.call_method1("finish_timing", (&slf.borrow(py).starts, context, tool))?;
+            Ok(())
+        })
+    }
+
+    async fn on_llm_end(
+        slf: Py<Self>,
+        context: Py<PyAny>,
+        agent: Py<PyAny>,
+        response: Py<PyAny>,
+    ) -> PyResult<()> {
+        Python::attach(|py| {
+            let owner = slf.borrow(py);
+            owner._budget.call_method1(
+                py,
+                "record_usage",
+                (context, agent, response, &owner.model),
+            )?;
+            Ok(())
+        })
+    }
 }
 
 fn pause(coordinator: &Object<'_>, message: &str, operator: bool) -> PyResult<PyErr> {

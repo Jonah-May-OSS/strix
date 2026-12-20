@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import inspect
 import io
 import logging
@@ -19,6 +18,7 @@ from agents.sandbox.manifest import Environment, Manifest
 
 from strix import storage
 from strix.config import load_settings
+from strix.runtime import status
 from strix.runtime.backends import backend_supports_bind_mounts, get_backend
 from strix.runtime.caido_bootstrap import bootstrap_caido, start_proxy_fallback
 from strix.runtime.caido_handle import CaidoBootstrapHandle
@@ -350,53 +350,6 @@ async def _create_or_discard(create: Awaitable[tuple[Any, Any]]) -> tuple[Any, A
         raise
 
 
-async def _discard_when_created(create: asyncio.Future[tuple[Any, Any]]) -> None:
-    with contextlib.suppress(BaseException):
-        client, session = await create
-        await _discard_session(client, session)
-
-
-async def _discard_session(client: Any, session: Any) -> None:
-    """Best-effort teardown of a session that never made it into the cache."""
-    try:
-        await client.delete(session)
-    except Exception:  # noqa: BLE001
-        logger.warning("Discarding a half-started sandbox session failed", exc_info=True)
-
-
-async def cleanup(scan_id: str) -> None:
-    """Tear down ``scan_id``'s container and drop its cache entry.
-
-    Best-effort: any error during ``client.delete`` is logged and
-    swallowed. We never want a cleanup failure to prevent the next
-    scan from starting; the worst case is a stranded container that
-    Docker's normal reaping will catch on next ``docker prune``.
-    """
-    bundle = _SESSION_CACHE.pop(scan_id, None)
-    if bundle is None:
-        logger.debug("cleanup(%s): no cached session", scan_id)
-        return
-
-    caido_client = bundle.get("caido_client")
-    if caido_client is not None:
-        try:
-            await caido_client.aclose()
-        except Exception:  # noqa: BLE001
-            logger.debug("cleanup(%s): caido_client.aclose() raised", scan_id, exc_info=True)
-
-    client = bundle["client"]
-    try:
-        await client.delete(bundle["session"])
-        logger.info("Cleaned up sandbox session for scan %s", scan_id)
-    except Exception:
-        logger.exception(
-            "cleanup(%s): client.delete raised; container may need manual reaping",
-            scan_id,
-        )
-
-    docker_client = getattr(client, "docker_client", None)
-    if docker_client is not None:
-        try:
-            docker_client.close()
-        except Exception:  # noqa: BLE001
-            logger.debug("cleanup(%s): docker_client.close() raised", scan_id, exc_info=True)
+_discard_when_created = status.discard_when_created
+_discard_session = status.discard_session
+cleanup = status.cleanup

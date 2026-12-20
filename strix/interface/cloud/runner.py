@@ -7,9 +7,8 @@ sends the HTTP request, renders the result, and returns the exit code.
 from __future__ import annotations
 
 import re
-import sys
 import time
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 from uuid import uuid4  # noqa: F401 - native idempotency key factory
 
@@ -138,7 +137,7 @@ def _request_with_idempotency(
     raise AssertionError("idempotent request retry loop exhausted without returning")
 
 
-def _execute(  # noqa: PLR0912, PLR0915
+def _execute(
     console: Console,
     cmd: Cmd,
     args: argparse.Namespace,
@@ -151,22 +150,7 @@ def _execute(  # noqa: PLR0912, PLR0915
 ) -> int:
     if cmd.path == "/billing/topup":
         return run_topup(console, args, body, as_json=as_json, token=token)
-    audit_export = _audit_export_format(cmd, query)
-    output_path = getattr(args, "output", None)
-    explicit_json = bool(getattr(args, "json", False))
-    binary_response = bool(cmd.binary or audit_export)
-    if binary_response and explicit_json and not output_path:
-        raise http.CloudError(
-            "--json for a binary response requires --output FILE; omit --json only when "
-            "intentionally redirecting the raw bytes.",
-            exit_code=http.EXIT_USAGE,
-        )
-    binary_json_metadata = explicit_json or bool(output_path and not sys.stdout.isatty())
-    if cmd.path == "/audit" and getattr(args, "output", None) and not audit_export:
-        raise http.CloudError(
-            "--output requires --format csv, ndjson, jsonl, snowflake, or splunk.",
-            exit_code=http.EXIT_USAGE,
-        )
+    download = cloud_policy.download_options(cmd, args, query)
     idempotency_key = _resolve_idempotency_key(cmd, args)
     source_workflow = LocalSourceScan(idempotency_key=idempotency_key)
     scan_request_started = False
@@ -196,7 +180,7 @@ def _execute(  # noqa: PLR0912, PLR0915
             token=token,
             query=query,
             body=body,
-            stream=bool(cmd.binary or audit_export),
+            stream=download is not None,
             idempotency_key=idempotency_key,
         )
     except BaseException as exc:
@@ -209,22 +193,8 @@ def _execute(  # noqa: PLR0912, PLR0915
         raise
     finally:
         source_workflow.close()
-    if audit_export:
-        return _emit_binary(
-            console,
-            response,
-            output_path,
-            force=bool(getattr(args, "force", False)),
-            json_metadata=binary_json_metadata,
-        )
-    if cmd.binary:
-        return _emit_binary(
-            console,
-            response,
-            output_path,
-            force=bool(getattr(args, "force", False)),
-            json_metadata=binary_json_metadata,
-        )
+    if download is not None:
+        return download.emit(console, response)
     try:
         result = _validated_operation_result(http.check(response), cmd)
     except BaseException as exc:
@@ -241,34 +211,11 @@ def _execute(  # noqa: PLR0912, PLR0915
         ):
             raise _ambiguous_scan_launch_error(exc, idempotency_key) from exc
         raise
-    if getattr(args, "wait", False):
-        wait_timeout = cast("float", getattr(args, "wait_timeout", _DEFAULT_WAIT_TIMEOUT_S))
-        try:
-            if cmd.wait_self:
-                result = _poll(
-                    console,
-                    path,
-                    token=token,
-                    as_json=as_json,
-                    wait_timeout=wait_timeout,
-                )
-            elif cmd.wait_path:
-                result = _wait(
-                    console,
-                    cmd,
-                    result,
-                    token=token,
-                    as_json=as_json,
-                    wait_timeout=wait_timeout,
-                )
-        except KeyboardInterrupt:
-            raise _wait_status_error(result, interrupted=True) from None
-        except http.CloudError as exc:
-            raise _wait_status_error(result, error=exc) from exc
+    result = cloud_policy.wait_for_result(
+        console, cmd, args, path, result, token=token, as_json=as_json
+    )
     result = source_workflow.wrap_result(result, args)
-    if cmd.link:
-        return _handoff_link(console, cmd, args, result, as_json=as_json)
-    return cloud_policy.render_result(console, cmd, args, result, as_json=as_json)
+    return cloud_policy.present_result(console, cmd, args, result, as_json=as_json)
 
 
 def _set_default_scan_engagement(body: dict[str, Any], *, has_local_source: bool = False) -> None:

@@ -10,7 +10,8 @@ name = "status"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-pyo3.workspace = true
+futures-channel = "0.3"
+pyo3 = { workspace = true, features = ["experimental-async"] }
 
 [dev-dependencies]
 pyo3 = { workspace = true, features = ["auto-initialize"] }

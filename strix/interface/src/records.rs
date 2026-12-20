@@ -215,7 +215,91 @@ fn show_results(args: &Obj<'_>) -> PyResult<()> {
     Ok(())
 }
 
+/// Capture the terminal outcome even when reporting an interface error
+/// itself raises. Only Ctrl-C is consumed. Other exceptions propagate.
+#[pyclass(module = "strix.interface.display", frozen)]
+struct ReportLifetime {
+    cli: Py<PyAny>,
+    headless: bool,
+}
+
+#[pymethods]
+impl ReportLifetime {
+    #[new]
+    fn new(cli: Py<PyAny>, headless: bool) -> Self {
+        Self { cli, headless }
+    }
+
+    fn __enter__(&self) {}
+
+    fn __exit__(&self, _kind: &Obj<'_>, error: &Obj<'_>, _traceback: &Obj<'_>) -> PyResult<bool> {
+        let py = error.py();
+        let cli = self.cli.bind(py);
+        let (reason, propagate) = if error.is_none() {
+            (
+                if self.headless {
+                    "agent_stopped"
+                } else {
+                    "user_exit"
+                },
+                Ok(false),
+            )
+        } else if error.is_instance_of::<PyKeyboardInterrupt>() {
+            ("interrupted", Ok(true))
+        } else if error.is_instance_of::<PyException>() {
+            ("error", interface_failure(cli, error))
+        } else {
+            ("user_exit", Ok(false))
+        };
+        cli.getattr("display")?
+            .call_method1("finish_report", (reason,))?;
+        propagate
+    }
+}
+
+fn interface_failure(cli: &Obj<'_>, error: &Obj<'_>) -> PyResult<bool> {
+    let (code, title, message) =
+        if error.is_instance(&cli.getattr("InteractiveSetupUnavailableError")?)? {
+            (
+                "interactive_setup_unavailable",
+                "INTERACTIVE SETUP UNAVAILABLE",
+                text(error)?,
+            )
+        } else if error.is_instance(&cli.getattr("InteractiveInterfaceExitedError")?)? {
+            (
+                "interactive_interface_exited",
+                "INTERACTIVE INTERFACE STOPPED",
+                format!("{error}.\n{}", cli.getattr("HEADLESS_HINT")?),
+            )
+        } else {
+            cli.call_method1("report_error", ("unhandled_exception", error))?;
+            return Ok(false);
+        };
+    cli.call_method1("report_error", (code, error))?;
+    cli.call_method1("_print_error_panel", (title, message))?;
+    Err(PySystemExit::new_err(1))
+}
+
+#[pyfunction]
+fn check_model_startup(cli: &Obj<'_>) -> PyResult<()> {
+    let py = cli.py();
+    cli.call_method1("set_scan_phase", ("preflight",))?;
+    match py
+        .import("asyncio")?
+        .call_method1("run", (cli.call_method0("warm_up_llm")?,))
+    {
+        Ok(_) => Ok(()),
+        Err(e) if e.is_instance(py, &cli.getattr("ModelConnectionError")?) => {
+            cli.call_method1("report_error", ("model_connection_failed", e.value(py)))?;
+            cli.call_method1("_print_model_connection_error", (e.value(py),))?;
+            Err(PySystemExit::new_err(1))
+        }
+        Err(e) => Err(e),
+    }
+}
 pub(super) fn register(m: &Module<'_>) -> PyResult<()> {
+    m.add_class::<ReportLifetime>()?;
+    m.add_function(wrap_pyfunction!(check_model_startup, m)?)?;
     export!(
         m,
         check_header_safe_credentials,

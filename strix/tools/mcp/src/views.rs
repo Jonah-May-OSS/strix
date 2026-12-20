@@ -5,6 +5,49 @@ use pyo3::{
     types::{PyDict, PyList},
 };
 
+// Report records keep their registry import path for pickling. Construct
+// them in the loaded dataclasses module to avoid importing the SDK at startup.
+pub(super) fn records(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    let py = m.py();
+    let dc = py.import("dataclasses")?;
+    let opts = PyDict::new(py);
+    opts.set_item("frozen", true)?;
+    opts.set_item("module", "dataclasses")?;
+    for (name, status) in [
+        ("McpConnectionSummary", false),
+        ("McpConnectionStatus", true),
+    ] {
+        let fields = PyList::empty(py);
+        fields.append(("name", "str"))?;
+        if status {
+            fields.append(("provider", "str | None"))?;
+            fields.append(("tool_count", "int"))?;
+            fields.append(("dead", "bool"))?;
+            fields.append(("state", "McpConnectionState"))?;
+        } else {
+            fields.append(("purpose", "str | None"))?;
+            fields.append(("tool_count", "int"))?;
+            let defaults = PyDict::new(py);
+            defaults.set_item("default", py.None())?;
+            fields.append((
+                "provider",
+                "str | None",
+                dc.call_method("field", (), Some(&defaults))?,
+            ))?;
+            defaults.set_item("default", "configured")?;
+            fields.append((
+                "state",
+                "McpConnectionState",
+                dc.call_method("field", (), Some(&defaults))?,
+            ))?;
+        }
+        let class = dc.call_method("make_dataclass", (name, fields), Some(&opts))?;
+        class.setattr("__module__", "strix.tools.mcp.registry")?;
+        m.add(name, class)?;
+    }
+    Ok(())
+}
+
 #[pyfunction(signature=(entries,factory,*,status))]
 pub(super) fn connection_views<'p>(
     entries: &Bound<'p, PyDict>,

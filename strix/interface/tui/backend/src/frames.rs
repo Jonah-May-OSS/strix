@@ -4,6 +4,18 @@ use crate::await_sdk::wait;
 use display::projection_module;
 use pyo3::types::PyTuple;
 
+pub(super) async fn join_cancelled(task: Py<PyAny>) -> PyResult<()> {
+    if let Err(err) = wait(task).await {
+        let cancelled = Python::attach(|py| -> PyResult<_> {
+            Ok(err.is_instance(py, &py.import("asyncio")?.getattr("CancelledError")?))
+        })?;
+        if !cancelled {
+            return Err(err);
+        }
+    }
+    Ok(())
+}
+
 fn server(py: Python<'_>) -> PyResult<Module<'_>> {
     py.import("strix.interface.tui.backend.server")
 }
@@ -132,6 +144,61 @@ impl DisplayFrames {
 
     async fn _read_frame(slf: Py<Self>, maximum: usize) -> PyResult<Py<PyBytes>> {
         read_frame(&slf, maximum).await
+    }
+
+    /// Publish state only after the client has acknowledged the protocol.
+    #[pyo3(signature=(connection,handshake_timeout=None))]
+    async fn start(
+        slf: Py<Self>,
+        connection: Py<PyAny>,
+        handshake_timeout: Option<f64>,
+    ) -> PyResult<()> {
+        let timeout = match handshake_timeout {
+            Some(t) => t,
+            None => Python::attach(|py| server(py)?.getattr("_HANDSHAKE_TIMEOUT")?.extract())?,
+        };
+        Self::_handshake(Python::attach(|py| slf.clone_ref(py)), connection, timeout).await?;
+        Python::attach(|py| {
+            let owner = slf.bind(py);
+            owner.setattr("activated", true)?;
+            let aio = py.import("asyncio")?;
+            for (name, method) in [
+                ("_reader_task", "_read_loop"),
+                ("_broadcast_task", "_broadcast_loop"),
+            ] {
+                owner.setattr(
+                    name,
+                    aio.call_method1("create_task", (owner.call_method0(method)?,))?,
+                )?;
+            }
+            Self::notify_changed(owner)
+        })
+    }
+
+    async fn close(slf: Py<Self>) -> PyResult<()> {
+        let others = Python::attach(|py| -> PyResult<_> {
+            let current = py.import("asyncio")?.call_method0("current_task")?;
+            let mut others = Vec::new();
+            for field in ["_reader_task", "_broadcast_task"] {
+                let task = slf.bind(py).getattr(field)?;
+                if !task.is_none() {
+                    task.call_method0("cancel")?;
+                    if !task.is(&current) {
+                        others.push(task.unbind());
+                    }
+                }
+            }
+            Ok(others)
+        })?;
+        for task in others {
+            join_cancelled(task).await?;
+        }
+        Python::attach(|py| {
+            let owner = slf.bind(py);
+            owner.setattr("_reader_task", py.None())?;
+            owner.setattr("_broadcast_task", py.None())?;
+            Self::_close_socket(owner)
+        })
     }
 
     async fn _handshake(slf: Py<Self>, connection: Py<PyAny>, timeout: f64) -> PyResult<()> {

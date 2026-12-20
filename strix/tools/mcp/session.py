@@ -54,6 +54,7 @@ import time
 import weakref
 from typing import TYPE_CHECKING, Any, Literal, cast
 
+from strix.tools.mcp import failures
 from strix.tools.mcp.auth import RefreshingBearerAuth
 from strix.tools.mcp.config import DEFAULT_MAX_CONCURRENT_CALLS
 from strix.tools.mcp.failures import FailureInfo, HttpStatusRecorder, classify
@@ -272,15 +273,7 @@ class SupervisedMcpSession:
         failure = failure or self._last_failure
         self._dead = True
         self._unavailable_until = None
-        logger.error(
-            "MCP connection %r permanently unavailable kind=%s status=%s reason=%s "
-            "attempt=%d delay=0",
-            self._name,
-            failure.kind,
-            failure.status,
-            failure.reason,
-            attempt,
-        )
+        failures.log_status(logger, self._name, failure, "offline", attempt)
         callback = self._on_dead
         if callback is None:
             return
@@ -292,7 +285,7 @@ class SupervisedMcpSession:
     def __repr__(self) -> str:
         # Deliberately omits the config so the bearer token can never reach a log
         # line through an accidental repr of this object.
-        return f"SupervisedMcpSession(name={self._name!r}, dead={self._dead})"
+        return failures.session_label(self._name, self._dead)
 
     # -- lifecycle ------------------------------------------------------------
 
@@ -451,13 +444,7 @@ class SupervisedMcpSession:
             return
         except _CLASSIFIABLE as exc:
             failure = classify(exc)
-            logger.warning(
-                "Skipping MCP connection %r kind=%s status=%s attempt=1 delay=0",
-                self._name,
-                failure.kind,
-                failure.status,
-                exc_info=True,
-            )
+            failures.log_status(logger, self._name, failure, "skipped", 1)
             self._report_ready(value=False)
             await self._safe_cleanup()
             self._fail_pending()
@@ -540,12 +527,7 @@ class SupervisedMcpSession:
             if remaining > 0:
                 return _Outcome(dead=True)
             self._unavailable_until = None
-            logger.info(
-                "MCP connection %r revive started kind=%s status=%s attempt=1",
-                self._name,
-                self._last_failure.kind,
-                self._last_failure.status,
-            )
+            failures.log_status(logger, self._name, self._last_failure, "reviving", 1)
 
         if self._call_semaphore is None:
             self._call_semaphore = _call_semaphore(
@@ -629,20 +611,9 @@ class SupervisedMcpSession:
             await self._quarantine(failure, attempt=attempt)
             return _Outcome(dead=True)
         delay = _retry_delay(attempt, failure.retry_after)
-        self._log_retry(failure, attempt, delay)
+        failures.log_status(logger, self._name, failure, "retry", attempt, delay)
         await asyncio.sleep(delay)
         return None
-
-    def _log_retry(self, failure: FailureInfo, attempt: int, delay: float) -> None:
-        logger.warning(
-            "MCP connection %r retryable failure kind=%s status=%s reason=%s attempt=%d delay=%.2f",
-            self._name,
-            failure.kind,
-            failure.status,
-            failure.reason,
-            attempt,
-            delay,
-        )
 
     async def _quarantine(self, failure: FailureInfo, *, attempt: int) -> None:
         await self._safe_cleanup()
@@ -652,15 +623,7 @@ class SupervisedMcpSession:
             return
         cooldown = 30.0 * (2 ** (self._quarantine_count - 1))
         self._unavailable_until = time.monotonic() + cooldown
-        logger.warning(
-            "MCP connection %r quarantined kind=%s status=%s reason=%s attempt=%d delay=%.2f",
-            self._name,
-            failure.kind,
-            failure.status,
-            failure.reason,
-            attempt,
-            cooldown,
-        )
+        failures.log_status(logger, self._name, failure, "quarantine", attempt, cooldown)
 
     async def _reconnect(self) -> tuple[bool, FailureInfo | None]:
         """Build a fresh session under the rebuild lock, so concurrent callers share one.
@@ -816,17 +779,6 @@ class SupervisedMcpSession:
         self._pending.clear()
 
     def _unavailable_message(self) -> str:
-        if self._unavailable_until is not None:
-            remaining = max(0.0, self._unavailable_until - time.monotonic())
-            return (
-                f"MCP connection {self._name!r} is temporarily unavailable "
-                f"(kind={self._last_failure.kind}, status={self._last_failure.status}, "
-                f"reason={self._last_failure.reason}); "
-                f"retrying in about {remaining:.0f} seconds."
-            )
-        return (
-            f"MCP connection {self._name!r} is unavailable "
-            f"(kind={self._last_failure.kind}, status={self._last_failure.status}, "
-            f"reason={self._last_failure.reason}); "
-            "it will not be retried."
+        return failures.unavailable_message(
+            self._name, self._last_failure, self._unavailable_until, time.monotonic
         )

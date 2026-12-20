@@ -10,6 +10,7 @@ name = "mcp"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+futures-channel = "0.3"
 pyo3 = { workspace = true, features = ["experimental-async"] }
 
 [dev-dependencies]
