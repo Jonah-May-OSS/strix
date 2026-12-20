@@ -1,4 +1,4 @@
-//! Common SDK bindings for the three independent local record stores.
+//! Common SDK bindings for independent local record stores.
 use pyo3::{
     prelude::*,
     types::{PyList, PyString},
@@ -15,6 +15,8 @@ pub enum Field {
     EmptyText,
     Flag,
     Tags,
+    Identifiers,
+    Details,
 }
 
 pub fn setup<'p>(parent: &Module<'p>, store: &str) -> PyResult<Module<'p>> {
@@ -37,7 +39,18 @@ pub fn setup<'p>(parent: &Module<'p>, store: &str) -> PyResult<Module<'p>> {
     Ok(m)
 }
 
+#[allow(dead_code)] // Some stores supply explicit SDK validation options.
 pub fn expose(m: &Module<'_>, name: &str, fields: &[(&str, Field)], doc: &str) -> PyResult<()> {
+    expose_schema(m, name, fields, doc, true)
+}
+
+pub fn expose_schema(
+    m: &Module<'_>,
+    name: &str,
+    fields: &[(&str, Field)],
+    doc: &str,
+    strict: bool,
+) -> PyResult<()> {
     let py = m.py();
     let params = PyList::empty(py);
     let text = py.get_type::<PyString>().into_any();
@@ -51,6 +64,20 @@ pub fn expose(m: &Module<'_>, name: &str, fields: &[(&str, Field)], doc: &str) -
                     .getattr("empty")?,
             ),
             Field::OptionalText => (optional.get_item(&text)?, py.None().into_bound(py)),
+            Field::Identifiers => (
+                py.get_type::<PyList>().get_item(&text)?,
+                py.import("inspect")?
+                    .getattr("Parameter")?
+                    .getattr("empty")?,
+            ),
+            Field::Details => {
+                let map = py.get_type::<pyo3::types::PyDict>();
+                let attributes = map.get_item((&text, py.import("typing")?.getattr("Any")?))?;
+                (
+                    optional.get_item(map.get_item((&text, attributes))?)?,
+                    py.None().into_bound(py),
+                )
+            }
             Field::Tags => (
                 optional.get_item(py.get_type::<PyList>().get_item(&text)?)?,
                 py.None().into_bound(py),
@@ -64,9 +91,13 @@ pub fn expose(m: &Module<'_>, name: &str, fields: &[(&str, Field)], doc: &str) -
         };
         params.append((*key, hint, default))?;
     }
-    let tool = py
-        .import("strix.tools._record_tool")?
-        .call_method1("record_tool", (name, doc, params, m.getattr("dispatch")?))?;
+    let opts = pyo3::types::PyDict::new(py);
+    opts.set_item("strict", strict)?;
+    let tool = py.import("strix.tools._record_tool")?.call_method(
+        "record_tool",
+        (name, doc, params, m.getattr("dispatch")?),
+        Some(&opts),
+    )?;
     m.add(name, tool)
 }
 
@@ -80,7 +111,18 @@ pub fn publish(parent: &Module<'_>, m: &Module<'_>) -> PyResult<()> {
 }
 
 #[cfg(test)]
+#[allow(dead_code)]
 pub fn invoke<'p>(m: &Module<'p>, name: &str, input: &str) -> PyResult<Obj<'p>> {
+    invoke_schema(m, name, input, true)
+}
+
+#[cfg(test)]
+pub fn invoke_schema<'p>(
+    m: &Module<'p>,
+    name: &str,
+    input: &str,
+    strict: bool,
+) -> PyResult<Obj<'p>> {
     use pyo3::types::PyDict;
     let py = m.py();
     let ctx = PyDict::new(py);
@@ -96,7 +138,7 @@ pub fn invoke<'p>(m: &Module<'p>, name: &str, input: &str) -> PyResult<Obj<'p>> 
         .call((), Some(&ctx))?;
     let tool = m.getattr(name)?;
     assert!(tool.getattr("timeout_seconds")?.eq(30)?);
-    assert!(tool.getattr("strict_json_schema")?.is_truthy()?);
+    assert_eq!(tool.getattr("strict_json_schema")?.is_truthy()?, strict);
     let action = tool.call_method1("on_invoke_tool", (wrapper, input))?;
     let raw = py.import("asyncio")?.call_method1("run", (action,))?;
     let result = py.import("json")?.call_method1("loads", (raw,))?;

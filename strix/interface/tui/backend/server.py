@@ -12,7 +12,7 @@ from strix.interface.tui.backend.protocol import (
     MAX_COMMAND_BYTES,
     decode_message,
     envelope,  # noqa: F401 - native response envelope
-    frame,
+    frame,  # noqa: F401 - native framing
 )
 
 
@@ -63,22 +63,3 @@ class TuiBackendServer(_DisplayFrames):
             return self._command_result(request_id, command, result), None
         except Exception as exc:  # noqa: BLE001 - command failures are protocol results
             return self._command_failure(raw, request_id, command, exc), None
-
-    async def _send(self, message: dict[str, Any]) -> None:
-        await self._send_raw(self._encode(message))
-
-    async def _send_raw(self, raw: bytes) -> None:
-        connection = self._connected_socket()
-        framed = frame(raw)
-        async with self._write_lock:
-            await asyncio.get_running_loop().sock_sendall(connection, framed)
-
-    async def _flush_updates(self) -> None:
-        async with self._sync_lock:
-            await self._send_state_if_changed()
-            for name in _COLLECTIONS:
-                await self._send_collection_if_changed(name)
-
-    async def _resync_collection(self, name: str) -> None:
-        async with self._sync_lock:
-            await self._send_collection_if_changed(name, resync=True)

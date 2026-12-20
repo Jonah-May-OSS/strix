@@ -165,8 +165,67 @@ pub(super) fn register(m: &Module<'_>) -> PyResult<()> {
         add_version_options,
         add_output_options,
         add_budget_options,
+        validate_catalog_options,
         validate_output_options
     )
+}
+
+/// Explicit roots precede environment entries. Validate all directories
+/// before committing the override so an invalid path leaves the profile intact.
+#[pyfunction]
+fn validate_catalog_options(parser: &Obj<'_>, args: &Obj<'_>) -> PyResult<()> {
+    let py = args.py();
+    let cli = py.import("strix.interface.cli_args")?;
+    let os = py.import("os")?;
+    let env = os.getattr("environ")?;
+    let roots = args.getattr("skills_dir")?;
+    if roots.is_truthy()? {
+        let ordered = PyList::empty(py);
+        let path = py.import("pathlib")?.getattr("Path")?;
+        for item in roots.try_iter()? {
+            let raw = item?;
+            let dir = path.call1((&raw,))?.call_method0("expanduser")?;
+            if !dir.call_method0("is_dir")?.is_truthy()? {
+                parser.call_method1(
+                    "error",
+                    (format!("--skills-dir directory not found: {raw}"),),
+                )?;
+            }
+            ordered.append(dir.str()?)?;
+        }
+        for item in cli.call_method0("env_skill_dirs")?.try_iter()? {
+            let name = item?.str()?;
+            if !ordered.contains(&name)? {
+                ordered.append(name)?;
+            }
+        }
+        env.set_item(
+            cli.getattr("SKILLS_DIR_ENV")?,
+            os.getattr("pathsep")?.call_method1("join", (ordered,))?,
+        )?;
+    }
+    let names = cli.call_method1("parse_skill_names", (args.getattr("skills")?,))?;
+    args.setattr("skills", &names)?;
+    if names.is_truthy()? {
+        let error = cli.call_method(
+            "validate_requested_skills",
+            (names,),
+            Some(&kw!(py,"max_skills"=>py.None())),
+        )?;
+        if error.is_truthy()? {
+            parser.call_method1("error", (format!("--skills: {error}"),))?;
+        }
+    }
+    for (option, key) in [
+        ("mcp_server", "STRIX_MCP_ONLY"),
+        ("mcp_exclude", "STRIX_MCP_EXCLUDE"),
+    ] {
+        let values = args.getattr(option)?;
+        if values.is_truthy()? {
+            env.set_item(key, PyString::new(py, ",").call_method1("join", (values,))?)?;
+        }
+    }
+    Ok(())
 }
 
 // Preserve option order for argparse help and shell completion.

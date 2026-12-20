@@ -21,7 +21,6 @@ import json
 import logging
 import re
 import subprocess
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -35,25 +34,12 @@ from strix.core.agents import AgentCoordinator
 logger = logging.getLogger(__name__)
 
 
-_MAX_MODEL_BYTES = 512 * 1024
-_MIN_MODEL_CHARS = 400
-_MIN_AMENDMENT_CHARS = 80
-_MAX_AMENDMENTS = 40
 _GIT_TIMEOUT_SECONDS = 10
 _DEFAULT_PORTS = {"http": "80", "https": "443"}
 
 _store = storage.RecordMirror("threat_models", logger)
-_store_lock = _store.lock
 _MODELS = _store.records
 hydrate_threat_models_from_disk = _store.hydrate
-
-
-_REQUIRED_SECTIONS = (
-    "overview",
-    "trust boundaries",
-    "attack surface",
-    "severity calibration",
-)
 
 
 def _git(repo: Path, args: list[str]) -> str | None:
@@ -203,18 +189,6 @@ def _resolve_target(
     return (_snap_to_scan_target(raw, known) if known else raw), None
 
 
-def _missing_sections(content: str) -> list[str]:
-    lowered = content.lower()
-    return [section for section in _REQUIRED_SECTIONS if section not in lowered]
-
-
-def _amendments_of(model: dict[str, Any]) -> list[dict[str, Any]]:
-    raw = model.get("amendments")
-    if not isinstance(raw, list):
-        return []
-    return [item for item in raw if isinstance(item, dict)]
-
-
 def _not_found(identity: str) -> dict[str, Any]:
     return {
         "success": True,
@@ -236,14 +210,10 @@ def _get_impl(target: str, scan_targets: list[str] | None = None) -> dict[str, A
         return {"success": False, "error": error}
 
     identity = _target_identity(resolved)
-    with _store_lock:
-        model = _MODELS.get(identity)
-        if model is None:
-            return _not_found(identity)
-        content = model.get("content")
-        amendments = list(_amendments_of(model))
-    if not isinstance(content, str) or not content.strip():
+    document = _store.read_document(identity)
+    if document is None:
         return _not_found(identity)
+    content, amendments = document
 
     result: dict[str, Any] = {
         "success": True,
@@ -271,43 +241,11 @@ def _save_impl(
     if resolved is None:
         return {"success": False, "error": error}
 
-    body = (content or "").strip()
-    if len(body) < _MIN_MODEL_CHARS:
-        return {
-            "success": False,
-            "error": (
-                f"Threat model is too thin ({len(body)} chars). It has to be usable by "
-                "an agent seeing this target for the first time: what it is, who the "
-                "actors are, where the trust boundaries sit, which inputs are "
-                "attacker-controlled, and what a critical bug looks like here."
-            ),
-        }
-    if len(body.encode("utf-8")) > _MAX_MODEL_BYTES:
-        return {"success": False, "error": "Threat model exceeds 512KB; tighten it."}
-
-    missing = _missing_sections(body)
-    if missing:
-        return {
-            "success": False,
-            "error": (
-                "Threat model is missing required section(s): "
-                f"{', '.join(missing)}. Cover Overview, Trust Boundaries and "
-                "Assumptions, Attack Surface and Attacker Stories, and Severity "
-                "Calibration."
-            ),
-        }
-
+    body, problem = storage.validate_document(content or "")
+    if problem is not None:
+        return {"success": False, "error": problem}
     identity = _target_identity(resolved)
-    with _store_lock:
-        existing = _MODELS.get(identity)
-        folded = len(_amendments_of(existing)) if existing else 0
-        _MODELS[identity] = {
-            "target": identity,
-            "written_at": datetime.now(UTC).isoformat(),
-            "written_by": agent_name,
-            "content": body,
-        }
-        _store.flush()
+    folded = _store.replace_document(identity, body, agent_name)
 
     message = (
         "Threat model shared with this scan. Subagents should call get_threat_model "
@@ -326,32 +264,6 @@ def _save_impl(
     }
 
 
-def _append_amendment(
-    identity: str, amendment: dict[str, Any]
-) -> tuple[list[dict[str, Any]] | None, str | None]:
-    """Add an amendment to the stored model. Returns (amendments, error)."""
-    with _store_lock:
-        model = _MODELS.get(identity)
-        if model is None or not str(model.get("content", "")).strip():
-            return None, (
-                "No threat model exists for this target yet, so there is nothing to "
-                "amend. Derive the base model and call save_threat_model instead."
-            )
-        amendments = _amendments_of(model)
-        if len(amendments) >= _MAX_AMENDMENTS:
-            return None, (
-                f"This model already carries {len(amendments)} amendments. Fold them "
-                "into the base model with save_threat_model before adding more."
-            )
-        candidate = [*amendments, amendment]
-        sized = {**model, "amendments": candidate}
-        if len(json.dumps(sized, ensure_ascii=False).encode("utf-8")) > _MAX_MODEL_BYTES:
-            return None, "Threat model with this amendment exceeds 512KB; tighten it."
-        model["amendments"] = candidate
-        _store.flush()
-        return candidate, None
-
-
 def _amend_impl(
     target: str,
     addendum: str,
@@ -362,33 +274,18 @@ def _amend_impl(
     if resolved is None:
         return {"success": False, "error": error}
 
-    body = (addendum or "").strip()
-    if len(body) < _MIN_AMENDMENT_CHARS:
-        return {
-            "success": False,
-            "error": (
-                f"Amendment is too thin ({len(body)} chars). Say what the base model "
-                "got wrong or left out, and name the endpoint, host, file, or control "
-                "that makes your correction true."
-            ),
-        }
-
+    body, problem = storage.validate_document(addendum or "", amendment=True)
+    if problem is not None:
+        return {"success": False, "error": problem}
     identity = _target_identity(resolved)
-    amendments, amend_error = _append_amendment(
-        identity,
-        {
-            "at": datetime.now(UTC).isoformat(),
-            "by": agent_name,
-            "content": body,
-        },
-    )
-    if amendments is None or amend_error:
+    count, amend_error = _store.append_amendment(identity, body, agent_name)
+    if amend_error is not None:
         return {"success": False, "error": amend_error}
 
     return {
         "success": True,
         "target": identity,
-        "amendment_count": len(amendments),
+        "amendment_count": count,
         "message": (
             "Amendment recorded. Agents calling get_threat_model will now see it "
             "alongside the base model."

@@ -110,10 +110,12 @@ fn subclass<'p>(
     attrs.set_item("__module__", "strix.config.models")?;
     let bind = py.import("functools")?.getattr("partialmethod")?;
     for (callback, extra) in methods {
-        attrs.set_item(
-            callback.getattr("__name__")?,
-            bind.call1((callback, *extra))?,
-        )?;
+        // LiteLLM reads public class attributes as JSON defaults. Resolve
+        // the descriptor into an unbound function, which remains a normal
+        // method on instances and is excluded from serialized settings.
+        let descriptor = bind.call1((callback, *extra))?;
+        let function = descriptor.call_method1("__get__", (py.None(), base))?;
+        attrs.set_item(callback.getattr("__name__")?, function)?;
     }
     base.get_type().call1((name, (base,), attrs))
 }
@@ -142,4 +144,25 @@ pub(super) fn install_openrouter_stream_cost_capture(m: &Bound<'_, PyModule>) ->
         ],
     )?;
     sdk.setattr("OpenrouterConfig", config)
+}
+
+#[test]
+fn cost_hooks_are_methods_and_never_serialized_as_defaults() -> PyResult<()> {
+    Python::attach(|py| {
+        let module = PyModule::new(py, "test_callbacks")?;
+        let base = py.import("builtins")?.getattr("object")?;
+        let child = subclass(
+            &base,
+            "Example",
+            &[(wrap_pyfunction!(transform_response, &module)?, &base)],
+        )?;
+        let method = child.getattr("__dict__")?.get_item("transform_response")?;
+        assert!(method.is_instance(&py.import("types")?.getattr("FunctionType")?)?);
+        let instance = child.call0()?;
+        assert!(instance
+            .getattr("transform_response")?
+            .getattr("__self__")?
+            .is(&instance));
+        Ok(())
+    })
 }

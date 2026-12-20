@@ -6,6 +6,8 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
+from strix.runtime import status
+
 
 if TYPE_CHECKING:
     from agents.sandbox.manifest import Manifest
@@ -58,49 +60,7 @@ _BACKENDS: dict[str, SandboxBackend] = {
 _BIND_MOUNT_BACKENDS: set[str] = {"docker"}
 
 
-def get_backend(name: str) -> SandboxBackend:
-    """Return the backend factory for ``name`` or raise.
-
-    Args:
-        name: Backend identifier (e.g. ``"docker"``). Match is exact;
-            no fallback. Unknown values raise so config typos surface
-            immediately instead of silently picking a default.
-    """
-    backend = _BACKENDS.get(name)
-    if backend is None:
-        supported = ", ".join(sorted(_BACKENDS))
-        raise ValueError(
-            f"Unknown STRIX_RUNTIME_BACKEND: {name!r} (supported: {supported})",
-        )
-    logger.debug("Selected sandbox backend: %s", name)
-    return backend
-
-
-def register_backend(
-    name: str,
-    backend: SandboxBackend,
-    *,
-    supports_bind_mounts: bool = False,
-) -> None:
-    """Register a custom backend under ``name``.
-
-    Intended for downstream users who ship their own runtime — register
-    before any ``session_manager.create_or_reuse`` call. Re-registering
-    an existing name overwrites the prior entry. ``supports_bind_mounts``
-    defaults to False: a remote runtime cannot see the caller's filesystem, so
-    it is handed local sources as manifest entries to upload instead.
-    """
-    _BACKENDS[name] = backend
-    if supports_bind_mounts:
-        _BIND_MOUNT_BACKENDS.add(name)
-    else:
-        _BIND_MOUNT_BACKENDS.discard(name)
-    logger.info("Registered sandbox backend: %s (bind mounts: %s)", name, supports_bind_mounts)
-
-
-def backend_supports_bind_mounts(name: str) -> bool:
-    return name in _BIND_MOUNT_BACKENDS
-
-
-def supported_backends() -> list[str]:
-    return sorted(_BACKENDS)
+get_backend = status.get_backend
+register_backend = status.register_backend
+backend_supports_bind_mounts = status.backend_supports_bind_mounts
+supported_backends = status.supported_backends

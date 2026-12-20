@@ -127,3 +127,37 @@ pub(super) async fn cleanup(scan_id: String) -> PyResult<()> {
     }
     Ok(())
 }
+
+/// Best effort only. An already removed container or a disconnected daemon
+/// must not prevent SDK cleanup. Propagate unrelated programming errors.
+#[pyfunction]
+pub(super) fn stop_container(client: &Obj<'_>, session: &Obj<'_>) -> PyResult<()> {
+    let py = client.py();
+    let attr = py.import("builtins")?.getattr("getattr")?;
+    let state = attr.call1((session.getattr("_inner")?, "state", py.None()))?;
+    let id = attr.call1((state, "container_id", py.None()))?;
+    if !id.is_truthy()? {
+        return Ok(());
+    }
+    let kill = || {
+        client
+            .getattr("docker_client")?
+            .getattr("containers")?
+            .call_method1("get", (id,))?
+            .call_method0("kill")
+    };
+    if let Err(err) = kill() {
+        let errors = py.import("docker.errors")?;
+        if !err.is_instance(py, &errors.getattr("NotFound")?)
+            && !err.is_instance(py, &errors.getattr("APIError")?)
+            && !err.is_instance(
+                py,
+                &py.import("requests.exceptions")?
+                    .getattr("RequestException")?,
+            )
+        {
+            return Err(err);
+        }
+    }
+    Ok(())
+}

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import os
 from pathlib import Path
 from typing import cast
 
@@ -19,7 +18,7 @@ from strix.interface.utils import (
     resolve_workspace_files,
     validate_config_file,  # noqa: F401 - native profile selection
 )
-from strix.skills import SKILLS_DIR_ENV, env_skill_dirs, validate_requested_skills
+from strix.skills import SKILLS_DIR_ENV, env_skill_dirs, validate_requested_skills  # noqa: F401
 
 
 get_version = display.get_version
@@ -212,28 +211,7 @@ Strix Cloud:
     display.add_resume_option(parser)
     args = display.parse_startup(parser)
 
-    # The skill registry reads this env var on every lookup, so writing the flag
-    # into it (ahead of any entries the user already set) is enough to register.
-    if args.skills_dir:
-        skill_dirs: list[str] = []
-        for raw in args.skills_dir:
-            skills_dir = Path(raw).expanduser()
-            if not skills_dir.is_dir():
-                parser.error(f"--skills-dir directory not found: {raw}")
-            skill_dirs.append(str(skills_dir))
-        skill_dirs.extend(str(d) for d in env_skill_dirs() if str(d) not in skill_dirs)
-        os.environ[SKILLS_DIR_ENV] = os.pathsep.join(skill_dirs)
-
-    args.skills = parse_skill_names(args.skills)
-    if args.skills and (skills_error := validate_requested_skills(args.skills, max_skills=None)):
-        parser.error(f"--skills: {skills_error}")
-
-    # The MCP loader reads these as its per-run include/exclude selection.
-    if args.mcp_server:
-        os.environ["STRIX_MCP_ONLY"] = ",".join(args.mcp_server)
-    if args.mcp_exclude:
-        os.environ["STRIX_MCP_EXCLUDE"] = ",".join(args.mcp_exclude)
-
+    display.validate_catalog_options(parser, args)
     display.validate_output_options(parser, args)
 
     if args.instruction and args.instruction_file:

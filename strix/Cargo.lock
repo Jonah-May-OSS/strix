@@ -692,6 +692,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "strix-test-objects"
+version = "0.1.0"
+dependencies = [
+ "pyo3",
+ "pyo3-build-config",
+]
+
+[[package]]
 name = "strix-todo"
 version = "0.1.0"
 dependencies = [

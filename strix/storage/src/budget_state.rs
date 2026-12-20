@@ -26,8 +26,131 @@ pub(super) struct BudgetState {
     _budget_policy: String,
 }
 
+async fn snapshot_lock(owner: &Py<BudgetState>) -> PyResult<async_lock::WriteLock> {
+    let lock = Python::attach(|py| owner.getattr(py, "_lock"))?;
+    async_lock::acquire(lock).await
+}
+
+fn wake_stopped(owner: &Bound<'_, BudgetState>) -> PyResult<()> {
+    for runtime in owner
+        .getattr("runtimes")?
+        .call_method0("values")?
+        .try_iter()?
+    {
+        runtime?.getattr("wake")?.call_method0("set")?;
+    }
+    Ok(())
+}
+
 #[pymethods]
 impl BudgetState {
+    fn set_snapshot_path(slf: &Bound<'_, Self>, path: &Obj<'_>) -> PyResult<()> {
+        slf.setattr("_snapshot_path", path)
+    }
+
+    fn mark_shutting_down(slf: &Bound<'_, Self>) -> PyResult<()> {
+        slf.setattr("is_shutting_down", true)?;
+        let approvals = slf.getattr("action_approvals")?;
+        if !approvals.is_none() {
+            approvals.call_method0("block_pending")?;
+        }
+        Ok(())
+    }
+
+    // These transitions run inside the caller's asyncio critical section.
+    // Release the mutable borrow before waking tasks or invoking a callback.
+    fn _stop_budget_locked(slf: &Bound<'_, Self>) -> PyResult<()> {
+        slf.borrow_mut()._budget_stopped = true;
+        wake_stopped(slf)
+    }
+    fn _reserve_locked(slf: &Bound<'_, Self>) -> PyResult<Option<String>> {
+        if slf.borrow()._reserve_stopped {
+            return Ok(None);
+        }
+        slf.borrow_mut()._reserve_stopped = true;
+        wake_stopped(slf)?;
+        for (id, parent) in slf.getattr("parent_of")?.cast::<PyDict>()?.iter() {
+            if parent.is_none() {
+                return Ok(Some(id.extract()?));
+            }
+        }
+        Ok(None)
+    }
+    fn _hold_budget_locked(&mut self) {
+        self._budget_paused = true;
+        self._operator_paused = true;
+        self._operator_hold = true;
+    }
+    fn _park_budget_locked(slf: &Bound<'_, Self>, agent_id: &str) -> PyResult<bool> {
+        if !slf
+            .getattr("statuses")?
+            .call_method1("get", (agent_id,))?
+            .eq("running")?
+        {
+            return Ok(false);
+        }
+        slf.call_method1("_set_status_locked", (agent_id, "budget_paused"))?;
+        Ok(true)
+    }
+    fn _hold_provider_locked(
+        slf: &Bound<'_, Self>,
+        agent_id: &str,
+        reason: String,
+        detail: String,
+    ) -> PyResult<(bool, u64)> {
+        let (first, epoch) = {
+            let mut state = slf.borrow_mut();
+            let first = state._pause_reason.is_none();
+            state._budget_paused = true;
+            state._operator_paused = true;
+            state._pause_reason = Some(reason);
+            state._pause_detail = Some(detail);
+            (first, state._resume_epoch)
+        };
+        Self::_park_budget_locked(slf, agent_id)?;
+        Ok((first, epoch))
+    }
+
+    async fn graph_snapshot(slf: Py<Self>) -> PyResult<Py<pyo3::types::PyTuple>> {
+        let _guard = snapshot_lock(&slf).await?;
+        Python::attach(|py| snapshot::graph_snapshot(slf.bind(py)).map(Bound::unbind))
+    }
+    async fn snapshot(slf: Py<Self>) -> PyResult<Py<PyDict>> {
+        let _guard = snapshot_lock(&slf).await?;
+        Python::attach(|py| snapshot::run_snapshot(slf.bind(py)).map(Bound::unbind))
+    }
+    async fn _maybe_snapshot(slf: Py<Self>) -> PyResult<()> {
+        let path = Python::attach(|py| slf.getattr(py, "_snapshot_path"))?;
+        if Python::attach(|py| path.is_none(py)) {
+            return Ok(());
+        }
+        let result = async {
+            // Serialize immediately after copying, without another scheduled
+            // callback that could let a stale snapshot overtake a newer one.
+            let data = Self::snapshot(Python::attach(|py| slf.clone_ref(py))).await?;
+            Python::attach(|py| save_records(path.extract(py)?, data.bind(py)))
+        }
+        .await;
+        if let Err(err) = result {
+            Python::attach(|py| -> PyResult<()> {
+                if !err.is_instance_of::<pyo3::exceptions::PyException>(py) {
+                    return Err(err);
+                }
+                let opts = PyDict::new(py);
+                opts.set_item("exc_info", err.value(py))?;
+                py.import("strix.core.agents")?
+                    .getattr("logger")?
+                    .call_method(
+                        "exception",
+                        ("coordinator snapshot to %s failed", path),
+                        Some(&opts),
+                    )?;
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
     #[new]
     fn new() -> Self {
         Self {

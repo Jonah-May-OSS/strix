@@ -1,12 +1,11 @@
 import logging
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
 
 from jinja2 import Environment, StrictUndefined
 
 from strix.config import documents
-from strix.utils.resource_paths import get_strix_resource_path
+from strix.utils.resource_paths import get_strix_resource_path  # noqa: F401 - native catalog
 
 
 logger = logging.getLogger(__name__)
@@ -33,81 +32,18 @@ _PRIORITY_SKILL_DIRS: set[Path] = set()
 _SKILL_METADATA_CACHE: dict[tuple[Path, int, int], dict[str, str]] = {}
 
 
-def register_skill_dir(path: str | Path, *, priority: bool = False) -> None:
-    """Add a directory searched for skills ahead of the built-in set.
-
-    The directory uses the same layout as the packaged skills
-    (``<root>/<category>/<name>.md``). Skills found in a registered
-    directory shadow packaged skills with the same relative path, so
-    callers can both add new skills and override existing ones without
-    editing the package. The most recently registered directory has the
-    highest precedence.
-
-    With ``priority`` set, the skills in the directory are listed to agents as
-    the operator's own, ahead of the built-in set, the same as the skills from
-    ``STRIX_SKILLS_DIR``.
-    """
-    documents.register_dir(path, _EXTRA_SKILL_DIRS, _PRIORITY_SKILL_DIRS, priority)
-
-
-def registered_skill_dirs() -> tuple[Path, ...]:
-    """Return registered extra skill directories, highest precedence first."""
-    return tuple(reversed(_EXTRA_SKILL_DIRS))
-
-
-def env_skill_dirs() -> tuple[Path, ...]:
-    """Skill roots named by ``STRIX_SKILLS_DIR``, in the order given."""
-    return documents.configured_dirs(SKILLS_DIR_ENV)
-
-
-def skill_search_dirs() -> tuple[Path, ...]:
-    """All existing skill roots, highest precedence first (built-in last).
-
-    Order: directories from :func:`register_skill_dir`, then the entries of
-    ``STRIX_SKILLS_DIR``, then the packaged skills.
-    """
-    return documents.search_dirs(
-        registered_skill_dirs(), env_skill_dirs(), get_strix_resource_path("skills")
-    )
-
-
-def _document_index() -> dict[tuple[str, str], Path | None]:
-    return documents.index_documents(skill_search_dirs(), _INTERNAL_SKILL_CATEGORIES)
-
-
-def get_all_skill_names() -> set[str]:
-    """Return every user-selectable skill name (bare, no category prefix)."""
-    return documents.document_names(_document_index())
-
-
-def get_available_skills() -> dict[str, list[dict[str, Any]]]:
-    priority = {*env_skill_dirs(), *_PRIORITY_SKILL_DIRS}
-    return documents.catalog_rows(_document_index(), priority, _SKILL_METADATA_CACHE)
-
-
-def validate_requested_skills(skill_list: list[str], max_skills: int | None = 5) -> str | None:
-    """Validate a list of user-passed skill names.
-
-    Returns ``None`` on success, or a model-readable error message
-    describing what was wrong (count exceeded, unknown names).
-    ``max_skills=None`` skips the count check.
-    """
-    return documents.validate_requested(skill_list, max_skills, _document_index)
-
-
 _LOADED_SKILLS: set[str] = set()
 
-
-def _track_skill_loaded(skill_name: str, file_path: Path) -> None:
-    builtin = get_strix_resource_path("skills")
-    if not file_path.is_relative_to(builtin):
-        skill_name = "custom"
-    _LOADED_SKILLS.add(skill_name)
-
-
-def get_loaded_skill_names() -> list[str]:
-    """Distinct skills loaded so far in this process (custom skills collapse to ``"custom"``)."""
-    return sorted(_LOADED_SKILLS)
+register_skill_dir = documents.register_skill_dir
+registered_skill_dirs = documents.registered_skill_dirs
+env_skill_dirs = documents.env_skill_dirs
+skill_search_dirs = documents.skill_search_dirs
+_document_index = documents._document_index
+get_all_skill_names = documents.get_all_skill_names
+get_available_skills = documents.get_available_skills
+validate_requested_skills = documents.validate_requested_skills
+_track_skill_loaded = documents._track_skill_loaded
+get_loaded_skill_names = documents.get_loaded_skill_names
 
 
 def _candidate_skill_files(skill_name: str) -> list[Path]:
