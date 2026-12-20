@@ -397,6 +397,7 @@ fn require_snapshot(name: &Obj<'_>, directory: &Obj<'_>) -> PyResult<()> {
     Ok(())
 }
 pub(super) fn register(m: &Module<'_>) -> PyResult<()> {
+    crate::document_files::register(m)?;
     export!(
         m,
         read_saved_run,
@@ -452,7 +453,7 @@ fn destinations_must_be_single_line_and_stay_in_workspace() {
 // Build filesystem labels without converting surrogate-escaped host paths to
 // UTF-8 first. Each disallowed code point maps to one dash.
 #[pyfunction]
-fn sanitize_name(name: &Obj<'_>) -> PyResult<String> {
+pub(super) fn sanitize_name(name: &Obj<'_>) -> PyResult<String> {
     let stripped = name.call_method0("strip")?;
     let mut label = String::new();
     for point in stripped.try_iter()? {

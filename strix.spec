@@ -194,6 +194,8 @@ hiddenimports = [
     'strix.interface.cloud.workspaces',
     'strix.interface.tui.approval_history',
     'http.server',
+    'tarfile',
+    'agents.sandbox.entries',
     'strix.interface.cloud.http',
     'rich.table',
     'strix.utils.local_policy',

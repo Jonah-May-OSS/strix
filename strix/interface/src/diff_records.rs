@@ -6,7 +6,7 @@ use crate::{
 use pyo3::types::PySlice;
 
 const MODULE: &str = "strix.interface.utils";
-const FILES: [&str; 5] = [
+pub(super) const FILES: [&str; 5] = [
     "added_files",
     "modified_files",
     "renamed_files",
@@ -32,7 +32,10 @@ fn to_metadata<'p>(scope: &Obj<'p>) -> PyResult<Map<'p>> {
 }
 
 #[pyfunction(signature=(files,max_files=120))]
-fn _truncate_file_list<'p>(files: &Obj<'p>, max_files: isize) -> PyResult<(Obj<'p>, bool)> {
+pub(super) fn _truncate_file_list<'p>(
+    files: &Obj<'p>,
+    max_files: isize,
+) -> PyResult<(Obj<'p>, bool)> {
     if files.len()? as isize <= max_files {
         return Ok((files.clone(), false));
     }

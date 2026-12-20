@@ -64,6 +64,7 @@ members = [
     "interface/tui/approval_history",
     "interface/resume_picker",
     "interface/viewer/native",
+    "interface/viewer/server",
     "interface/tui",
     "interface/tui/backend",
     "interface/tui/backend/server",
