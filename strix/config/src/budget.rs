@@ -35,12 +35,83 @@ fn _crossed_stage(fraction: f64, bands: Vec<f64>) -> Option<usize> {
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    register_errors(m)?;
     m.add_class::<CostBudget>()?;
     m.add_class::<UsageAccounting>()?;
     m.add("_SUBAGENT_BUDGET_RESERVE", RESERVE)?;
     m.add_function(wrap_pyfunction!(_validate_budget, m)?)?;
     m.add_function(wrap_pyfunction!(recomputed_budget_flags, m)?)?;
     m.add_function(wrap_pyfunction!(_crossed_stage, m)?)
+}
+
+#[pyfunction(signature=(owner,message,*,resume_epoch=0,operator_pause=false))]
+fn init_pause(
+    owner: &Bound<'_, PyAny>,
+    message: &Bound<'_, PyAny>,
+    resume_epoch: u64,
+    operator_pause: bool,
+) -> PyResult<()> {
+    owner
+        .py()
+        .get_type::<pyo3::exceptions::PyRuntimeError>()
+        .call_method1("__init__", (owner, message))?;
+    owner.setattr("resume_epoch", resume_epoch)?;
+    owner.setattr("operator_pause", operator_pause)
+}
+
+// Retain the original public module for exception matching and pickling.
+// Registration must not import the SDK while loading profile settings.
+fn register_errors(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    let py = m.py();
+    let base = py.get_type::<pyo3::exceptions::PyRuntimeError>();
+    for (name, doc) in [
+        (
+            "BudgetExceededError",
+            "Raised when the accumulated LLM cost reaches the configured budget.",
+        ),
+        (
+            "SubagentBudgetReservedError",
+            "Raised when a sub-agent reaches the budget reserve.",
+        ),
+        (
+            "BudgetPausedError",
+            "The pause records the current resume epoch so a concurrent resume cannot be missed.",
+        ),
+    ] {
+        let attrs = pyo3::types::PyDict::new(py);
+        attrs.set_item("__module__", "strix.core.hooks")?;
+        attrs.set_item("__doc__", doc)?;
+        if name == "BudgetPausedError" {
+            attrs.set_item(
+                "__init__",
+                py.import("functools")?
+                    .call_method1("partialmethod", (wrap_pyfunction!(init_pause, m)?,))?,
+            )?;
+        }
+        m.add(name, base.get_type().call1((name, (&base,), attrs))?)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn pause_preserves_message_and_epoch() -> PyResult<()> {
+    Python::attach(|py| {
+        let m = PyModule::new(py, "budget")?;
+        register_errors(&m)?;
+        let opts = pyo3::types::PyDict::new(py);
+        opts.set_item("resume_epoch", 17)?;
+        opts.set_item("operator_pause", true)?;
+        let pause = m.call_method("BudgetPausedError", ("held",), Some(&opts))?;
+        assert!(pause.is_instance_of::<pyo3::exceptions::PyRuntimeError>());
+        assert!(pause.getattr("args")?.eq(("held",))?);
+        assert!(pause.getattr("resume_epoch")?.eq(17)?);
+        assert!(pause.getattr("operator_pause")?.is_truthy()?);
+        assert!(!m
+            .call_method1("BudgetPausedError", ("cap",))?
+            .getattr("operator_pause")?
+            .is_truthy()?);
+        Ok(())
+    })
 }
 
 #[test]

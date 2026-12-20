@@ -46,6 +46,7 @@ from strix.core.sessions import (
 from strix.llm import request_log
 from strix.llm.compaction import is_context_overflow, maybe_compact
 from strix.skills import skill_turn_limit
+from strix.storage import enforce_budget_stop
 from strix.telemetry import diagnostics
 
 
@@ -280,14 +281,7 @@ async def _run_agent_loop(
         session, initial_input, start_parked=start_parked
     )
 
-    budget_stopped = coordinator.budget_stopped
-    reserve_stopped = coordinator.reserve_stopped
-    if budget_stopped:
-        await coordinator.set_status(agent_id, "stopped")
-        raise BudgetExceededError("scan budget reached")
-    if reserve_stopped and context.get("parent_id") is not None:
-        await coordinator.set_status(agent_id, "stopped")
-        raise SubagentBudgetReservedError("scan reached the sub-agent budget reserve")
+    reserve_stopped = await enforce_budget_stop(coordinator, agent_id, context)
 
     if reserve_stopped and start_parked and interactive and context.get("parent_id") is None:
         await coordinator.send(agent_id, _reserve_notice(coordinator.root_finish_tool))
@@ -321,13 +315,7 @@ async def _run_agent_loop(
         except asyncio.CancelledError:
             return result
 
-        if coordinator.budget_stopped:
-            await coordinator.set_status(agent_id, "stopped")
-            raise BudgetExceededError("scan budget reached")
-
-        if coordinator.reserve_stopped and context.get("parent_id") is not None:
-            await coordinator.set_status(agent_id, "stopped")
-            raise SubagentBudgetReservedError("scan reached the sub-agent budget reserve")
+        await enforce_budget_stop(coordinator, agent_id, context)
 
         if woke:
             # Real input is real progress, so the nudge budget starts over. A bare
@@ -590,13 +578,7 @@ async def _run_until_lifecycle(
     said_to_user = False
 
     while True:
-        if coordinator.budget_stopped:
-            await coordinator.set_status(agent_id, "stopped")
-            raise BudgetExceededError("scan budget reached")
-
-        if coordinator.reserve_stopped and context.get("parent_id") is not None:
-            await coordinator.set_status(agent_id, "stopped")
-            raise SubagentBudgetReservedError("scan reached the sub-agent budget reserve")
+        await enforce_budget_stop(coordinator, agent_id, context)
 
         try:
             if interactive:

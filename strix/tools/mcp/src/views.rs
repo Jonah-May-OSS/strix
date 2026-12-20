@@ -10,6 +10,7 @@ use pyo3::{
 pub(super) fn records(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
     m.add_class::<RegistryView>()?;
+    m.add_class::<ConnectionView>()?;
     m.add_function(wrap_pyfunction!(without_images, m)?)?;
     m.add_function(wrap_pyfunction!(result_to_tool_output, m)?)?;
     m.add_function(wrap_pyfunction!(errored_tool_output, m)?)?;
@@ -139,6 +140,111 @@ fn resolve_mcp_call<'p>(
     let tool = tool.unwrap_or_else(|| pyo3::types::PyString::new(py, "").into_any());
     api.call_method1("McpCallInfo", (connection, tool, provider))
         .map(Some)
+}
+
+/// Keep transport references on the GC-visible Python dataclass. Only
+/// the public status projection above is suitable for logging or rendering.
+#[pyclass(subclass, module = "strix.tools.mcp.naming")]
+struct ConnectionView;
+
+fn session_field<'p>(owner: &Bound<'p, ConnectionView>, name: &str) -> PyResult<Bound<'p, PyAny>> {
+    let session = owner.getattr("session")?;
+    if session.is_none() {
+        return Ok(session);
+    }
+    session.getattr(name)
+}
+
+#[pymethods]
+impl ConnectionView {
+    #[new]
+    #[pyo3(signature=(*_args,**_kwargs))]
+    fn new(_args: &Bound<'_, pyo3::types::PyTuple>, _kwargs: Option<&Bound<'_, PyDict>>) -> Self {
+        Self
+    }
+
+    #[getter]
+    fn server<'p>(slf: &Bound<'p, Self>) -> PyResult<Bound<'p, PyAny>> {
+        session_field(slf, "server")
+    }
+    /// Private configuration may contain credentials.
+    #[getter]
+    fn config<'p>(slf: &Bound<'p, Self>) -> PyResult<Bound<'p, PyAny>> {
+        let config = slf.getattr("connection_config")?;
+        if !config.is_none() {
+            return Ok(config);
+        }
+        session_field(slf, "config")
+    }
+    #[getter]
+    fn active_tools<'p>(slf: &Bound<'p, Self>) -> PyResult<Bound<'p, PyAny>> {
+        let config = Self::config(slf)?;
+        let frozen = slf.py().import("builtins")?.getattr("frozenset")?;
+        if config.is_none() {
+            return frozen.call0();
+        }
+        frozen.call1((config.getattr("active_tools")?,))
+    }
+
+    fn set_status_sink(slf: &Bound<'_, Self>, sink: &Bound<'_, PyAny>) -> PyResult<()> {
+        slf.setattr("_status_sink", sink)?;
+        let session = slf.getattr("session")?;
+        if !session.is_none() {
+            session.call_method1("set_on_dead", (slf.getattr("_on_dead")?,))?;
+        }
+        Ok(())
+    }
+
+    fn _set_state(slf: &Bound<'_, Self>, state: &str) -> PyResult<()> {
+        if slf.getattr("state")?.eq(state)? {
+            return Ok(());
+        }
+        slf.setattr("state", state)?;
+        let sink = slf.getattr("_status_sink")?;
+        if !sink.is_none() {
+            sink.call0()?;
+        }
+        Ok(())
+    }
+
+    fn _on_dead(slf: &Bound<'_, Self>) -> PyResult<()> {
+        let py = slf.py();
+        for name in ["session", "_catalog", "_catalog_task"] {
+            slf.setattr(name, py.None())?;
+        }
+        let api = py.import("strix.tools.mcp.registry")?;
+        let now = api.getattr("time")?.call_method0("monotonic")?;
+        slf.setattr(
+            "_retry_after",
+            now.add(api.getattr("_RETRY_DELAY_SECONDS")?)?,
+        )?;
+        Self::_set_state(slf, "unavailable")
+    }
+
+    /// Cancel both tasks before joining either. A failed task cannot
+    /// prevent the other one from being observed and released.
+    async fn _cancel_initialization(slf: Py<Self>) -> PyResult<()> {
+        let tasks = Python::attach(|py| -> PyResult<_> {
+            let mut tasks = Vec::new();
+            for name in ["_catalog_task", "_connect_task"] {
+                let task = slf.getattr(py, name)?;
+                if !task.is_none(py) {
+                    tasks.push(task);
+                }
+            }
+            for task in &tasks {
+                task.call_method0(py, "cancel")?;
+            }
+            Ok(tasks)
+        })?;
+        for task in tasks {
+            let _ = crate::await_sdk::wait(task).await;
+        }
+        Python::attach(|py| {
+            slf.setattr(py, "_catalog_task", py.None())?;
+            slf.setattr(py, "_connect_task", py.None())
+        })
+    }
 }
 
 #[pyclass(subclass, module = "strix.tools.mcp.naming")]
@@ -364,6 +470,27 @@ fn error_projection_preserves_content_and_leaves_the_original_untouched() -> PyR
             .get_item("content")?
             .unwrap()
             .is(&rows));
+        Ok(())
+    })
+}
+
+#[test]
+fn connection_sink_only_observes_changes() -> PyResult<()> {
+    Python::attach(|py| {
+        let base = py.get_type::<ConnectionView>();
+        let owner = base
+            .get_type()
+            .call1(("Fake", (&base,), PyDict::new(py)))?
+            .call0()?;
+        let sink = py.import("unittest.mock")?.getattr("Mock")?.call0()?;
+        owner.setattr("session", py.None())?;
+        owner.setattr("state", "ready")?;
+        owner.call_method1("set_status_sink", (&sink,))?;
+        for state in ["ready", "unavailable", "unavailable"] {
+            owner.call_method1("_set_state", (state,))?;
+        }
+        sink.call_method0("assert_called_once")?;
+        assert!(owner.getattr("state")?.eq("unavailable")?);
         Ok(())
     })
 }

@@ -193,7 +193,28 @@ async fn warm_up_llm(main: Py<PyAny>) -> PyResult<()> {
     Ok(())
 }
 
+#[pyfunction]
+fn init_connection_error(owner: &Obj<'_>, model_name: &Obj<'_>, cause: &Obj<'_>) -> PyResult<()> {
+    owner
+        .py()
+        .get_type::<pyo3::exceptions::PyRuntimeError>()
+        .call_method1("__init__", (owner, cause.str()?))?;
+    owner.setattr("model_name", model_name)
+}
+
 pub(super) fn register(m: &Module<'_>) -> PyResult<()> {
+    let py = m.py();
+    let base = py.get_type::<pyo3::exceptions::PyRuntimeError>();
+    let init = py.import("functools")?.call_method1(
+        "partialmethod",
+        (wrap_pyfunction!(init_connection_error, m)?,),
+    )?;
+    let fields = kw!(py,"__module__"=>"strix.interface.scan_setup","__doc__"=>"Model preflight failure annotated with its route.","__init__"=>init);
+    m.add(
+        "ModelConnectionError",
+        base.get_type()
+            .call1(("ModelConnectionError", (&base,), fields))?,
+    )?;
     export!(
         m,
         preflight_request,

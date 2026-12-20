@@ -1,11 +1,34 @@
+from collections.abc import AsyncIterator
 from typing import Any
 
-from agents.items import TResponseStreamEvent
+from agents.items import ModelResponse, TResponseInputItem, TResponseStreamEvent
+from agents.model_settings import ModelSettings
 from agents.models.interface import Model
+from agents.retry import ModelRetryAdvice, ModelRetryAdviceRequest
 
 from strix.config.tool_call_ids import TurnCallIdRewriter
 
+def sanitize_input(model_input: str | list[TResponseInputItem]) -> str | list[Any]: ...
+def split_model_prefix(
+    system_instructions: str | None, model_input: str | list[Any], model_settings: ModelSettings
+) -> tuple[str | None, str | list[Any]]: ...
+
+class ResponseGuard:
+    def finish(self, response: ModelResponse) -> ModelResponse: ...
+    def event(self, event: TResponseStreamEvent) -> TResponseStreamEvent | None: ...
+    def timed(
+        self, stream: AsyncIterator[TResponseStreamEvent]
+    ) -> AsyncIterator[TResponseStreamEvent]: ...
+    def complete(self) -> None: ...
+
 class ResponseLimits:
+    def get_retry_advice(self, request: ModelRetryAdviceRequest) -> ModelRetryAdvice | None: ...
+    def _guard_history(
+        self,
+        system_instructions: str | None,
+        model_input: str | list[TResponseInputItem],
+        model_settings: ModelSettings,
+    ) -> tuple[str | None, str | list[Any], ResponseGuard]: ...
     _inner: Model
     _max_tool_calls_per_turn: int
     _stream_idle_timeout: float | None

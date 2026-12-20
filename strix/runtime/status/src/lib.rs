@@ -2,6 +2,7 @@
 #[path = "../../../await_sdk.rs"]
 mod await_sdk;
 mod cleanup;
+mod deferred;
 mod registry;
 use pyo3::{
     prelude::*,
@@ -12,6 +13,7 @@ use pyo3::{
 fn status(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
     registry::register(m)?;
+    m.add_class::<deferred::DeferredResources>()?;
     m.add_function(wrap_pyfunction!(cleanup::stop_container, m)?)?;
     m.add_function(wrap_pyfunction!(cleanup::cleanup, m)?)?;
     m.add_function(wrap_pyfunction!(cleanup::discard_session, m)?)?;

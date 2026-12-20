@@ -12,6 +12,7 @@ import requests
 from agents import RunContextWrapper, function_tool
 
 from strix.config import load_settings
+from strix.telemetry import diagnostics
 
 
 if TYPE_CHECKING:
@@ -185,18 +186,10 @@ def _resolve_provider(  # noqa: PLR0911 - each provider/missing-key case needs i
     return _not_configured_error("EXA_API_KEY or PERPLEXITY_API_KEY")
 
 
-def _not_configured_error(missing: str) -> dict[str, Any]:
-    logger.warning("web_search invoked without %s configured", missing)
-    return {
-        "success": False,
-        "error": (
-            "Web search is not configured for this scan "
-            f"(operator needs to set {missing}). Proceed without it"
-        ),
-    }
+_not_configured_error = diagnostics.search_configuration_error
 
 
-def _guarded_call[T](  # noqa: PLR0911 - each error class needs its own sanitized return
+def _guarded_call[T](
     tool: str,
     rejected_hint: str,
     fetch: Callable[[], T],
@@ -204,24 +197,8 @@ def _guarded_call[T](  # noqa: PLR0911 - each error class needs its own sanitize
     """Run a provider call and translate any failure into a sanitized error dict."""
     try:
         return fetch()
-    except requests.exceptions.Timeout:
-        logger.warning("%s timed out", tool)
-        return {"success": False, "error": f"{tool} timed out. Try again or narrow the request"}
-    except requests.exceptions.HTTPError as exc:
-        status = exc.response.status_code if exc.response is not None else None
-        logger.exception("%s HTTP error status=%s", tool, status)
-        if status is not None and 400 <= status < 500:
-            return {"success": False, "error": rejected_hint}
-        return {"success": False, "error": f"{tool} service is unavailable. Try again later"}
-    except requests.exceptions.RequestException:
-        logger.exception("%s network error", tool)
-        return {"success": False, "error": f"{tool} network error. Try again later"}
-    except (KeyError, IndexError, ValueError):
-        logger.exception("%s response shape unexpected", tool)
-        return {"success": False, "error": f"{tool} returned an unexpected response. Try again"}
-    except Exception:
-        logger.exception("%s failed", tool)
-        return {"success": False, "error": f"{tool} failed unexpectedly"}
+    except Exception as exc:  # noqa: BLE001 - only sanitized failures reach callers
+        return diagnostics.provider_error_result(logger, tool, rejected_hint, exc)
 
 
 def _do_search(query: str) -> dict[str, Any]:

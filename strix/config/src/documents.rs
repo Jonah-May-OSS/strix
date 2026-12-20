@@ -281,6 +281,34 @@ fn catalog(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     py.import("strix.skills")
 }
 
+/// Match configured turn allowances by file identity, preserving pathlib's
+/// platform rules for bare and qualified names. No match means no soft cap.
+#[pyfunction]
+fn skill_turn_limit<'p>(skill_names: &Obj<'p>, turn_limits: &Obj<'p>) -> PyResult<Option<Obj<'p>>> {
+    let py = skill_names.py();
+    let candidates = catalog(py)?.getattr("_candidate_skill_files")?;
+    let files = PySet::empty(py)?;
+    for name in skill_names.try_iter()? {
+        files.call_method1("update", (candidates.call1((name?,))?,))?;
+    }
+    let mut best: Option<Obj<'p>> = None;
+    for entry in turn_limits.call_method0("items")?.try_iter()? {
+        let entry = entry?;
+        let paths = candidates.call1((entry.get_item(0)?,))?;
+        if files.call_method1("isdisjoint", (paths,))?.is_truthy()? {
+            continue;
+        }
+        let limit = entry.get_item(1)?;
+        if let Some(previous) = &best {
+            if !limit.gt(previous)? {
+                continue;
+            }
+        }
+        best = Some(limit);
+    }
+    Ok(best)
+}
+
 /// Register a directory ahead of the built-in Markdown catalog. The most
 /// recently registered directory takes precedence. Priority directories are
 /// grouped with the operator's own documents when listing the catalog.
@@ -391,6 +419,7 @@ pub(super) fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = parent.py();
     let m = PyModule::new(py, "strix.config.documents")?;
     m.setattr("__package__", "strix.config")?;
+    m.add_function(wrap_pyfunction!(skill_turn_limit, &m)?)?;
     m.add_function(wrap_pyfunction!(register_skill_dir, &m)?)?;
     m.add_function(wrap_pyfunction!(registered_skill_dirs, &m)?)?;
     m.add_function(wrap_pyfunction!(env_skill_dirs, &m)?)?;

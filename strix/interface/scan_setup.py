@@ -48,14 +48,7 @@ logger = logging.getLogger(__name__)
 HOST_GATEWAY_HOSTNAME = "host.docker.internal"
 
 
-class ModelConnectionError(RuntimeError):
-    """An ordinary model preflight failure, annotated with its model route."""
-
-    def __init__(self, model_name: str, cause: BaseException) -> None:
-        super().__init__(str(cause))
-        self.model_name = model_name
-
-
+ModelConnectionError = display.ModelConnectionError
 check_header_safe_credentials = display.check_header_safe_credentials
 telemetry_start = display.telemetry_start
 _persist_run_record = display._persist_run_record

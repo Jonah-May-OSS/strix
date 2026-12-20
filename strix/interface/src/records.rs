@@ -308,7 +308,9 @@ pub(super) fn register(m: &Module<'_>) -> PyResult<()> {
         finish_report,
         show_results,
         open_report,
-        print_summary
+        print_summary,
+        finish_refresh,
+        log_run_start
     )
 }
 
@@ -384,6 +386,53 @@ fn open_report<'p>(
     }
     cli.call_method1("set_global_report_state", (&state,))?;
     Ok(state)
+}
+
+/// Log counts only. Never render target strings or instructions here.
+#[pyfunction]
+fn log_run_start(args: &Obj<'_>, scan_config: &Map<'_>) -> PyResult<()> {
+    let targets = get(scan_config, "targets")?;
+    let count = if targets.is_truthy()? {
+        targets.len()?
+    } else {
+        0
+    };
+    args.py()
+        .import("strix.interface.cli")?
+        .getattr("logger")?
+        .call_method1(
+            "info",
+            (
+                "CLI launching scan: run_name=%s targets=%d interactive=%s",
+                args.getattr("run_name")?,
+                count,
+                attr(args, "interactive")?.is_truthy()?,
+            ),
+        )?;
+    Ok(())
+}
+
+/// Stop Rich updates before cleanup. An ordinary cleanup failure must not
+/// mask the original error, while cancellation must still propagate.
+#[pyfunction]
+async fn finish_refresh(updates: Py<PyAny>, run_name: Py<PyAny>) -> PyResult<()> {
+    Python::attach(|py| updates.call_method0(py, "stop"))?;
+    let cleanup = async {
+        let op = Python::attach(|py| {
+            py.import("strix.interface.cli")?
+                .getattr("session_manager")?
+                .call_method1("cleanup", (run_name,))
+                .map(Bound::unbind)
+        })?;
+        crate::await_sdk::wait(op).await
+    }
+    .await;
+    if let Err(err) = cleanup {
+        if !Python::attach(|py| err.is_instance_of::<PyException>(py)) {
+            return Err(err);
+        }
+    }
+    Ok(())
 }
 
 #[pyfunction]

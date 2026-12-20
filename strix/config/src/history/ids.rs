@@ -77,12 +77,12 @@ fn dedupe_history_call_ids<'p>(items: &Item<'p>) -> PyResult<History<'p>> {
 }
 
 #[pyfunction]
-fn dedupe_input<'p>(model_input: &Item<'p>) -> PyResult<Item<'p>> {
+pub(super) fn dedupe_input<'p>(model_input: &Item<'p>) -> PyResult<Item<'p>> {
     transform(model_input, dedupe_history_call_ids)
 }
 
 #[pyclass(module = "strix.config.tool_call_ids")]
-struct TurnCallIdRewriter {
+pub(super) struct TurnCallIdRewriter {
     used: HashSet<String>,
     remap: HashMap<String, String>,
     blank: HashMap<String, String>,
@@ -92,7 +92,7 @@ struct TurnCallIdRewriter {
 #[pymethods]
 impl TurnCallIdRewriter {
     #[new]
-    fn new(model_input: &Item<'_>) -> PyResult<Self> {
+    pub(super) fn new(model_input: &Item<'_>) -> PyResult<Self> {
         let used = if model_input.is_instance_of::<PyString>() {
             HashSet::new()
         } else {
@@ -150,7 +150,7 @@ impl TurnCallIdRewriter {
         replace(item, "call_id", id)
     }
 
-    fn rewrite_items<'p>(&mut self, items: &Item<'p>) -> PyResult<Bound<'p, PyList>> {
+    pub(super) fn rewrite_items<'p>(&mut self, items: &Item<'p>) -> PyResult<Bound<'p, PyList>> {
         let result = PyList::empty(items.py());
         for (index, item) in items.try_iter()?.enumerate() {
             result.append(self.rewrite_item(&item?, Some(index))?)?;
