@@ -3,6 +3,7 @@
 mod await_sdk;
 mod cleanup;
 mod deferred;
+mod outcome;
 mod registry;
 use pyo3::{
     prelude::*,
@@ -13,7 +14,15 @@ use pyo3::{
 fn status(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
     registry::register(m)?;
+    m.add_class::<outcome::RunRecords>()?;
+    m.add_function(wrap_pyfunction!(outcome::review_guard, m)?)?;
+    m.add_function(wrap_pyfunction!(outcome::record_exit, m)?)?;
+    m.add_function(wrap_pyfunction!(outcome::log_missing_report, m)?)?;
+    m.add_function(wrap_pyfunction!(outcome::reconcile_budget, m)?)?;
     m.add_class::<deferred::DeferredResources>()?;
+    m.add_class::<deferred::DeferredSandboxClient>()?;
+    m.add_function(wrap_pyfunction!(cleanup::close_run_resources, m)?)?;
+    m.add_function(wrap_pyfunction!(cleanup::schedule_discard, m)?)?;
     m.add_function(wrap_pyfunction!(cleanup::stop_container, m)?)?;
     m.add_function(wrap_pyfunction!(cleanup::cleanup, m)?)?;
     m.add_function(wrap_pyfunction!(cleanup::discard_session, m)?)?;

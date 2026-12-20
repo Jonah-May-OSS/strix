@@ -104,22 +104,8 @@ def _retry_delay(attempt: int, retry_after: float | None) -> float:
     return base + _JITTER.uniform(0.0, base * 0.1)  # type: ignore[no-any-return]
 
 
-def _call_semaphore(name: str, limit: int) -> asyncio.Semaphore:
-    loop = asyncio.get_running_loop()
-    semaphores = _SEMAPHORES.setdefault(loop, {})
-    return semaphores.setdefault(name, asyncio.Semaphore(limit))
-
-
-class McpConnectionUnavailableError(RuntimeError):
-    """The MCP connection cannot take requests right now.
-
-    Raised by :meth:`SupervisedMcpSession.list_tools` when the connection is dead
-    or in a quarantine cooldown. Its message is the session's own status text, so
-    the dispatch tools (``describe_mcp``, ``call_mcp``) can pass it to the agent
-    as-is: a cooldown reads as temporary, a dead connection as final.
-    :meth:`SupervisedMcpSession.dispatch` does not raise it: a call to a dead
-    connection returns the standard failed-tool output instead.
-    """
+_call_semaphore = failures.call_semaphore
+McpConnectionUnavailableError = failures.McpConnectionUnavailableError
 
 
 @dataclasses.dataclass
@@ -174,12 +160,7 @@ class SupervisedMcpSession(failures.SessionHealth):
         )
         self._server: MCPServer | None = None
         self._supervised = True
-        self._task: asyncio.Task[None] | None = None
-        self._queue: asyncio.Queue[_Request | None] | None = None
-        self._ready: asyncio.Future[bool] | None = None
         self._init_health()
-        self._reconnect_lock = asyncio.Lock()
-        self._call_semaphore: asyncio.Semaphore | None = None
 
     @classmethod
     def adopt(
@@ -201,12 +182,7 @@ class SupervisedMcpSession(failures.SessionHealth):
         self._bearer_auth = None
         self._server = server
         self._supervised = False
-        self._task = None
-        self._queue = None
-        self._ready = None
         self._init_health()
-        self._reconnect_lock = asyncio.Lock()
-        self._call_semaphore = None
         return self
 
     # -- lifecycle ------------------------------------------------------------
@@ -578,71 +554,17 @@ class SupervisedMcpSession(failures.SessionHealth):
 
     # -- helpers --------------------------------------------------------------
 
-    def _call_rejected_message(self, failure: FailureInfo) -> str:
-        if failure.kind == "permission":
-            return (
-                f"MCP connection {self._name!r} rejected this call (status={failure.status}): "
-                "the provider denied this specific request, not the connection. The connection "
-                "is still available. Check the arguments — resource and project identifiers, "
-                "and required fields — and whether the configured credential is allowed to read "
-                "that resource, then retry."
-            )
-        if failure.kind == "protocol":
-            if failure.status is None:
-                return (
-                    f"MCP connection {self._name!r} rejected this call: the provider "
-                    "returned an error for this request, not the connection. The connection "
-                    "is still available. The resource may not exist or the arguments may be "
-                    "wrong. Check them with describe_mcp, then retry or move on."
-                )
-            return (
-                f"MCP connection {self._name!r} rejected this call as invalid "
-                f"(status={failure.status}): the request itself was malformed, not the "
-                "connection. The connection is still available. Check the tool's required "
-                "arguments and value formats with describe_mcp, then retry."
-            )
-        raise AssertionError(f"Unexpected call failure kind: {failure.kind}")
-
     async def _safe_cleanup(self) -> None:
-        """Dispose the live session on this task, completing teardown even under a
-        firing cancel scope.
-
-        Why this is delicate: the streamable-HTTP transport holds an anyio task group
-        whose cancel scope was entered on this supervising task. When a background POST
-        got a non-2xx status the SDK cancelled that scope, and until the scope is
-        exited every ``await`` on this task re-raises ``CancelledError``.
-        ``server.cleanup()`` closes the AsyncExitStack that runs the task group's
-        ``__aexit__``, and that ``__aexit__`` is exactly what exits the scope and stops
-        the firing; it also absorbs the scope's own cancellation internally, so the
-        common case returns cleanly. A stray ``CancelledError`` can still surface,
-        though, and ``contextlib.suppress(Exception)`` would let it through because
-        ``CancelledError`` is a ``BaseException``, not an ``Exception``.
-
-        So we catch ``CancelledError`` explicitly. During a real shutdown
-        (``_closing``) that cancellation is the run going down and must propagate, so
-        we re-raise it. Otherwise we absorb it and retry the close a bounded number of
-        times: if a cleanup was interrupted before the exit stack finished unwinding,
-        closing again continues from where it left off (the stack pops one callback at
-        a time), so the scope still ends up exited and this task stays runnable for the
-        next rebuild.
-        """
-        server = self._server
-        self._server = None
-        if server is None:
-            return
-        for _ in range(_MAX_ATTEMPTS):
+        """Exit anyio scopes on their owning task, even after transport cancellation."""
+        for server in self._cleanup_attempts():
             try:
-                # suppress(Exception) absorbs an ordinary cleanup error but lets a
-                # CancelledError through, because it is a BaseException; the outer
-                # handler below is what decides whether to propagate or retry it.
-                with contextlib.suppress(Exception):
-                    await server.cleanup()  # type: ignore[no-untyped-call]
+                await server.cleanup()
             except asyncio.CancelledError:
+                # A transport cancel scope can interrupt the exit stack. Retry the
+                # unfinished callbacks unless shutdown itself was cancelled.
                 if self._closing:
                     raise
-                # Firing scope hit the cleanup await before the stack finished
-                # unwinding; swallow this cancellation and close again to complete
-                # the teardown. A fully-closed stack makes the retry a clean no-op.
-                continue
+            except Exception:  # noqa: BLE001 - ordinary transport errors end cleanup
+                return
             else:
                 return

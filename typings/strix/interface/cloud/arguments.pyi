@@ -44,3 +44,6 @@ DEFAULT_VERBS: dict[str, str]
 GROUP_HELP: dict[str, str]
 
 def administrative_commands(cmd: type[Cmd], param_type: type[P]) -> dict[str, dict[str, Cmd]]: ...
+def command_catalog(
+    cmd: type[Cmd], param_type: type[P], extra: dict[str, dict[str, Cmd]]
+) -> dict[str, dict[str, Cmd]]: ...

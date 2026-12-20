@@ -36,6 +36,27 @@ fn init_failure(owner: &Obj<'_>, error: &Obj<'_>, model: &Obj<'_>) -> PyResult<(
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
     m.add_class::<ApprovalQueue>()?;
+    m.add(
+        "ACTION_APPROVAL_TOOLS",
+        pyo3::types::PyFrozenSet::new(
+            py,
+            [
+                "exec_command",
+                "write_stdin",
+                "repeat_request",
+                "call_mcp",
+                "apply_patch",
+            ],
+        )?,
+    )?;
+    m.add(
+        "CATEGORIES",
+        pyo3::types::PyFrozenSet::new(
+            py,
+            ["deletes_data", "changes_target", "disrupts_service", "safe"],
+        )?,
+    )?;
+    m.add_function(wrap_pyfunction!(isolate_review_timeout, m)?)?;
     let partial = py.import("functools")?.getattr("partialmethod")?;
     for (name, base, initializer, doc) in [
         (
@@ -73,6 +94,28 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.add(name, base.get_type().call1((name, (&base,), attrs))?)?;
     }
     Ok(())
+}
+
+/// Approval time is outside the execution deadline. Copy only constructor
+/// fields and leave the original untouched if construction fails.
+#[pyfunction]
+fn isolate_review_timeout<'p>(tool: &Obj<'p>, class: &Obj<'p>) -> PyResult<Obj<'p>> {
+    let py = tool.py();
+    let options = PyDict::new(py);
+    for field in py
+        .import("dataclasses")?
+        .call_method1("fields", (class,))?
+        .try_iter()?
+    {
+        let field = field?;
+        if field.getattr("init")?.is_truthy()? {
+            let key = field.getattr("name")?.cast_into::<PyString>()?;
+            options.set_item(&key, tool.getattr(&key)?)?;
+        }
+    }
+    let original = class.call((), Some(&options))?;
+    tool.setattr("timeout_seconds", py.None())?;
+    Ok(original)
 }
 
 fn clock(py: Python<'_>) -> PyResult<Obj<'_>> {
@@ -459,6 +502,25 @@ fn resolution_is_single_use_and_preserves_the_request() -> PyResult<()> {
         assert!(events.get_item(0)?.get_item("decided_by")?.eq("reviewer")?);
         assert!(events.get_item(1)?.get_item("decision")?.eq("blocked")?);
         assert!(event.as_any().get_item("decision")?.eq("pending")?);
+        Ok(())
+    })
+}
+
+#[test]
+fn review_timeout_copy_preserves_the_sdk_deadline() -> PyResult<()> {
+    Python::attach(|py| {
+        let dc = py.import("dataclasses")?;
+        let fields = PyList::new(py, ["timeout_seconds", "label"])?;
+        let opts = PyDict::new(py);
+        opts.set_item("module", "dataclasses")?;
+        let class = dc.call_method("make_dataclass", ("Tool", fields), Some(&opts))?;
+        let wrapped = class.call1((7, "sample"))?;
+        let original = isolate_review_timeout(&wrapped, &class)?;
+        assert!(wrapped.getattr("timeout_seconds")?.is_none());
+        assert!(original.getattr("timeout_seconds")?.eq(7)?);
+        assert!(original.getattr("label")?.eq("sample")?);
+        assert!(isolate_review_timeout(&original, &py.None().into_bound(py)).is_err());
+        assert!(original.getattr("timeout_seconds")?.eq(7)?);
         Ok(())
     })
 }

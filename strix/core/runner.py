@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import dataclasses
 import functools
 import io
-import json
 import logging
 import time
 import uuid
@@ -34,7 +32,7 @@ from strix.config.models import (
 )
 from strix.config.settings import DEFAULT_MAX_TURNS, ActionApprovalSettings
 from strix.core.action_approvals import (
-    ActionApprovalGuard,
+    ActionApprovalGuard,  # noqa: F401 - native review configuration
     ApprovalEventSink,
     build_execution_facts,
 )
@@ -51,7 +49,7 @@ from strix.core.hooks import (
     SUBAGENT_TURN_LIMITS_KEY,
     BudgetExceededError,
     ReportUsageHooks,
-    recomputed_budget_flags,
+    recomputed_budget_flags,  # noqa: F401 - native cost reconciliation
 )
 from strix.core.inputs import (
     build_root_task,
@@ -59,13 +57,17 @@ from strix.core.inputs import (
     build_scope_context,
     make_model_settings,
 )
-from strix.core.paths import run_dir_for, runtime_state_dir
+from strix.core.paths import run_dir_for, runtime_state_dir  # noqa: F401 - native run records
 from strix.core.sessions import open_agent_session
 from strix.report import state as report_events
 from strix.report.state import get_global_report_state
 from strix.runtime import session_manager
+from strix.runtime import status as runtime_status
 from strix.telemetry import set_scan_phase
-from strix.telemetry.logging import set_scan_id, setup_scan_logging
+from strix.telemetry.logging import (  # noqa: F401 - native run records
+    set_scan_id,
+    setup_scan_logging,
+)
 from strix.tools.finish.tool import finish_scan
 from strix.tools.output_store import (
     WORKSPACE_SPILL_DIR,
@@ -274,29 +276,9 @@ async def run_strix_scan(
         if status_sink is not None:
             status_sink(phase)
 
-    if scan_id is None:
-        scan_id = f"scan-{uuid.uuid4().hex[:8]}"
-
-    run_dir = run_dir_for(scan_id)
-    run_dir.mkdir(parents=True, exist_ok=True)
-    state_dir = runtime_state_dir(run_dir)
-    state_dir.mkdir(parents=True, exist_ok=True)
-    teardown_logging = setup_scan_logging(run_dir)
-    set_scan_id(scan_id)
-
-    agents_path = state_dir / "agents.json"
-    agents_db = state_dir / "agents.db"
-    is_resume = agents_path.exists()
-
-    logger.info(
-        "%s Strix scan %s (image=%s, max_turns=%d, interactive=%s, run_dir=%s)",
-        "Resuming" if is_resume else "Starting",
-        scan_id,
-        image,
-        max_turns,
-        interactive,
-        run_dir,
-    )
+    records = runtime_status.RunRecords(scan_id, image, max_turns, interactive)
+    scan_id, state_dir = records.scan_id, records.state_dir
+    agents_db, is_resume = records.database, records.has_snapshot
 
     settings = load_settings()
     configure_sdk_model_defaults(settings)
@@ -327,19 +309,13 @@ async def run_strix_scan(
         raise ValueError(f"unknown budget_policy: {budget_policy!r}")
     if coordinator is None:
         coordinator = AgentCoordinator()
-    coordinator.action_approvals = ActionApprovalGuard(
+    coordinator.action_approvals = runtime_status.review_guard(
         action_approvals if action_approvals is not None else settings.action_approvals,
-        event_sink=approval_event_sink,
-        default_model=resolved_model,
+        approval_event_sink,
+        resolved_model,
+        interactive,
     )
-    approval_settings = coordinator.action_approvals.settings
-    if approval_settings.enabled and approval_settings.mode == "ask" and not interactive:
-        logger.warning(
-            "Action approvals are in ask mode but this scan is non-interactive; "
-            "approvals will be decided by the timeout policy (%s).",
-            approval_settings.on_timeout,
-        )
-    coordinator.set_snapshot_path(agents_path)
+    coordinator.set_snapshot_path(records.snapshot_path)
     coordinator.set_budget_policy(budget_policy)
     coordinator.root_finish_tool = root_finish_tool.name
 
@@ -361,36 +337,11 @@ async def run_strix_scan(
 
     root_id: str | None = None
     if is_resume:
-        try:
-            snap = json.loads(agents_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
-            raise RuntimeError(
-                f"Cannot resume scan {scan_id}: agents.json is unreadable: {exc}",
-            ) from exc
-        if not agents_db.exists():
-            raise RuntimeError(
-                f"Cannot resume scan {scan_id}: missing SDK session database at {agents_db}",
-            )
-        await coordinator.restore(snap)
+        await coordinator.restore(records.read_snapshot())
         await coordinator.clear_restored_provider_pause()
-        report_state = get_global_report_state()
-        if report_state is not None:
-            budget_stopped, reserve_stopped = recomputed_budget_flags(
-                report_state.get_total_llm_cost(),
-                max_budget_usd,
-                interactive=interactive,
-                budget_policy=budget_policy,
-            )
-            # Under the pause policy the hooks re-park at the first call if the
-            # spend is still at the limit, so a restored pause flag would only
-            # hold agents back after the limit was raised.
-            await coordinator.reset_budget_stops(
-                budget_stopped=budget_stopped,
-                reserve_stopped=reserve_stopped,
-                budget_paused=(
-                    interactive and budget_policy != "pause" and coordinator.budget_paused
-                ),
-            )
+        await runtime_status.reconcile_budget(
+            coordinator, get_global_report_state(), max_budget_usd, interactive, budget_policy
+        )
         for aid, parent in coordinator.parent_of.items():
             if parent is None:
                 root_id = aid
@@ -737,70 +688,25 @@ async def run_strix_scan(
             hooks=hooks,
         )
         if not interactive and result is not None:
-            final = getattr(result, "final_output", None)
-            # Lifecycle tools mark the root completed.
             async with coordinator._lock:
                 root_completed = coordinator.statuses.get(root_id) == "completed"
             if not root_completed:
-                logger.error(
-                    "Scan %s ended without calling finish_scan. The agent "
-                    "emitted a text-only turn instead of a lifecycle tool call, "
-                    "so no executive report was written. Final output (first "
-                    "300 chars): %r",
-                    scan_id,
-                    str(final)[:300],
-                )
+                runtime_status.log_missing_report(logger, scan_id, result)
         return result  # noqa: TRY300
-    except BudgetExceededError as exc:
-        logger.info("Scan %s stopped: %s", scan_id, exc)
-        _note_exit_reason("budget_exceeded")
-        if root_id is not None:
-            with contextlib.suppress(Exception):
-                await coordinator.set_status(root_id, "stopped")
+    except (BudgetExceededError, RateLimitError) as exc:
+        await runtime_status.record_exit(coordinator, root_id, scan_id, exc)
         return None
-    except RateLimitError as exc:
-        logger.warning(
-            "Scan %s stopped: persistent rate limit from the LLM provider (%s). "
-            "Resume with 'strix --resume %s' once the limit clears.",
-            scan_id,
-            exc,
-            scan_id,
-        )
-        _note_exit_reason("rate_limited")
-        if root_id is not None:
-            with contextlib.suppress(Exception):
-                await coordinator.set_status(root_id, "stopped")
-        return None
-    except (asyncio.CancelledError, KeyboardInterrupt):
-        logger.info("Scan %s interrupted by the user", scan_id)
-        if root_id is not None:
-            with contextlib.suppress(Exception):
-                await coordinator.set_status(root_id, "running")
-        raise
-    except BaseException:
-        logger.exception("Strix scan %s failed", scan_id)
-        if root_id is not None:
-            with contextlib.suppress(Exception):
-                await coordinator.set_status(root_id, "failed")
+    except BaseException as exc:
+        await runtime_status.record_exit(coordinator, root_id, scan_id, exc)
         raise
     finally:
         coordinator.action_approvals.block_pending()
         configure_spill_writer(None)
-        # Settle descendants before closing sessions: on a clean finish a child
-        # can still be mid-turn, and closing its session underneath it crashes it.
-        if root_id is not None:
-            with contextlib.suppress(Exception):
-                await coordinator.cancel_descendants(root_id)
-        for s in sessions_to_close:
-            with contextlib.suppress(Exception):
-                s.close()
-        if mcp_registry is not None:
-            with contextlib.suppress(Exception):
-                await mcp_registry.close()
-        with contextlib.suppress(Exception):
-            await coordinator._maybe_snapshot()
+        await runtime_status.close_run_resources(
+            coordinator, root_id, sessions_to_close, mcp_registry
+        )
         if cleanup_on_exit:
             logger.info("Tearing down sandbox session for scan %s", scan_id)
             await session_manager.cleanup(scan_id)
         logger.info("Strix scan %s done", scan_id)
-        teardown_logging()
+        records.teardown_logging()

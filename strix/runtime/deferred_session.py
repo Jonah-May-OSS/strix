@@ -10,7 +10,10 @@ from agents.sandbox.session.sandbox_session import SandboxSession
 from agents.sandbox.session.sandbox_session_state import SandboxSessionState
 from agents.sandbox.snapshot import NoopSnapshot
 
-from strix.runtime.status import DeferredResources
+from strix.runtime.status import DeferredResources, DeferredSandboxClient
+
+
+__all__ = ["DeferredSandboxClient", "DeferredSandboxSession"]
 
 
 if TYPE_CHECKING:
@@ -65,14 +68,7 @@ class DeferredSandboxSession(DeferredResources, SandboxSession):
         self._client = client
         self._resolved = session
         self._inner = session
-        if self._pending_limits is not None:
-            session._set_concurrency_limits(self._pending_limits)
-        if self._pending_archive_limits is not None:
-            session._set_archive_limits(self._pending_archive_limits)
-        if self._pending_state.manifest != session.state.manifest:
-            session.state = session.state.model_copy(
-                update={"manifest": self._pending_state.manifest}
-            )
+        self._apply_pending_limits(session)
 
     def _manifest_base_dir(self) -> Path:
         if self._resolved is None:
@@ -167,21 +163,3 @@ class DeferredSandboxSession(DeferredResources, SandboxSession):
     async def hydrate_workspace(self, data: io.IOBase) -> None:
         await self.resolve()
         await super().hydrate_workspace(data)
-
-
-class DeferredSandboxClient:
-    def __init__(self, session: DeferredSandboxSession) -> None:
-        self._session = session
-
-    def __getattr__(self, name: str) -> Any:
-        client = self._session.client
-        if client is None:
-            raise AttributeError(f"sandbox client unavailable before bring-up finishes ({name})")
-        return getattr(client, name)
-
-    async def delete(self, session: Any) -> None:
-        if isinstance(session, DeferredSandboxSession):
-            await session.teardown()
-            return
-        real = await self._session.resolve()
-        await self._session.client.delete(real if session is self._session else session)

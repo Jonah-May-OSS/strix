@@ -71,11 +71,9 @@ _TEST_USER_BODY = (
 
 DEFAULT_VERBS = arguments.DEFAULT_VERBS
 GROUP_HELP = arguments.GROUP_HELP
-_ADMIN = arguments.administrative_commands(Cmd, P)
 
-SPEC: dict[str, dict[str, Cmd]] = {
+_ADDITIONAL: dict[str, dict[str, Cmd]] = {
     "scans": {
-        "list": _ADMIN["scans"]["list"],
         "start": Cmd(
             "POST",
             "/scans",
@@ -84,10 +82,6 @@ SPEC: dict[str, dict[str, Cmd]] = {
             wait_path="/scans/{id}",
             idempotent=True,
         ),
-        "get": _ADMIN["scans"]["get"],
-        "delete": _ADMIN["scans"]["delete"],
-        "agents": _ADMIN["scans"]["agents"],
-        "cancel": _ADMIN["scans"]["cancel"],
         "message": Cmd(
             "POST",
             "/scans/{scanId}/message",
@@ -101,7 +95,6 @@ SPEC: dict[str, dict[str, Cmd]] = {
                 P("agent_id", help="Target one agent instead of the root agent."),
             ),
         ),
-        "report": _ADMIN["scans"]["report"],
         "rerun": Cmd(
             "POST",
             "/scans/{scanId}/rerun",
@@ -118,18 +111,8 @@ SPEC: dict[str, dict[str, Cmd]] = {
                 P("upload_ids", "list", help="Upload IDs with updated code."),
             ),
         ),
-        "retests": _ADMIN["scans"]["retests"],
-        "sarif": _ADMIN["scans"]["sarif"],
-        "sarif-upload": _ADMIN["scans"]["sarif-upload"],
-        "template": _ADMIN["scans"]["template"],
-        "trace": _ADMIN["scans"]["trace"],
-        "trace-event": _ADMIN["scans"]["trace-event"],
     },
     "vulns": {
-        "list": _ADMIN["vulns"]["list"],
-        "get": _ADMIN["vulns"]["get"],
-        "history": _ADMIN["vulns"]["history"],
-        "update": _ADMIN["vulns"]["update"],
         "retest": Cmd(
             "POST",
             "/vulnerabilities/{vulnerabilityId}/retest",
@@ -158,12 +141,8 @@ SPEC: dict[str, dict[str, Cmd]] = {
                 ),
             ),
         ),
-        "fix-pr": _ADMIN["vulns"]["fix-pr"],
-        "push": _ADMIN["vulns"]["push"],
-        "push-bulk": _ADMIN["vulns"]["push-bulk"],
     },
     "domains": {
-        **_ADMIN["domains"],
         "test-users list": Cmd(
             "GET", "/domains/{domainId}/test-users", "List the test users of a domain."
         ),
@@ -216,31 +195,19 @@ SPEC: dict[str, dict[str, Cmd]] = {
         ),
     },
     "repos": {
-        "list": _ADMIN["repos"]["list"],
-        "add": _ADMIN["repos"]["add"],
-        "update": _ADMIN["repos"]["update"],
-        "remove": _ADMIN["repos"]["remove"],
         "supply-chain scan": Cmd(
             "POST",
             "/repositories/{repositoryId}/supply-chain/scan",
             "Start a supply-chain scan for a repository.",
         ),
-        "supply-chain summary": _ADMIN["repos"]["supply-chain summary"],
-        "supply-chain findings": _ADMIN["repos"]["supply-chain findings"],
-        "supply-chain components": _ADMIN["repos"]["supply-chain components"],
-        "supply-chain sbom": _ADMIN["repos"]["supply-chain sbom"],
-        "supply-chain policy": _ADMIN["repos"]["supply-chain policy"],
     },
-    "supply-chain": _ADMIN["supply-chain"],
     "schedules": {
-        "list": _ADMIN["schedules"]["list"],
         "create": Cmd(
             "POST",
             "/schedules",
             "Create a scan schedule. Use --data for the fields.",
             idempotent=True,
         ),
-        "get": _ADMIN["schedules"]["get"],
         "update": Cmd(
             "PATCH",
             "/schedules/{scheduleId}",
@@ -261,8 +228,6 @@ SPEC: dict[str, dict[str, Cmd]] = {
                 P("scan_tier", help=SUPPRESS),
             ),
         ),
-        "delete": _ADMIN["schedules"]["delete"],
-        "template": _ADMIN["schedules"]["template"],
         "trigger": Cmd(
             "POST",
             "/schedules/{scheduleId}/trigger",
@@ -271,9 +236,6 @@ SPEC: dict[str, dict[str, Cmd]] = {
         ),
     },
     "pr-reviews": {
-        "list": _ADMIN["pr-reviews"]["list"],
-        "get": _ADMIN["pr-reviews"]["get"],
-        "findings": _ADMIN["pr-reviews"]["findings"],
         "start": Cmd(
             "POST",
             "/pr-reviews/start",
@@ -285,12 +247,8 @@ SPEC: dict[str, dict[str, Cmd]] = {
                 P("pr_number", "int", required=True, help="Pull request number."),
             ),
         ),
-        "settings": _ADMIN["pr-reviews"]["settings"],
-        "settings update": _ADMIN["pr-reviews"]["settings update"],
     },
-    "billing": _ADMIN["billing"],
     "chat": {
-        "list": _ADMIN["chat"]["list"],
         "start": Cmd(
             "POST",
             "/chat",
@@ -305,7 +263,6 @@ SPEC: dict[str, dict[str, Cmd]] = {
                 P("domain_ids", "list", help="Domain asset IDs for context."),
             ),
         ),
-        "get": _ADMIN["chat"]["get"],
         "send": Cmd(
             "POST",
             "/chat/{chatId}/message",
@@ -325,12 +282,6 @@ SPEC: dict[str, dict[str, Cmd]] = {
                 P("agent_id", help="Target one subagent instead of the root agent."),
             ),
         ),
-        "findings": _ADMIN["chat"]["findings"],
-        "finding": _ADMIN["chat"]["finding"],
-        "finding file": _ADMIN["chat"]["finding file"],
-        "files": _ADMIN["chat"]["files"],
-        "files download": _ADMIN["chat"]["files download"],
-        "files archive": _ADMIN["chat"]["files archive"],
         "credentials": Cmd(
             "GET",
             "/chat/{chatId}/credentials",
@@ -365,31 +316,16 @@ SPEC: dict[str, dict[str, Cmd]] = {
                 P("cwd", help="Working directory for the command."),
             ),
         ),
-        "share": _ADMIN["chat"]["share"],
     },
-    "knowledge": _ADMIN["knowledge"],
-    "org": _ADMIN["org"],
-    "integrations": _ADMIN["integrations"],
     "connectors": {
-        "list": _ADMIN["connectors"]["list"],
         "create": Cmd(
             "POST",
             "/connectors",
             "Create a network connector.",
             body=(P("name", required=True, help="Connector name."),),
         ),
-        "get": _ADMIN["connectors"]["get"],
-        "status": _ADMIN["connectors"]["status"],
         "delete": Cmd("DELETE", "/connectors/{connectorId}", "Delete a network connector."),
     },
-    "webhooks": _ADMIN["webhooks"],
-    "analytics": _ADMIN["analytics"],
-    "audit": _ADMIN["audit"],
-    "costs": _ADMIN["costs"],
-    "llm-settings": _ADMIN["llm-settings"],
-    "settings": _ADMIN["settings"],
-    "license": _ADMIN["license"],
-    "tokens": _ADMIN["tokens"],
-    "uploads": _ADMIN["uploads"],
-    "workspaces": _ADMIN["workspaces"],
 }
+
+SPEC = arguments.command_catalog(Cmd, P, _ADDITIONAL)

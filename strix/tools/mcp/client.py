@@ -19,7 +19,7 @@ import contextlib
 import logging
 import os
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, NamedTuple, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from agents.mcp import (
     MCPServer,
@@ -62,29 +62,8 @@ logger = logging.getLogger(__name__)
 _errored_tool_output = naming.errored_tool_output
 
 
-class ConnectedMcpServer(NamedTuple):
-    """One successfully connected MCP connection and how many tools it offers.
-
-    ``session`` is the :class:`~strix.tools.mcp.session.SupervisedMcpSession` that
-    owns the live connection on its own task, so the caller cleans it up when the
-    run ends (``await session.aclose()``) and hands it to the run's
-    :class:`~strix.tools.mcp.registry.McpRegistry`; ``name`` and ``tool_count``
-    let the caller show the user a startup summary and fill the prompt inventory;
-    ``notes`` carries the connection's optional free-text description so the
-    caller can surface it as the connection's purpose in the inventory.
-    """
-
-    session: SupervisedMcpSession
-    name: str
-    tool_count: int
-    notes: str | None = None
-
-
-class BuiltMcpServer(NamedTuple):
-    """A constructed SDK server and its optional HTTP failure recorder."""
-
-    server: MCPServer
-    recorder: HttpStatusRecorder | None
+ConnectedMcpServer = naming.ConnectedMcpServer
+BuiltMcpServer = naming.BuiltMcpServer
 
 
 def _auth_headers(config: McpConnectionConfig) -> dict[str, str]:
