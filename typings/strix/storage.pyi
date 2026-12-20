@@ -3,15 +3,16 @@ import sqlite3
 import threading
 from collections.abc import Callable
 from contextlib import AbstractContextManager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from agents.memory import SQLiteSession
+from agents.memory import Session, SQLiteSession
 from agents.models.interface import Model
 
 from strix.config.settings import ActionApprovalSettings
 from strix.core.action_approvals import ApprovalEventSink, LlmJudge
-from strix.core.agents import WaitKind
+from strix.core.agents import Status, WaitKind
 
 TRUNCATION_NOTICE: str
 
@@ -359,7 +360,75 @@ CATEGORIES: frozenset[str]
 
 def isolate_review_timeout[T](tool: T, cls: type[T], /) -> T: ...
 
+TERMINAL_STATUSES: frozenset[str]
+ACTIVE_STATUSES: frozenset[str]
+
+@dataclass(slots=True)
+class AgentRuntime:
+    model: str | None = None
+    session: Session | None = None
+    task: asyncio.Task[Any] | None = None
+    stream: Any | None = None
+    interrupt_on_message: bool = False
+    resumable: bool = True
+    wake: asyncio.Event = ...
+    mailbox: list[dict[str, Any]] = ...
+    user_wake_required: bool = False
+
+async def status_of(coordinator: Any, agent_id: str) -> Status | None: ...
+
 class BudgetState:
+    def _set_running_locked(self, agent_id: str) -> None: ...
+    def _unreachable_locked(self, agent_id: str) -> bool: ...
+    async def reachability(self, agent_id: str) -> tuple[bool, Status | None]: ...
+    action_approvals: ActionApprovalGuard | None
+    statuses: dict[str, Status]
+    parent_of: dict[str, str | None]
+    names: dict[str, str]
+    metadata: dict[str, dict[str, Any]]
+    pending_counts: dict[str, int]
+    errors: dict[str, str]
+    recovery_counts: dict[str, int]
+    idle_resume_counts: dict[str, int]
+    wait_kinds: dict[str, WaitKind]
+    runtimes: dict[str, AgentRuntime]
+    _parent_notified: set[str]
+    _lock: asyncio.Lock
+    _snapshot_path: Path | None
+    is_shutting_down: bool
+    root_finish_tool: str
+    _extend_budget: Callable[[], None] | None
+    _set_budget_limit: Callable[[float | None], None] | None
+    def _init_records(self) -> None: ...
+    async def register(
+        self,
+        agent_id: str,
+        name: str,
+        parent_id: str | None,
+        *,
+        task: str | None = None,
+        skills: list[str] | None = None,
+        model: str | None = None,
+        effort: int | None = None,
+    ) -> None: ...
+    async def attach_runtime(
+        self,
+        agent_id: str,
+        *,
+        model: str | None = None,
+        session: Session | None = None,
+        task: asyncio.Task[Any] | None = None,
+        interrupt_on_message: bool | None = None,
+        resumable: bool | None = None,
+    ) -> None: ...
+    async def set_status(self, agent_id: str, status: str, *, error: str | None = None) -> None: ...
+    async def park_waiting(self, agent_id: str, *, wait_kind: WaitKind) -> None: ...
+    def _set_status_locked(
+        self, agent_id: str, status: str, *, error: str | None = None
+    ) -> None: ...
+    async def claim_parent_notice(self, agent_id: str) -> bool: ...
+    async def attach_stream(self, agent_id: str, stream: Any) -> None: ...
+    async def detach_stream(self, agent_id: str, stream: Any) -> None: ...
     async def reset_budget_stops(
         self, *, budget_stopped: bool, reserve_stopped: bool, budget_paused: bool = False
     ) -> None: ...
@@ -379,6 +448,10 @@ class BudgetState:
     async def pause_for_budget(self, agent_id: str) -> None: ...
     async def park_for_budget(self, agent_id: str) -> bool: ...
     async def pause_for_provider(self, agent_id: str, reason: str, detail: str) -> int: ...
+    async def lift_provider_pause(self) -> list[str]: ...
+    async def clear_restored_provider_pause(self) -> bool: ...
+    async def resume_budget(self, *, max_budget_usd: float | None = None) -> list[str]: ...
+    async def wait_for_budget_resume(self, agent_id: str, *, parked_epoch: int) -> None: ...
     async def pause_budget(self) -> None: ...
     async def claim_reserve_notification(self) -> str | None: ...
     async def snapshot(self) -> dict[str, Any]: ...

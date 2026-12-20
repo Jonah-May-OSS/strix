@@ -349,8 +349,50 @@ fn log_status(
     Ok(())
 }
 
+// Queue records retain their Python dataclass contract. String annotations
+// avoid importing the optional client SDK while loading failure metadata.
+fn session_records(m: &Module<'_>) -> PyResult<()> {
+    let py = m.py();
+    let dc = py.import("dataclasses")?;
+    let opts = PyDict::new(py);
+    opts.set_item("module", "dataclasses")?;
+    let fields = PyList::empty(py);
+    for (name, annotation) in [
+        ("value", "Any"),
+        ("dead", "bool"),
+        ("call_failure", "FailureInfo | None"),
+    ] {
+        let defaults = PyDict::new(py);
+        if name == "dead" {
+            defaults.set_item("default", false)?;
+        } else {
+            defaults.set_item("default", py.None())?;
+        }
+        fields.append((
+            name,
+            annotation,
+            dc.call_method("field", (), Some(&defaults))?,
+        ))?;
+    }
+    let request = PyList::new(
+        py,
+        [
+            ("job", "Job"),
+            ("future", "asyncio.Future[_Outcome]"),
+            ("phase", "_Phase"),
+        ],
+    )?;
+    for (name, columns) in [("_Outcome", fields), ("_Request", request)] {
+        let class = dc.call_method("make_dataclass", (name, columns), Some(&opts))?;
+        class.setattr("__module__", "strix.tools.mcp.session")?;
+        m.add(name, class)?;
+    }
+    Ok(())
+}
+
 mod health;
 pub fn register(module: &Module<'_>) -> PyResult<()> {
+    session_records(module)?;
     module.add_class::<health::SessionHealth>()?;
     let py = module.py();
     module.add_function(wrap_pyfunction!(health::call_semaphore, module)?)?;

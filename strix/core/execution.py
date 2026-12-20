@@ -47,6 +47,7 @@ from strix.llm import request_log
 from strix.llm.compaction import is_context_overflow, maybe_compact
 from strix.skills import skill_turn_limit
 from strix.storage import enforce_budget_stop
+from strix.storage import status_of as _agent_status
 from strix.telemetry import diagnostics
 
 
@@ -948,11 +949,6 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
             return None
         else:
             return cast("RunResultBase | None", stream)
-
-
-async def _agent_status(coordinator: AgentCoordinator, agent_id: str) -> Status | None:
-    async with coordinator._lock:
-        return coordinator.statuses.get(agent_id)
 
 
 _log_recovery = diagnostics.log_recovery

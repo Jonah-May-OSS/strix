@@ -96,6 +96,61 @@ fn agent_rows<'p>(owner: &Obj<'p>) -> PyResult<Obj<'p>> {
 )]
 pub(super) struct DisplayState;
 
+// Put callback references on a regular subclass so cyclic GC can see
+// controller -> bound callback -> runtime -> controller.
+pub(super) fn register_controller(m: &Module<'_>) -> PyResult<()> {
+    let py = m.py();
+    let base = py.get_type::<DisplayState>();
+    let init = py
+        .import("functools")?
+        .call_method1("partialmethod", (wrap_pyfunction!(init_controller, m)?,))?;
+    let attrs = kw!(py,"__module__"=>m.name()?,"__init__"=>init);
+    let name = "_ControllerState";
+    m.add(name, base.get_type().call1((name, (&base,), attrs))?)
+}
+
+#[pyfunction(signature=(owner,args,*,live_view=None,coordinator=None,report_state=None,on_start=None,on_verify=None,on_quit=None,on_change=None))]
+#[allow(clippy::too_many_arguments)]
+fn init_controller(
+    owner: &Bound<'_, DisplayState>,
+    args: &Obj<'_>,
+    live_view: Option<&Obj<'_>>,
+    coordinator: Option<&Obj<'_>>,
+    report_state: Option<&Obj<'_>>,
+    on_start: Option<&Obj<'_>>,
+    on_verify: Option<&Obj<'_>>,
+    on_quit: Option<&Obj<'_>>,
+    on_change: Option<&Obj<'_>>,
+) -> PyResult<()> {
+    owner.setattr("args", args)?;
+    match live_view {
+        Some(view) if view.is_truthy()? => owner.setattr("live_view", view)?,
+        _ => owner.setattr(
+            "live_view",
+            owner
+                .py()
+                .import("strix.interface.tui.backend.controller")?
+                .call_method0("TuiLiveView")?,
+        )?,
+    }
+    owner.setattr("coordinator", coordinator)?;
+    owner.setattr("report_state", report_state)?;
+    owner.call_method1("_init_display", (args,))?;
+    owner.setattr("_on_start", on_start)?;
+    owner.setattr("_on_verify", on_verify)?;
+    owner.setattr("_on_quit", on_quit)?;
+    owner.setattr("_on_change", on_change)
+}
+
+fn consent_flag(flag: &Obj<'_>, key: &str) -> PyResult<bool> {
+    if !flag.is_instance_of::<pyo3::types::PyBool>() {
+        return Err(pyo3::exceptions::PyTypeError::new_err(format!(
+            "{key} must be a boolean"
+        )));
+    }
+    flag.is_truthy()
+}
+
 fn client_loop<'p>(owner: &Bound<'p, DisplayState>) -> PyResult<Option<Obj<'p>>> {
     let target = owner.getattr("scan_loop")?;
     if target.is_none() || target.call_method0("is_closed")?.is_truthy()? {
@@ -287,6 +342,36 @@ impl DisplayState {
     #[pyo3(signature=(*_args, **_kwargs))]
     fn new(_args: &Bound<'_, PyTuple>, _kwargs: Option<&Map<'_>>) -> Self {
         Self
+    }
+
+    #[staticmethod]
+    fn _mount_requested(payload: &Map<'_>) -> PyResult<bool> {
+        let Some(flag) = payload.get_item("mount_working_dir")? else {
+            return Ok(false);
+        };
+        consent_flag(&flag, "mount_working_dir")
+    }
+
+    fn _request_mount_consent(slf: &Bound<'_, Self>, directory: &str) -> PyResult<()> {
+        slf.setattr("pending_workspace_mount", directory)?;
+        slf.setattr("setup_mode", false)?;
+        slf.setattr("scan_started", true)?;
+        slf.setattr("scan_state", "preparing")
+    }
+
+    /// A request is single-use. Malformed responses leave the question
+    /// pending. Declining must clear any previously approved path.
+    fn _record_mount_consent(slf: &Bound<'_, Self>, payload: &Map<'_>) -> PyResult<bool> {
+        let path = slf.getattr("pending_workspace_mount")?;
+        if path.is_none() {
+            return Err(pyo3::exceptions::PyRuntimeError::new_err(
+                "No mount confirmation is pending",
+            ));
+        }
+        let approved = consent_flag(&get(payload, "approved")?, "approved")?;
+        slf.setattr("pending_workspace_mount", slf.py().None())?;
+        slf.setattr("workspace_mount", approved.then_some(path))?;
+        Ok(approved)
     }
 
     fn _init_display(slf: &Bound<'_, Self>, args: &Obj<'_>) -> PyResult<()> {
@@ -794,6 +879,40 @@ fn display_limits_exclude_flags_and_non_finite_amounts() -> PyResult<()> {
             display_budget(&2.5f64.into_pyobject(py)?.into_any())?,
             Some(2.5)
         );
+        Ok(())
+    })
+}
+
+#[test]
+fn mount_consent_rejects_truthy_values_and_replays() -> PyResult<()> {
+    Python::attach(|py| {
+        let base = py.get_type::<DisplayState>();
+        let owner = base
+            .get_type()
+            .call1(("Controller", (&base,), PyDict::new(py)))?
+            .call0()?;
+        let answer = PyDict::new(py);
+        assert!(!DisplayState::_mount_requested(&answer)?);
+        owner.call_method1("_request_mount_consent", ("sample",))?;
+        for value in [
+            1i64.into_pyobject(py)?.into_any(),
+            PyString::new(py, "true").into_any(),
+        ] {
+            answer.set_item("approved", value)?;
+            assert!(owner
+                .call_method1("_record_mount_consent", (&answer,))
+                .is_err());
+            assert!(owner.getattr("pending_workspace_mount")?.eq("sample")?);
+        }
+        answer.set_item("approved", false)?;
+        assert!(!owner
+            .call_method1("_record_mount_consent", (&answer,))?
+            .is_truthy()?);
+        assert!(owner.getattr("workspace_mount")?.is_none());
+        answer.set_item("approved", true)?;
+        assert!(owner
+            .call_method1("_record_mount_consent", (&answer,))
+            .is_err());
         Ok(())
     })
 }

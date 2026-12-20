@@ -7,7 +7,6 @@ Python supplies the live application callbacks.
 from __future__ import annotations
 
 import logging
-from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler
 from typing import ClassVar
 
@@ -30,27 +29,12 @@ _ViewerState = viewer._ViewerState
 def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
     class ViewerHandler(_ReportHandler, BaseHTTPRequestHandler):
         _viewer_state = state
-        server_version = "StrixViewer/1.0"
-
         _post_handlers: ClassVar[dict[str, str]] = {"/api/agents/steer": "_handle_steer"}
 
-        # Cap on a steering message so a runaway client cannot flood the agent.
-        _STEER_MESSAGE_MAX = 4000
-
         def _handle_steer(self) -> None:
-            fields = self._validated_message(self._STEER_MESSAGE_MAX)
-            if fields is None:
-                return
-            agent_id, message = fields
-            if state.steer_handler is None:
-                # Standalone / finished-run viewing has no live scan to steer.
-                self._send_json(HTTPStatus.FORBIDDEN, {"error": "steering_unavailable"})
-                return
-            delivered = state.steer_handler(agent_id, message)
-            if delivered:
-                self._send_json(HTTPStatus.OK, {"ok": True})
-            else:
-                self._send_json(HTTPStatus.OK, {"ok": False, "error": "not_delivered"})
+            fields = self._checked_message()
+            if fields is not None and state.steer_handler is not None:
+                self._delivery_response(state.steer_handler(*fields))
 
     return ViewerHandler
 

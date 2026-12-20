@@ -477,7 +477,7 @@ fn _idempotency_response_is_retryable(response: &Obj<'_>) -> PyResult<bool> {
 }
 
 #[pyfunction]
-fn _scan_rejection_is_definitive(response: &Obj<'_>) -> PyResult<bool> {
+pub(super) fn _scan_rejection_is_definitive(response: &Obj<'_>) -> PyResult<bool> {
     let fields = http(response.py())?.call_method1("parsed", (response,))?;
     if fields.is_instance_of::<PyDict>() {
         // An explicit retry hint takes precedence over a conflicting terminal

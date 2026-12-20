@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 import strix.interface.cloud.http as http  # noqa: PLR0402
@@ -28,14 +27,8 @@ _validate_completed_upload = cloud_policy._validate_completed_upload
 _delete_upload = cloud_policy._delete_upload
 
 
-@dataclass
-class LocalSourceScan(cloud_policy.UploadCleanup):
+class LocalSourceScan(cloud_policy.UploadRecord):
     """Own one local bundle and its staged upload through a scan launch."""
-
-    bundle: SourceBundle | None = None
-    upload_id: str | None = None
-    idempotency_key: str | None = None
-    _launch_started: bool = False
 
     def prepare_and_attach(
         self,

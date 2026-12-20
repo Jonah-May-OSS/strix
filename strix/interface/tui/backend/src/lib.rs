@@ -46,6 +46,7 @@ fn __getattr__<'p>(py: Python<'p>, name: &str) -> PyResult<Obj<'p>> {
 #[pymodule(gil_used = true)]
 fn backend(m: &Module<'_>) -> PyResult<()> {
     m.add_class::<display::DisplayState>()?;
+    display::register_controller(m)?;
     m.add_class::<status::RuntimeDisplay>()?;
     m.add_class::<frames::DisplayFrames>()?;
     register(m, "protocol", protocol::register)?;

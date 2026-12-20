@@ -60,6 +60,32 @@ class _DisplayState:
     def collection_snapshot(self, name: str) -> tuple[int | None, list[dict[str, Any]]]: ...
     def event_changes(self, cursor: int) -> tuple[int, list[dict[str, Any]]]: ...
 
+class _ControllerState(_DisplayState):
+    args: argparse.Namespace
+    live_view: TuiLiveView
+    coordinator: Any
+    report_state: ReportState | None
+    _on_start: Callable[[], Awaitable[None]] | None
+    _on_verify: Callable[[], Awaitable[None]] | None
+    _on_quit: Callable[[], Awaitable[None]] | None
+    _on_change: Callable[[], None] | None
+    def __init__(
+        self,
+        args: argparse.Namespace,
+        *,
+        live_view: TuiLiveView | None = None,
+        coordinator: Any = None,
+        report_state: ReportState | None = None,
+        on_start: Callable[[], Awaitable[None]] | None = None,
+        on_verify: Callable[[], Awaitable[None]] | None = None,
+        on_quit: Callable[[], Awaitable[None]] | None = None,
+        on_change: Callable[[], None] | None = None,
+    ) -> None: ...
+    @staticmethod
+    def _mount_requested(payload: dict[str, Any]) -> bool: ...
+    def _request_mount_consent(self, directory: str) -> None: ...
+    def _record_mount_consent(self, payload: dict[str, Any]) -> bool: ...
+
 class _RuntimeDisplay:
     args: argparse.Namespace
     live_view: TuiLiveView

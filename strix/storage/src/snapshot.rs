@@ -2,7 +2,7 @@
 //! Locks, tasks and live connections never enter the JSON representation.
 use super::*;
 
-const MAPS: [&str; 8] = [
+pub(super) const MAPS: [&str; 8] = [
     "statuses",
     "parent_of",
     "names",

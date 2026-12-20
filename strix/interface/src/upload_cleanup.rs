@@ -2,7 +2,8 @@
 //! definitive rejection. Preserve the receipt on an ambiguous outcome.
 use crate::api::*;
 use crate::cloud_errors::{
-    _interrupted_source_upload_error, _retained_source_upload_error, _source_cleanup_error,
+    _ambiguous_scan_launch_error, _interrupted_scan_launch_error, _interrupted_source_upload_error,
+    _retained_source_upload_error, _source_cleanup_error,
 };
 use pyo3::types::PyTuple;
 
@@ -157,6 +158,27 @@ fn failure(
     Ok(())
 }
 
+// Preserve recovery information even when there was no staged upload.
+// Keyboard interrupts during response handling retain their normal exit.
+fn uncertain_request(slf: &Obj<'_>, error: &Obj<'_>, interrupted: bool) -> PyResult<()> {
+    let key = slf
+        .getattr("idempotency_key")?
+        .extract::<Option<String>>()?;
+    if interrupted && error.is_instance_of::<PyKeyboardInterrupt>() {
+        return Err(chained(
+            _interrupted_scan_launch_error(slf.py(), key.as_deref())?,
+            error,
+        ));
+    }
+    if error.is_instance_of::<PyException>() {
+        return Err(chained(
+            _ambiguous_scan_launch_error(error, key.as_deref())?,
+            error,
+        ));
+    }
+    Ok(())
+}
+
 #[pymethods]
 impl UploadCleanup {
     #[new]
@@ -186,11 +208,12 @@ impl UploadCleanup {
         slf.setattr("_launch_started", !slf.getattr("upload_id")?.is_none())
     }
 
-    #[pyo3(signature=(error,*,token))]
+    #[pyo3(signature=(error,*,token,request_started=false))]
     fn handle_request_failure(
         slf: &Bound<'_, Self>,
         error: &Obj<'_>,
         token: Option<&str>,
+        request_started: bool,
     ) -> PyResult<()> {
         failure(
             slf,
@@ -198,7 +221,29 @@ impl UploadCleanup {
             !slf.getattr("_launch_started")?.is_truthy()?,
             true,
             token,
-        )
+        )?;
+        if request_started {
+            uncertain_request(slf, error, true)?;
+        }
+        Ok(())
+    }
+
+    /// Parse the response once so cleanup and diagnostics use exactly the
+    /// same evidence when deciding whether a charge may have occurred.
+    #[pyo3(signature=(error,response,*,token,request_started))]
+    fn handle_bad_response(
+        slf: &Bound<'_, Self>,
+        error: &Obj<'_>,
+        response: &Obj<'_>,
+        token: Option<&str>,
+        request_started: bool,
+    ) -> PyResult<()> {
+        let definitive = crate::cloud_policy::_scan_rejection_is_definitive(response)?;
+        Self::handle_response_failure(slf, error, definitive, token)?;
+        if request_started && !definitive && slf.getattr("upload_id")?.is_none() {
+            uncertain_request(slf, error, false)?;
+        }
+        Ok(())
     }
 
     #[pyo3(signature=(error,*,definitive,token))]
@@ -239,6 +284,26 @@ impl UploadCleanup {
 
 pub(super) fn register(m: &Module<'_>) -> PyResult<()> {
     m.add_class::<UploadCleanup>()?;
+    use crate::schema::{
+        record,
+        Default::{False, Null},
+    };
+    let py = m.py();
+    let opts = kw!(py,"module"=>m.name()?,"bases"=>(py.get_type::<UploadCleanup>(),));
+    m.add(
+        "UploadRecord",
+        record(
+            py,
+            &opts,
+            "UploadRecord",
+            &[
+                ("bundle", "SourceBundle | None", Null),
+                ("upload_id", "str | None", Null),
+                ("idempotency_key", "str | None", Null),
+                ("_launch_started", "bool", False),
+            ],
+        )?,
+    )?;
     export!(
         m,
         discard_upload,
