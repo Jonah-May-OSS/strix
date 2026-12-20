@@ -2,11 +2,10 @@ import atexit  # noqa: F401 - native report callbacks
 import contextlib
 import logging
 import signal  # noqa: F401 - native report callbacks
-import threading
 from typing import Any
 
 from rich.console import Console
-from rich.live import Live
+from rich.live import Live  # noqa: F401 - native live status
 
 from strix.config import load_settings
 from strix.config.settings import DEFAULT_MAX_TURNS
@@ -70,23 +69,8 @@ async def run_cli(args: Any) -> None:
     status = _LiveStatus(args)
 
     try:
-        console.print()
-
-        with Live(
-            status.panel(coordinator, report_state),
-            console=console,
-            refresh_per_second=2,
-            transient=False,
-        ) as live:
-            stop_updates = threading.Event()
-
-            update_thread = threading.Thread(
-                target=status.refresh,
-                args=(coordinator, report_state, console, live, stop_updates),
-                daemon=True,
-            )
-            update_thread.start()
-
+        with status.live(console, coordinator, report_state) as live:
+            updates = status.start_refresh(coordinator, report_state, console, live)
             try:
                 logger.info(
                     "CLI launching scan: run_name=%s targets=%d interactive=%s",
@@ -107,8 +91,7 @@ async def run_cli(args: Any) -> None:
                     coordinator=coordinator,
                 )
             finally:
-                stop_updates.set()
-                update_thread.join(timeout=1)
+                updates.stop()
                 with contextlib.suppress(Exception):
                     await session_manager.cleanup(args.run_name)
 

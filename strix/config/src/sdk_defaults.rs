@@ -264,11 +264,100 @@ fn provider_defaults_leave_existing_keys_and_unrelated_settings_alone() -> PyRes
     })
 }
 
+/// "max" is a provider extension outside the SDK's Reasoning enum. Resolve
+/// replaces the whole body, so copy application fields before setting effort.
+#[pyfunction(signature=(effort, extra_body=None))]
+fn reasoning_settings<'p>(
+    py: Python<'p>,
+    effort: &str,
+    extra_body: Option<&Dict<'p>>,
+) -> PyResult<Obj<'p>> {
+    let options = PyDict::new(py);
+    if effort == "max" {
+        let body = match extra_body {
+            Some(fields) => fields.copy()?,
+            None => PyDict::new(py),
+        };
+        body.set_item("reasoning_effort", effort)?;
+        options.set_item("extra_body", body)?;
+    } else {
+        let kwargs = PyDict::new(py);
+        kwargs.set_item("effort", effort)?;
+        let reasoning =
+            py.import("openai.types.shared")?
+                .call_method("Reasoning", (), Some(&kwargs))?;
+        options.set_item("reasoning", reasoning)?;
+    }
+    py.import("agents.model_settings")?
+        .call_method("ModelSettings", (), Some(&options))
+}
+
+#[allow(clippy::too_many_arguments)]
+#[pyfunction(pass_module,signature=(model_name,reasoning_effort,*,parallel_tool_calls,request_timeout,prompt_cache,extra_headers,extra_body))]
+fn request_settings<'p>(
+    m: &Bound<'p, PyModule>,
+    model_name: &str,
+    reasoning_effort: Option<&str>,
+    parallel_tool_calls: Option<bool>,
+    request_timeout: &Obj<'p>,
+    prompt_cache: bool,
+    extra_headers: Option<&Dict<'p>>,
+    extra_body: Option<&Dict<'p>>,
+) -> PyResult<Obj<'p>> {
+    let py = m.py();
+    let models = py.import("strix.config.models")?;
+    let options = PyDict::new(py);
+    options.set_item("parallel_tool_calls", parallel_tool_calls)?;
+    options.set_item("retry", models.getattr("DEFAULT_MODEL_RETRY")?)?;
+    options.set_item("include_usage", true)?;
+    options.set_item(
+        "extra_headers",
+        request_headers(m, model_name, extra_headers)?,
+    )?;
+    let mut args = super::model_names::request_timeout_extra_args(py, request_timeout)?;
+    if prompt_cache {
+        if let Some(cache) = prompt_cache_extra_args(py, model_name)? {
+            let fields = args.get_or_insert_with(|| PyDict::new(py));
+            fields.call_method1("update", (cache,))?;
+        }
+    }
+    options.set_item("extra_args", args)?;
+    options.set_item(
+        "extra_body",
+        extra_body
+            .filter(|d| !d.is_empty())
+            .map(|d| d.copy())
+            .transpose()?,
+    )?;
+    let settings = models.call_method("ModelSettings", (), Some(&options))?;
+    if let Some(effort) = reasoning_effort.filter(|s| *s != "none") {
+        return settings.call_method1("resolve", (reasoning_settings(py, effort, extra_body)?,));
+    }
+    Ok(settings)
+}
+
+#[test]
+fn reasoning_extension_keeps_custom_fields_without_aliasing() -> PyResult<()> {
+    Python::attach(|py| {
+        let fields = PyDict::new(py);
+        fields.set_item("reasoning_effort", "low")?;
+        fields.set_item("custom", 42)?;
+        let setting = reasoning_settings(py, "max", Some(&fields))?;
+        let body = setting.getattr("extra_body")?;
+        assert!(body.get_item("reasoning_effort")?.eq("max")?);
+        assert!(body.get_item("custom")?.eq(42)?);
+        assert!(fields.as_any().get_item("reasoning_effort")?.eq("low")?);
+        Ok(())
+    })
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(mirror_api_key_to_provider_env, m)?)?;
     m.add_function(wrap_pyfunction!(configure_sdk_api_route, m)?)?;
     m.add_function(wrap_pyfunction!(configure_sdk_model_defaults, m)?)?;
     m.add_function(wrap_pyfunction!(configure_attribution, m)?)?;
+    m.add_function(wrap_pyfunction!(reasoning_settings, m)?)?;
+    m.add_function(wrap_pyfunction!(request_settings, m)?)?;
     m.add_function(wrap_pyfunction!(request_headers, m)?)?;
     m.add_function(wrap_pyfunction!(merge_litellm_headers, m)?)?;
     m.add_function(wrap_pyfunction!(configure_extra_headers, m)?)?;

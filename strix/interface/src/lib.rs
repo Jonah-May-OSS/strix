@@ -20,13 +20,17 @@ mod cloud_output;
 mod cloud_policy;
 mod cloud_status;
 mod consent;
+mod diff_records;
 mod display;
 mod environment;
 mod file_identity;
 mod git_metadata;
+mod model_check;
 mod options;
 mod panels;
 mod records;
+#[path = "../shared/schema.rs"]
+mod schema;
 mod source_privacy;
 mod startup;
 mod upload_cleanup;

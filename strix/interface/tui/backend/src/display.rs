@@ -95,8 +95,128 @@ fn agent_rows<'p>(owner: &Obj<'p>) -> PyResult<Obj<'p>> {
     subclass
 )]
 pub(super) struct DisplayState;
+
+fn review_loop<'p>(owner: &Bound<'p, DisplayState>) -> PyResult<Option<Obj<'p>>> {
+    let target = owner.getattr("scan_loop")?;
+    if target.is_none() || target.call_method0("is_closed")?.is_truthy()? {
+        return Ok(None);
+    }
+    Ok(Some(target))
+}
+
+fn resolve_review(
+    owner: &Bound<'_, DisplayState>,
+    id: &Obj<'_>,
+    approved: &Obj<'_>,
+) -> PyResult<()> {
+    let guard = attr(&owner.getattr("coordinator")?, "action_approvals")?;
+    let options = kw!(owner.py(),"decided_by"=>"terminal");
+    if !guard.is_truthy()?
+        || !guard
+            .call_method("resolve", (id, approved), Some(&options))?
+            .is_truthy()?
+    {
+        return Err(PyValueError::new_err("Approval is unknown or has expired"));
+    }
+    Ok(())
+}
+
+fn viewer_result<'p>(target: &Obj<'p>, op: &Obj<'p>) -> PyResult<Obj<'p>> {
+    let py = target.py();
+    py.import("asyncio")?
+        .call_method1("run_coroutine_threadsafe", (op, target))?
+        .call_method("result", (), Some(&kw!(py,"timeout"=>5)))
+}
+
 #[pymethods]
 impl DisplayState {
+    /// Resolve at most once and only on the event loop owning the approval queue.
+    async fn _decide_approval(slf: Py<Self>, payload: Py<PyAny>) -> PyResult<Py<PyDict>> {
+        let (answer, remote) = Python::attach(|py| -> PyResult<_> {
+            let owner = slf.bind(py);
+            let data = payload.bind(py);
+            let id = Self::_required_string(data, "approval_id")?;
+            let approved = get(data, "approved")?;
+            if !approved.is_instance_of::<pyo3::types::PyBool>() {
+                return Err(pyo3::exceptions::PyTypeError::new_err(
+                    "approved must be a boolean",
+                ));
+            }
+            let target = review_loop(owner)?.ok_or_else(|| {
+                pyo3::exceptions::PyRuntimeError::new_err("Scan loop is not ready")
+            })?;
+            let aio = py.import("asyncio")?;
+            let answer = kw!(py,"approval_id"=>&id,"approved"=>&approved);
+            let remote = if target.is(&aio.call_method0("get_running_loop")?) {
+                resolve_review(owner, &id, &approved)?;
+                None
+            } else {
+                let op = owner.call_method1("_resolve_review", (id, approved))?;
+                let future = aio.call_method1("run_coroutine_threadsafe", (op, target))?;
+                Some(aio.call_method1("wrap_future", (future,))?.unbind())
+            };
+            Ok((answer.unbind(), remote))
+        })?;
+        if let Some(op) = remote {
+            await_sdk::wait(op).await?;
+        }
+        Ok(answer)
+    }
+
+    async fn _resolve_review(slf: Py<Self>, id: Py<PyString>, approved: bool) -> PyResult<()> {
+        Python::attach(|py| {
+            resolve_review(
+                slf.bind(py),
+                id.bind(py),
+                approved.into_pyobject(py)?.as_any(),
+            )
+        })
+    }
+
+    async fn _review_snapshot(slf: Py<Self>) -> PyResult<Py<PyDict>> {
+        Python::attach(|py| {
+            let owner = slf.bind(py);
+            let guard = attr(&owner.getattr("coordinator")?, "action_approvals")?;
+            let pending = Self::_pending_approvals(owner, true)?;
+            let policy = if guard.is_truthy()? {
+                guard.getattr("settings")?.getattr("on_timeout")?
+            } else {
+                PyString::new(py, "block").into_any()
+            };
+            Ok(
+                kw!(py,"pending"=>pending,"can_decide"=>!guard.is_none(),"on_timeout"=>policy)
+                    .unbind(),
+            )
+        })
+    }
+
+    /// Synchronous callbacks for the viewer's HTTP worker threads.
+    fn _viewer_approval_state<'p>(slf: &Bound<'p, Self>) -> PyResult<Obj<'p>> {
+        let py = slf.py();
+        let Some(target) = review_loop(slf)? else {
+            return Ok(kw!(py,"pending"=>PyList::empty(py),"can_decide"=>false).into_any());
+        };
+        viewer_result(&target, &slf.call_method0("_review_snapshot")?)
+    }
+
+    fn _viewer_approval_decide(
+        slf: &Bound<'_, Self>,
+        approval_id: &str,
+        approved: bool,
+    ) -> PyResult<bool> {
+        let Some(target) = review_loop(slf)? else {
+            return Ok(false);
+        };
+        let py = slf.py();
+        let payload = kw!(py,"approval_id"=>approval_id,"approved"=>approved);
+        let op = slf.call_method1("_decide_approval", (payload,))?;
+        match viewer_result(&target, &op) {
+            Ok(_) => Ok(true),
+            Err(err) if err.is_instance_of::<PyValueError>(py) => Ok(false),
+            Err(err) => Err(err),
+        }
+    }
+
     #[new]
     #[pyo3(signature=(*_args, **_kwargs))]
     fn new(_args: &Bound<'_, PyTuple>, _kwargs: Option<&Map<'_>>) -> Self {

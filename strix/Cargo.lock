@@ -663,6 +663,7 @@ dependencies = [
 name = "strix-storage"
 version = "0.1.0"
 dependencies = [
+ "futures-channel",
  "pyo3",
  "pyo3-build-config",
  "tempfile",

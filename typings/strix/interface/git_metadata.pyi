@@ -1,9 +1,38 @@
 import subprocess
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from strix.interface.utils import DiffEntry
+@dataclass
+class DiffEntry:
+    status: str
+    path: str
+    old_path: str | None = None
+    similarity: int | None = None
 
+@dataclass
+class RepoDiffScope:
+    source_path: str
+    workspace_subdir: str | None
+    base_ref: str
+    merge_base: str
+    added_files: list[str]
+    modified_files: list[str]
+    renamed_files: list[dict[str, Any]]
+    deleted_files: list[str]
+    analyzable_files: list[str]
+    truncated_sections: dict[str, bool] = ...
+
+    def to_metadata(self) -> dict[str, Any]: ...
+
+@dataclass
+class DiffScopeResult:
+    active: bool
+    mode: str
+    instruction_block: str = ""
+    metadata: dict[str, Any] = ...
+
+def _truncate_file_list(files: list[str], max_files: int = ...) -> tuple[list[str], bool]: ...
 def _run_git_command(
     repo_path: Path, args: list[str], check: bool = True
 ) -> subprocess.CompletedProcess[str]: ...

@@ -183,11 +183,66 @@ fn payment_required_error<'p>(py: Python<'p>, data: &Obj<'p>, detail: &str) -> P
     )
 }
 
+/// During parsing, diagnostics must not corrupt redirected file bytes.
+/// Determine the stream from raw arguments until argparse returns a namespace.
+#[pyfunction]
+fn parse_cloud_args<'p>(
+    console: &Obj<'p>,
+    parser: &Obj<'p>,
+    cmd: &Obj<'p>,
+    argv: &Bound<'p, PyList>,
+) -> PyResult<Obj<'p>> {
+    use pyo3::types::PyInt;
+    let py = console.py();
+    let runner = py.import("strix.interface.cloud.runner")?;
+    let as_json = runner
+        .call_method(
+            "json_mode",
+            (),
+            Some(&kw!(py,"flag"=>argv.contains("--json")?)),
+        )?
+        .is_truthy()?;
+    let binary = runner
+        .call_method1("_argv_uses_raw_binary_stdout", (cmd, argv))?
+        .is_truthy()?;
+    match parser.call_method1("parse_args", (argv,)) {
+        Ok(args) => Ok(args),
+        Err(err) if err.is_instance_of::<PySystemExit>(py) => {
+            let code = err.value(py).getattr("code")?;
+            if code.is_instance_of::<PyInt>() {
+                return Ok(code);
+            }
+            Ok(2_i32.into_pyobject(py)?.into_any())
+        }
+        Err(err)
+            if err.is_instance_of::<PyKeyboardInterrupt>(py)
+                || err.is_instance(py, &http(py)?.getattr("CloudError")?) =>
+        {
+            let code = command_failure(console, err.value(py), as_json, binary)?;
+            Ok(code.into_pyobject(py)?.into_any())
+        }
+        Err(err) => Err(err),
+    }
+}
+
+#[pyfunction]
+fn command_failure(console: &Obj<'_>, exc: &Obj<'_>, as_json: bool, binary: bool) -> PyResult<i32> {
+    if exc.is_instance_of::<PyKeyboardInterrupt>() {
+        _emit_interrupted(console, as_json, binary)?;
+        Ok(130)
+    } else {
+        _emit_error(console, exc, as_json && !binary, binary)?;
+        exc.getattr("exit_code")?.extract()
+    }
+}
+
 pub fn register(m: &Module<'_>) -> PyResult<()> {
     export!(
         m,
         _format_mib,
         _format_bytes,
+        command_failure,
+        parse_cloud_args,
         _print_usage,
         _print_usage_json,
         _print_verbs,

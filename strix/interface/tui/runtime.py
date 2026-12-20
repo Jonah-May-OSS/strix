@@ -16,7 +16,7 @@ from strix.core.runner import run_strix_scan
 from strix.interface import display
 from strix.interface.scan_setup import (
     build_targets_info,
-    preflight_model_connection,
+    preflight_model_connection,  # noqa: F401 - native setup check
     prepare_run,
     telemetry_start,
 )
@@ -43,7 +43,7 @@ from strix.report.state import (  # noqa: F401, TC001 - native report setup
     ReportState,
     set_global_report_state,
 )
-from strix.telemetry import report_error, set_scan_phase
+from strix.telemetry import report_error, set_scan_phase  # noqa: F401 - native setup check
 from strix.utils.resource_paths import (
     get_strix_resource_path,  # noqa: F401 - native sidecar configuration
 )
@@ -115,44 +115,6 @@ class GoTuiRuntime(_RuntimeDisplay):
             "workspace_subdir": getattr(self.args, "workspace_subdir", None) or "",
         }
         self._hydrate_report()
-
-    async def check_setup_model(self) -> None:
-        """Verify the model route as soon as the start screen is up.
-
-        The same round trip main() makes before a direct launch, run in the
-        background so the screen paints first and the outcome lands in the
-        setup log before the user has finished typing.
-        """
-        if not (load_settings().llm.model or "").strip():
-            return
-        try:
-            await self._preflight_model()
-        except Exception as exc:
-            logger.exception("Go TUI setup model preflight failed")
-            self.controller.add_message(f"Model connection failed: {exc}", "error")
-            return
-        self.controller.add_message("Model connection verified")
-
-    async def ensure_model_verified(self) -> None:
-        """Hold a setup launch until the model has answered once."""
-        preflight = self._setup_preflight
-        if preflight is not None and not preflight.done():
-            await asyncio.shield(preflight)
-        if self.model_verified:
-            return
-        try:
-            await self._preflight_model()
-        except Exception as exc:
-            logger.exception("Go TUI setup model preflight failed")
-            report_error("model_connection_failed", exc)
-            raise RuntimeError(f"Model connection failed: {exc}") from exc
-
-    async def _preflight_model(self) -> None:
-        model = (load_settings().llm.model or "").strip()
-        self.controller.add_message("Verifying model connection...")
-        set_scan_phase("preflight")
-        await preflight_model_connection(model)
-        self.model_verified = True
 
     def _start_preparation(self) -> asyncio.Task[None] | None:
         """Kick off the work that runs behind the freshly painted TUI."""
@@ -240,29 +202,7 @@ class GoTuiRuntime(_RuntimeDisplay):
             self.controller.error = str(exc)
             self.controller.scan_state = "failed"
         finally:
-            with contextlib.suppress(Exception):
-                await self._sync_agent_state()
-            self.controller.notify_changed()
-
-    async def _sync_and_notify(self) -> None:
-        with contextlib.suppress(Exception):
-            await self._sync_agent_state()
-        self.controller.notify_changed()
-
-    async def _sync_agent_state(self) -> bool:
-        return self._apply_display_state(*await self.coordinator.graph_snapshot())
-
-    async def sync_state(self) -> None:
-        while True:
-            if self.scan_task is not None and not self.scan_task.done():
-                try:
-                    changed = await self._sync_agent_state()
-                except Exception as exc:
-                    logger.exception("Go TUI agent-state sync failed")
-                    self.controller.error = f"Agent-state sync failed: {exc}"
-                    changed = True
-                self._notify_if_changed(changed)
-            await asyncio.sleep(0.5)
+            await self._sync_and_notify()
 
     async def quit(self) -> None:
         self.controller.close_viewer()

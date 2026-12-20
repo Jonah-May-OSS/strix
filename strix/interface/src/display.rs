@@ -179,6 +179,7 @@ pub fn register(parent: &Module<'_>) -> PyResult<()> {
     let py = parent.py();
     let m = PyModule::new(py, "strix.interface.display")?;
     crate::panels::register(&m)?;
+    crate::model_check::register(&m)?;
     crate::options::register(&m)?;
     crate::startup::register(&m)?;
     crate::records::register(&m)?;

@@ -72,23 +72,9 @@ _write_binary_file = cloud_policy._write_binary_file
 def run(group: str, verb_label: str, cmd: Cmd, argv: list[str]) -> int:
     console = Console()
     parser = _build_parser(group, verb_label, cmd)
-    as_json = json_mode(flag="--json" in argv)
-    raw_binary_stdout = _argv_uses_raw_binary_stdout(cmd, argv)
-    try:
-        args = parser.parse_args(argv)
-    except KeyboardInterrupt:
-        _emit_interrupted(console, as_json=as_json, to_stderr=raw_binary_stdout)
-        return 130
-    except http.CloudError as exc:
-        _emit_error(
-            console,
-            exc,
-            as_json=as_json and not raw_binary_stdout,
-            to_stderr=raw_binary_stdout,
-        )
-        return exc.exit_code
-    except SystemExit as exc:
-        return exc.code if isinstance(exc.code, int) else 2
+    args = display.parse_cloud_args(console, parser, cmd, argv)
+    if isinstance(args, int):
+        return args
 
     path = cmd.path
     for name in _PLACEHOLDER.findall(cmd.path):
@@ -114,17 +100,8 @@ def run(group: str, verb_label: str, cmd: Cmd, argv: list[str]) -> int:
         if getattr(args, "no_monthly_cap", False):
             body["monthly_cap_credits"] = None
         return _execute(console, cmd, args, path, query, body, as_json=as_json, token=token)
-    except KeyboardInterrupt:
-        _emit_interrupted(console, as_json=as_json, to_stderr=raw_binary_stdout)
-        return 130
-    except http.CloudError as exc:
-        _emit_error(
-            console,
-            exc,
-            as_json=as_json and not raw_binary_stdout,
-            to_stderr=raw_binary_stdout,
-        )
-        return exc.exit_code
+    except (KeyboardInterrupt, http.CloudError) as exc:
+        return display.command_failure(console, exc, as_json, raw_binary_stdout)
 
 
 def _request_with_idempotency(

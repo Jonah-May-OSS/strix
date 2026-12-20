@@ -134,8 +134,181 @@ fn display_scan_status(
     subclass
 )]
 pub(super) struct RuntimeDisplay;
+
+fn configured_model(py: Python<'_>) -> PyResult<String> {
+    let model = runtime(py)?
+        .call_method0("load_settings")?
+        .getattr("llm")?
+        .getattr("model")?;
+    if !model.is_truthy()? {
+        return Ok(String::new());
+    }
+    model.call_method0("strip")?.extract()
+}
+
+fn log_failure(py: Python<'_>, message: &str, err: &PyErr) -> PyResult<()> {
+    runtime(py)?.getattr("logger")?.call_method(
+        "exception",
+        (message,),
+        Some(&kw!(py,"exc_info"=>err.value(py))),
+    )?;
+    Ok(())
+}
+
+async fn sync_snapshot(owner: &Py<RuntimeDisplay>) -> PyResult<Py<PyAny>> {
+    let op = Python::attach(|py| owner.call_method0(py, "_sync_agent_state"))?;
+    await_sdk::wait(op).await
+}
+
+impl RuntimeDisplay {
+    async fn verify_model(owner: &Py<Self>, background: bool) -> PyResult<()> {
+        let result = async {
+            let op = Python::attach(|py| owner.call_method0(py, "_preflight_model"))?;
+            await_sdk::wait(op).await
+        }
+        .await;
+        Python::attach(|py| {
+            let controller = owner.bind(py).getattr("controller")?;
+            match result {
+                Ok(_) => {
+                    if background {
+                        controller.call_method1("add_message", ("Model connection verified",))?;
+                    }
+                }
+                Err(err) if err.is_instance_of::<PyException>(py) => {
+                    log_failure(py, "Go TUI setup model preflight failed", &err)?;
+                    let message = format!("Model connection failed: {}", err.value(py));
+                    if background {
+                        controller.call_method1("add_message", (message, "error"))?;
+                    } else {
+                        runtime(py)?.call_method1(
+                            "report_error",
+                            ("model_connection_failed", err.value(py)),
+                        )?;
+                        let failure = pyo3::exceptions::PyRuntimeError::new_err(message);
+                        failure.set_cause(py, Some(err));
+                        return Err(failure);
+                    }
+                }
+                Err(err) => return Err(err),
+            }
+            Ok(())
+        })
+    }
+}
+
 #[pymethods]
 impl RuntimeDisplay {
+    /// The background check reports failures in the setup log. A foreground
+    /// check joins it without propagating cancellation to the background task.
+    async fn check_setup_model(slf: Py<Self>) -> PyResult<()> {
+        if Python::attach(|py| configured_model(py).map(|s| s.is_empty()))? {
+            return Ok(());
+        }
+        Self::verify_model(&slf, true).await
+    }
+
+    async fn ensure_model_verified(slf: Py<Self>) -> PyResult<()> {
+        let pending = Python::attach(|py| -> PyResult<_> {
+            let task = slf.bind(py).getattr("_setup_preflight")?;
+            if task.is_none() || task.call_method0("done")?.is_truthy()? {
+                return Ok(None);
+            }
+            Ok(Some(
+                py.import("asyncio")?
+                    .call_method1("shield", (task,))?
+                    .unbind(),
+            ))
+        })?;
+        if let Some(task) = pending {
+            await_sdk::wait(task).await?;
+        }
+        if Python::attach(|py| slf.bind(py).getattr("model_verified")?.is_truthy())? {
+            return Ok(());
+        }
+        Self::verify_model(&slf, false).await
+    }
+
+    async fn _preflight_model(slf: Py<Self>) -> PyResult<()> {
+        let op = Python::attach(|py| -> PyResult<_> {
+            let model = configured_model(py)?;
+            slf.bind(py)
+                .getattr("controller")?
+                .call_method1("add_message", ("Verifying model connection...",))?;
+            let m = runtime(py)?;
+            m.call_method1("set_scan_phase", ("preflight",))?;
+            Ok(m.call_method1("preflight_model_connection", (model,))?
+                .unbind())
+        })?;
+        await_sdk::wait(op).await?;
+        Python::attach(|py| slf.bind(py).setattr("model_verified", true))
+    }
+
+    async fn _sync_agent_state(slf: Py<Self>) -> PyResult<bool> {
+        let op = Python::attach(|py| {
+            slf.bind(py)
+                .getattr("coordinator")?
+                .call_method0("graph_snapshot")
+                .map(Bound::unbind)
+        })?;
+        let snapshot = await_sdk::wait(op).await?;
+        Python::attach(|py| {
+            slf.bind(py)
+                .call_method1("_apply_display_state", snapshot.bind(py).cast::<PyTuple>()?)?
+                .is_truthy()
+        })
+    }
+
+    async fn _sync_and_notify(slf: Py<Self>) -> PyResult<()> {
+        let result = sync_snapshot(&slf).await;
+        Python::attach(|py| {
+            if let Err(err) = result {
+                if !err.is_instance_of::<PyException>(py) {
+                    return Err(err);
+                }
+            }
+            slf.bind(py)
+                .getattr("controller")?
+                .call_method0("notify_changed")?;
+            Ok(())
+        })
+    }
+
+    async fn sync_state(slf: Py<Self>) -> PyResult<()> {
+        loop {
+            let active = Python::attach(|py| -> PyResult<bool> {
+                let task = slf.bind(py).getattr("scan_task")?;
+                Ok(!task.is_none() && !task.call_method0("done")?.is_truthy()?)
+            })?;
+            if active {
+                let result = sync_snapshot(&slf).await;
+                Python::attach(|py| -> PyResult<()> {
+                    let owner = slf.bind(py);
+                    let changed = match result {
+                        Ok(value) => value.is_truthy(py)?,
+                        Err(err) if err.is_instance_of::<PyException>(py) => {
+                            log_failure(py, "Go TUI agent-state sync failed", &err)?;
+                            owner.getattr("controller")?.setattr(
+                                "error",
+                                format!("Agent-state sync failed: {}", err.value(py)),
+                            )?;
+                            true
+                        }
+                        Err(err) => return Err(err),
+                    };
+                    owner.call_method1("_notify_if_changed", (changed,))?;
+                    Ok(())
+                })?;
+            }
+            let delay = Python::attach(|py| {
+                py.import("asyncio")?
+                    .call_method1("sleep", (0.5,))
+                    .map(Bound::unbind)
+            })?;
+            await_sdk::wait(delay).await?;
+        }
+    }
+
     #[new]
     #[pyo3(signature=(*_args, **_kwargs))]
     fn new(_args: &Bound<'_, PyTuple>, _kwargs: Option<&Map<'_>>) -> Self {

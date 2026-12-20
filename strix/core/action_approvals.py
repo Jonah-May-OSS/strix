@@ -16,12 +16,14 @@ from collections.abc import Callable
 from dataclasses import fields
 from typing import TYPE_CHECKING, Any, cast
 
-from agents.retry import ModelRetryAdviceRequest
-from agents.run_internal.model_retry import _evaluate_retry
+from agents.retry import ModelRetryAdviceRequest  # noqa: F401 - native review retry policy
+from agents.run_internal.model_retry import (
+    _evaluate_retry,  # noqa: F401 - native review retry policy
+)
 from agents.tool import FunctionTool, invoke_function_tool
-from litellm.exceptions import BadRequestError
+from litellm.exceptions import BadRequestError  # noqa: F401 - native review retry policy
 
-from strix import config, storage
+from strix import storage
 from strix.config import load_settings  # noqa: F401 - native safety reviewer
 from strix.config.models import (  # noqa: F401 - native safety reviewer
     DEFAULT_MODEL_RETRY,
@@ -55,15 +57,6 @@ PREFILTER_INSTRUCTIONS = storage.PREFILTER_INSTRUCTIONS
 build_execution_facts = storage.build_execution_facts
 
 
-def _judge_error_status_code(exc: Exception) -> int | None:
-    code = getattr(exc, "status_code", None)
-    return code if isinstance(code, int) else None
-
-
-def _permanent_judge_error(exc: Exception) -> bool:
-    return isinstance(exc, BadRequestError) or _judge_error_status_code(exc) in (400, 413)
-
-
 class _JudgeModelError(Exception):
     def __init__(self, error: Exception, model: Model) -> None:
         super().__init__()
@@ -81,23 +74,7 @@ class LlmJudge:
         self.default_model = default_model
 
     async def evaluate(self, state: dict[str, Any]) -> tuple[bool, str, str | None]:
-        reviewer = config.approval_reviewer(self.settings, self.default_model)
-        model = reviewer.model
-
-        async def ask(prompt_text: str, payload: dict[str, Any], effort: str) -> str:
-            request = reviewer.request(prompt_text, payload, effort)
-            try:
-                response = await model.get_response(**request)
-            except Exception as exc:
-                raise _JudgeModelError(exc, model) from exc
-            return storage.approval_text(response)
-
-        first_pass = {k: v for k, v in state.items() if k != "registered_test_objects"}
-        word = (await ask(PREFILTER_INSTRUCTIONS, first_pass, "none")).strip().strip('".`').lower()
-        if word == "safe":
-            return False, "safe", "First pass found no risk."
-        content = await ask(LLM_SYSTEM_PROMPT, state, "medium")
-        return storage.parse_approval(content, CATEGORIES)
+        return await storage.judge_approval(self, state)
 
 
 def _context(ctx: Any) -> dict[str, Any]:
@@ -143,44 +120,7 @@ class ActionApprovalGuard(storage.ApprovalQueue):
             self._checks.pop(task, None)
 
     async def _evaluate(self, state: dict[str, Any]) -> tuple[bool, str, str | None] | None:
-        max_retries = DEFAULT_MODEL_RETRY.max_retries or 0
-        for attempt in range(1, max_retries + 2):
-            try:
-                return await self.judge.evaluate(state)
-            except Exception as exc:  # noqa: BLE001
-                error = exc.error if isinstance(exc, _JudgeModelError) else exc
-                delay = None
-                if attempt <= max_retries and not _permanent_judge_error(error):
-                    advice = (
-                        exc.model.get_retry_advice(
-                            ModelRetryAdviceRequest(error=error, attempt=attempt, stream=False)
-                        )
-                        if isinstance(exc, _JudgeModelError)
-                        else None
-                    )
-                    decision = await _evaluate_retry(
-                        error=error,
-                        attempt=attempt,
-                        max_retries=max_retries,
-                        retry_policy=DEFAULT_MODEL_RETRY.policy,
-                        retry_backoff=DEFAULT_MODEL_RETRY.backoff,
-                        stream=False,
-                        replay_unsafe_request=False,
-                        emitted_retry_unsafe_event=False,
-                        provider_advice=advice,
-                    )
-                    if decision.retry:
-                        delay = decision.delay or 0.0
-                logger.warning(
-                    "Action approval judge failed (attempt=%d, status=%s, will_retry=%s)",
-                    attempt,
-                    _judge_error_status_code(error),
-                    delay is not None,
-                )
-                if delay is None:
-                    break
-            await asyncio.sleep(delay)
-        return None
+        return await storage.evaluate_approval(self, state)
 
     async def _check(self, context: dict[str, Any], tool: str, args: dict[str, Any]) -> str | None:
         state = storage.approval_state(context, tool, args)

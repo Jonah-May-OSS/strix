@@ -5,6 +5,9 @@ mod api;
 use api::*;
 mod admin;
 mod options;
+#[path = "../../../shared/schema.rs"]
+mod records;
+mod schema;
 use options::{collect, common_parser, resolve, validate_body};
 
 #[pyfunction]
@@ -37,6 +40,7 @@ fn arguments(m: &Bound<'_, PyModule>) -> PyResult<()> {
         .import("builtins")?
         .call_method1("type", ("CloudArgumentParser", (base,), attrs))?;
     m.add("CloudArgumentParser", parser)?;
+    schema::register(m)?;
     admin::register(m)?;
     export!(m, collect, common_parser, resolve, validate_body)
 }

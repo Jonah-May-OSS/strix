@@ -8,45 +8,12 @@ CLI surface stays aligned with the OpenAPI specification.
 from __future__ import annotations
 
 from argparse import SUPPRESS
-from dataclasses import dataclass
 
 from strix.interface.cloud import arguments
 
 
-@dataclass(frozen=True)
-class P:
-    """One command parameter.
-
-    ``kind`` is one of ``str``, ``int``, ``float``, ``bool``, ``list``, ``json``,
-    or ``json-list``.
-    """
-
-    name: str
-    kind: str = "str"
-    required: bool = False
-    help: str = ""
-    # Command-line name when the field name collides with a common option.
-    flag: str | None = None
-
-
-@dataclass(frozen=True)
-class Cmd:
-    method: str
-    path: str
-    help: str
-    query: tuple[P, ...] = ()
-    body: tuple[P, ...] = ()
-    binary: bool = False
-    wait_path: str | None = None
-    # When true, `--wait` polls GET on this same path until the status is final.
-    wait_self: bool = False
-    # Response field that holds a URL a person must open, for example a hosted
-    # checkout page. The runner opens the browser for an interactive terminal
-    # and always prints the URL.
-    link: str | None = None
-    # Caller retries for this mutation must carry one stable opaque key. The
-    # platform binds it to the authenticated actor and exact request body.
-    idempotent: bool = False
+Cmd = arguments.Cmd
+P = arguments.P
 
 
 _SCAN_START_BODY = (
@@ -118,9 +85,9 @@ SPEC: dict[str, dict[str, Cmd]] = {
             idempotent=True,
         ),
         "get": _ADMIN["scans"]["get"],
-        "delete": Cmd("DELETE", "/scans/{scanId}", "Delete a scan."),
+        "delete": _ADMIN["scans"]["delete"],
         "agents": _ADMIN["scans"]["agents"],
-        "cancel": Cmd("POST", "/scans/{scanId}/cancel", "Cancel a running scan."),
+        "cancel": _ADMIN["scans"]["cancel"],
         "message": Cmd(
             "POST",
             "/scans/{scanId}/message",
@@ -196,12 +163,7 @@ SPEC: dict[str, dict[str, Cmd]] = {
         "push-bulk": _ADMIN["vulns"]["push-bulk"],
     },
     "domains": {
-        "list": _ADMIN["domains"]["list"],
-        "add": _ADMIN["domains"]["add"],
-        "update": _ADMIN["domains"]["update"],
-        "remove": _ADMIN["domains"]["remove"],
-        "verify": _ADMIN["domains"]["verify"],
-        "auto-verify": _ADMIN["domains"]["auto-verify"],
+        **_ADMIN["domains"],
         "test-users list": Cmd(
             "GET", "/domains/{domainId}/test-users", "List the test users of a domain."
         ),
@@ -271,14 +233,14 @@ SPEC: dict[str, dict[str, Cmd]] = {
     },
     "supply-chain": _ADMIN["supply-chain"],
     "schedules": {
-        "list": Cmd("GET", "/schedules", "List scan schedules."),
+        "list": _ADMIN["schedules"]["list"],
         "create": Cmd(
             "POST",
             "/schedules",
             "Create a scan schedule. Use --data for the fields.",
             idempotent=True,
         ),
-        "get": Cmd("GET", "/schedules/{scheduleId}", "Get one schedule."),
+        "get": _ADMIN["schedules"]["get"],
         "update": Cmd(
             "PATCH",
             "/schedules/{scheduleId}",
@@ -299,10 +261,8 @@ SPEC: dict[str, dict[str, Cmd]] = {
                 P("scan_tier", help=SUPPRESS),
             ),
         ),
-        "delete": Cmd("DELETE", "/schedules/{scheduleId}", "Delete a schedule."),
-        "template": Cmd(
-            "GET", "/schedules/{scheduleId}/template", "Get the schedule configuration template."
-        ),
+        "delete": _ADMIN["schedules"]["delete"],
+        "template": _ADMIN["schedules"]["template"],
         "trigger": Cmd(
             "POST",
             "/schedules/{scheduleId}/trigger",
@@ -367,11 +327,7 @@ SPEC: dict[str, dict[str, Cmd]] = {
         ),
         "findings": _ADMIN["chat"]["findings"],
         "finding": _ADMIN["chat"]["finding"],
-        "finding file": Cmd(
-            "POST",
-            "/chat/{chatId}/findings/{findingId}/file",
-            "File a chat finding into the organization issue list.",
-        ),
+        "finding file": _ADMIN["chat"]["finding file"],
         "files": _ADMIN["chat"]["files"],
         "files download": _ADMIN["chat"]["files download"],
         "files archive": _ADMIN["chat"]["files archive"],
@@ -409,7 +365,7 @@ SPEC: dict[str, dict[str, Cmd]] = {
                 P("cwd", help="Working directory for the command."),
             ),
         ),
-        "share": Cmd("POST", "/chat/{chatId}/share", "Create a share link for a chat session."),
+        "share": _ADMIN["chat"]["share"],
     },
     "knowledge": _ADMIN["knowledge"],
     "org": _ADMIN["org"],
@@ -434,25 +390,6 @@ SPEC: dict[str, dict[str, Cmd]] = {
     "settings": _ADMIN["settings"],
     "license": _ADMIN["license"],
     "tokens": _ADMIN["tokens"],
-    "uploads": {
-        "request": Cmd(
-            "POST",
-            "/uploads/request",
-            "Request an upload URL. To scan local source, prefer `strix cloud scans start "
-            "--source DIR`, which packs, uploads, and starts the scan in one step.",
-            body=(
-                P("file_name", required=True, help="File name."),
-                P("file_size", "int", required=True, help="File size in bytes."),
-                P("category", help="Upload category."),
-            ),
-        ),
-        "complete": Cmd(
-            "POST",
-            "/uploads/complete",
-            "Mark an upload as complete.",
-            body=(P("upload_id", required=True, help="Upload ID."),),
-        ),
-        "delete": Cmd("DELETE", "/uploads/{uploadId}", "Delete an upload."),
-    },
+    "uploads": _ADMIN["uploads"],
     "workspaces": _ADMIN["workspaces"],
 }

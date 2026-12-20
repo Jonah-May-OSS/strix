@@ -6,15 +6,9 @@ import json
 from typing import TYPE_CHECKING, Any
 
 from agents.model_settings import ModelSettings
-from openai.types.shared import Reasoning
 
 from strix import config
-from strix.config.models import (
-    DEFAULT_MODEL_RETRY,
-    is_known_openai_bare_model,
-    model_supports_reasoning,
-    request_timeout_extra_args,
-)
+from strix.config.models import is_known_openai_bare_model, model_supports_reasoning
 from strix.core.sessions import scrub_images_from_items
 
 
@@ -249,33 +243,20 @@ def make_model_settings(
     extra_body: dict[str, Any] | None = None,
     has_tools: bool = True,
 ) -> ModelSettings:
-    headers = _request_headers(model_name, extra_headers)
-    model_settings = ModelSettings(
+    if reasoning_effort not in (None, "none") and not model_supports_reasoning(model_name):
+        reasoning_effort = None
+    model_settings = config.request_settings(
+        model_name,
+        reasoning_effort,
         parallel_tool_calls=parallel_tool_calls if has_tools else None,
-        retry=DEFAULT_MODEL_RETRY,
-        include_usage=True,
-        extra_args=request_timeout_extra_args(request_timeout),
-        extra_headers=headers,
-        extra_body=dict(extra_body) if extra_body else None,
+        request_timeout=request_timeout,
+        prompt_cache=prompt_cache,
+        extra_headers=extra_headers,
+        extra_body=extra_body,
     )
-    if (
-        reasoning_effort is not None
-        and reasoning_effort != "none"
-        and model_supports_reasoning(model_name)
-    ):
-        model_settings = model_settings.resolve(
-            _reasoning_settings(reasoning_effort, extra_body),
-        )
     if force_required_tool_choice and _accepts_required_tool_choice(model_name):
         model_settings = model_settings.resolve(ModelSettings(tool_choice="required"))
 
-    cache_extra_args = _prompt_cache_extra_args(model_name) if prompt_cache else None
-    if cache_extra_args:
-        model_settings = model_settings.resolve(
-            ModelSettings(
-                extra_args={**(model_settings.extra_args or {}), **cache_extra_args},
-            ),
-        )
     return model_settings
 
 
@@ -283,23 +264,7 @@ _request_headers = config.request_headers
 _prompt_cache_extra_args = config.prompt_cache_extra_args
 
 
-def _reasoning_settings(
-    effort: ReasoningEffort, extra_body: dict[str, Any] | None = None
-) -> ModelSettings:
-    """``max`` is not in the OpenAI SDK's ``Reasoning.effort`` enum, so send it as
-    a raw body field instead — also keeping it clear of LiteLLM's DeepSeek mapping,
-    which collapses every ``reasoning_effort`` level to plain thinking-enabled.
-    Providers that don't support ``max`` reject the request.
-
-    It goes in ``extra_body``, the field every model implementation forwards as the
-    request's ``extra_body``; the same value under ``extra_args`` collides with that
-    keyword and raises before a request is ever sent. ``resolve`` replaces
-    ``extra_body`` wholesale, so the user's ``LLM_EXTRA_BODY`` fields are carried
-    over, with ``reasoning_effort`` taking precedence.
-    """
-    if effort != "max":
-        return ModelSettings(reasoning=Reasoning(effort=effort))
-    return ModelSettings(extra_body={**(extra_body or {}), "reasoning_effort": "max"})
+_reasoning_settings = config.reasoning_settings
 
 
 def child_initial_input(

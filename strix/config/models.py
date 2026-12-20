@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import inspect
 import logging
 from collections.abc import AsyncGenerator
 from typing import TYPE_CHECKING, Any, cast
@@ -96,33 +95,10 @@ class _CodexResponsesModel(OpenAIResponsesModel):
         return config.subscription_settings(model_settings, self._reasoning_effort)
 
     async def _fetch_response(self, *args: Any, stream: bool = False, **kwargs: Any) -> Any:
-        if len(args) >= 3:  # model_settings is positional arg 2
-            args = (*args[:2], self._codex_settings(args[2]), *args[3:])
-        try:
-            events = await super()._fetch_response(*args, stream=True, **kwargs)  # type: ignore[call-overload]
-        except Exception as exc:
-            guardrail = self._as_guardrail(exc)
-            if guardrail is not None:
-                raise guardrail from exc
-            raise
-        guarded = self._guarded(events)
-        if stream:
-            return guarded
-        final_response = None
-        async for event in guarded:
-            if getattr(event, "type", None) == "response.completed":
-                final_response = event.response
-        if final_response is None:
-            msg = "ChatGPT backend stream ended without a completed response"
-            raise RuntimeError(msg)
-        return final_response
+        return await codex.fetch_response(self, args, stream, kwargs)
 
     def _as_guardrail(self, exc: BaseException) -> codex.CodexContentGuardrailError | None:
-        if isinstance(exc, codex.CodexContentGuardrailError):
-            return exc
-        if codex.is_content_guardrail_error(exc):
-            return codex.CodexContentGuardrailError(self.model, exc)
-        return None
+        return codex.as_guardrail(self, exc)
 
     async def _guarded(self, events: Any) -> AsyncIterator[Any]:
         """Convert mid-stream guardrail rejections and close the stream on exit."""
@@ -137,19 +113,7 @@ class _CodexResponsesModel(OpenAIResponsesModel):
         finally:
             await self._aclose(events)
 
-    @staticmethod
-    async def _aclose(events: Any) -> None:
-        aclose = getattr(events, "aclose", None)
-        if callable(aclose):
-            with contextlib.suppress(Exception):
-                await aclose()
-            return
-        close = getattr(events, "close", None)
-        if callable(close):
-            with contextlib.suppress(Exception):
-                result = close()
-                if inspect.isawaitable(result):
-                    await result
+    _aclose = staticmethod(codex.close_events)
 
 
 _NonStreamingModel = request_log._NonStreamingModel

@@ -8,10 +8,9 @@ import asyncio
 import logging
 import sys
 
-from rich.console import Console
+from rich.console import Console  # noqa: F401 - native model check
 
-from strix import config
-from strix.config import load_settings, persist_current
+from strix.config import load_settings, persist_current  # noqa: F401 - native model check
 from strix.core.paths import RUNS_DIR_NAME, run_dir_for  # noqa: F401 - native console callbacks
 from strix.interface import display
 from strix.interface.cli_args import (
@@ -33,8 +32,8 @@ from strix.interface.interactive import (
 )
 from strix.interface.scan_setup import (
     ModelConnectionError,
-    preflight_model_connection,
-    preflight_request,
+    preflight_model_connection,  # noqa: F401 - native model check
+    preflight_request,  # noqa: F401 - native model check
     prepare_run,
     telemetry_start,
 )
@@ -72,33 +71,7 @@ _pick_run_to_resume = display._pick_run_to_resume
 
 
 async def warm_up_llm() -> None:
-    console = Console()
-    logger.info("Warming up LLM connection")
-
-    raw_model = ""
-    try:
-        settings = load_settings()
-        raw_model = config.preflight_name(settings, console)
-        await preflight_model_connection(raw_model, settings=settings)
-        logger.info("LLM warm-up succeeded for model %s", raw_model)
-
-        if settings.dedupe.model:
-            from strix.report.dedupe import resolve_dedupe_model
-
-            dedupe_model = settings.dedupe.model.strip()
-            raw_model = dedupe_model
-            deduper = resolve_dedupe_model(settings.dedupe, dedupe_model)
-            await preflight_request(
-                deduper, **config.preflight_options(raw_model, settings, dedupe=True)
-            )
-            logger.info("LLM warm-up succeeded for dedupe model %s", dedupe_model)
-
-    except ModelConnectionError:
-        logger.debug("Model route warm-up failed", exc_info=True)
-        raise
-    except Exception as exc:
-        logger.debug("LLM warm-up failed", exc_info=True)
-        raise ModelConnectionError(raw_model, exc) from exc
+    await display.warm_up_llm(sys.modules[__name__])
 
 
 HEADLESS_HINT = "If Strix runs without a terminal (CI, nohup, pipes), pass -n to run headless."

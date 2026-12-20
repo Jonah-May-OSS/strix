@@ -7,6 +7,7 @@ use pyo3::{
 };
 #[path = "../../../await_sdk.rs"]
 mod await_sdk;
+mod responses;
 
 type Obj<'p> = Bound<'p, PyAny>;
 type Module<'p> = Bound<'p, PyModule>;
@@ -312,6 +313,7 @@ Codex CLI values (the backend only accepts that client)."#,
     m.add_function(wrap_pyfunction!(is_content_guardrail_error, m)?)?;
     m.add_function(wrap_pyfunction!(_post_form, m)?)?;
     m.add_function(wrap_pyfunction!(build_openai_client, m)?)?;
+    responses::register(m)?;
     m.add_function(wrap_pyfunction!(get_subscription_client, m)?)
 }
 

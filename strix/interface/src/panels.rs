@@ -302,6 +302,22 @@ fn _print_cli_error(py: Python<'_>, message: &str) -> PyResult<()> {
     Ok(())
 }
 
+/// The Live context outlives this worker. Stop refreshes before cleanup,
+/// bounding the join if a terminal write is blocked.
+#[pyclass(module = "strix.interface.display", frozen)]
+struct RefreshWorker {
+    stop: Py<PyAny>,
+    worker: Py<PyAny>,
+}
+#[pymethods]
+impl RefreshWorker {
+    fn stop(&self, py: Python<'_>) -> PyResult<()> {
+        self.stop.call_method0(py, "set")?;
+        self.worker.call_method1(py, "join", (1,))?;
+        Ok(())
+    }
+}
+
 /// Text and refresh state shared between the main loop and the Rich status thread.
 /// No Python references are kept here, so an expired run can be collected.
 #[pyclass(module = "strix.interface.display", name = "_LiveStatus")]
@@ -353,6 +369,43 @@ impl LiveStatus {
         };
         live_status(coordinator, report_state, &phase, &notice)
     }
+
+    fn live<'p>(
+        slf: &Bound<'p, Self>,
+        console: &Obj<'p>,
+        coordinator: &Obj<'p>,
+        report_state: &Obj<'p>,
+    ) -> PyResult<Obj<'p>> {
+        let py = slf.py();
+        console.call_method0("print")?;
+        let options = kw!(py,"console"=>console,"refresh_per_second"=>2,"transient"=>false);
+        py.import("strix.interface.cli")?.call_method(
+            "Live",
+            (Self::panel(slf, coordinator, report_state)?,),
+            Some(&options),
+        )
+    }
+
+    fn start_refresh<'p>(
+        slf: &Bound<'p, Self>,
+        coordinator: &Obj<'p>,
+        report_state: &Obj<'p>,
+        console: &Obj<'p>,
+        live: &Obj<'p>,
+    ) -> PyResult<RefreshWorker> {
+        let py = slf.py();
+        let threads = py.import("threading")?;
+        let stop = threads.call_method0("Event")?;
+        let args = (coordinator, report_state, console, live, &stop);
+        let opts = kw!(py,"target"=>slf.getattr("refresh")?,"args"=>args,"daemon"=>true);
+        let worker = threads.call_method("Thread", (), Some(&opts))?;
+        worker.call_method0("start")?;
+        Ok(RefreshWorker {
+            stop: stop.unbind(),
+            worker: worker.unbind(),
+        })
+    }
+
     fn refresh<'p>(
         slf: &Bound<'p, Self>,
         coordinator: &Obj<'p>,

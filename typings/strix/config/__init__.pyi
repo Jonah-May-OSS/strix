@@ -55,6 +55,17 @@ __all__ = [
     "persist_current",
 ]
 
+def reasoning_settings(effort: str, extra_body: dict[str, Any] | None = ...) -> ModelSettings: ...
+def request_settings(
+    model_name: str,
+    reasoning_effort: str | None,
+    *,
+    parallel_tool_calls: bool | None,
+    request_timeout: float | None,
+    prompt_cache: bool,
+    extra_headers: dict[str, str] | None,
+    extra_body: dict[str, Any] | None,
+) -> ModelSettings: ...
 def normalize_case(value: Any) -> Any: ...
 def split_effort_models(value: Any) -> Any: ...
 def _bare_openai_name(model_name: str) -> str: ...
