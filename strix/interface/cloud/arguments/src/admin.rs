@@ -130,17 +130,23 @@ fn each_default_names_a_unique_read_command() {
         for entry in commands {
             assert!(verbs.insert(entry.verb), "{name} {}", entry.verb);
         }
-        assert!(
-            commands
-                .iter()
-                .any(|entry| entry.verb == defaults[name] && entry.method == "GET"),
-            "{name}"
-        );
+        if let Some(&verb) = defaults.get(name) {
+            assert!(
+                commands
+                    .iter()
+                    .any(|entry| entry.verb == verb && entry.method == "GET"),
+                "{name}"
+            );
+        } else {
+            assert_eq!(name, "uploads");
+        }
         assert!(GROUP_HELP.iter().any(|&(group, _)| group == name));
     }
 }
 
 const ADMIN: &[(Text, &[Command])] = &[
+    ("schedules", SCHEDULES),
+    ("uploads", UPLOADS),
     ("scans", SCANS),
     ("vulns", VULNS),
     ("domains", DOMAINS),
@@ -562,8 +568,10 @@ const GIT_TOKEN_BODY: &[Param] = &[
 const SCANS: &[Command] = &[
     command("list","GET","/scans","List scans.").query(&[param("page", "int", "Results page (starts at 1)."),param("limit", "int", "Results per page (1-100)."),param("status", "str", ""),param("scan_type", "str", ""),param("date_from", "str", ""),param("date_to", "str", ""),param("domain_id", "str", ""),param("repository_id", "str", ""),param("search", "str", ""),param("include_retests", "bool", "Include per-finding retest scans."),param("sort_by", "str", "Sort key; currently created_at."),param("sort_order", "str", "Sort order: asc or desc.")]),
     command("get","GET","/scans/{scanId}","Get one scan."),
-    command("agents","GET","/scans/{scanId}/agents","List the agents of a scan."),
-    command("report","GET","/scans/{scanId}/report","Download the scan report.").query(&[param("format", "str", "Report content: technical (default), retest, attestation, or executive_summary. Advanced formats require Enterprise."),param("type", "str", "Rendered file type: pdf (default) or docx. DOCX requires Enterprise."),param("providerName", "str", "Enterprise report-cover provider name (up to 80 characters).").flag("provider-name"),param("memberName0", "str", "First Enterprise report preparer's name (up to 120 characters).").flag("member-name-0"),param("memberEmail0", "str", "First Enterprise report preparer's email address.").flag("member-email-0"),param("memberName1", "str", "Second Enterprise report preparer's name (up to 120 characters).").flag("member-name-1"),param("memberEmail1", "str", "Second Enterprise report preparer's email address.").flag("member-email-1")]).binary(),
+    command("delete","DELETE","/scans/{scanId}","Delete a scan."),
+command("agents","GET","/scans/{scanId}/agents","List the agents of a scan."),
+    command("cancel","POST","/scans/{scanId}/cancel","Cancel a running scan."),
+command("report","GET","/scans/{scanId}/report","Download the scan report.").query(&[param("format", "str", "Report content: technical (default), retest, attestation, or executive_summary. Advanced formats require Enterprise."),param("type", "str", "Rendered file type: pdf (default) or docx. DOCX requires Enterprise."),param("providerName", "str", "Enterprise report-cover provider name (up to 80 characters).").flag("provider-name"),param("memberName0", "str", "First Enterprise report preparer's name (up to 120 characters).").flag("member-name-0"),param("memberEmail0", "str", "First Enterprise report preparer's email address.").flag("member-email-0"),param("memberName1", "str", "Second Enterprise report preparer's name (up to 120 characters).").flag("member-name-1"),param("memberEmail1", "str", "Second Enterprise report preparer's email address.").flag("member-email-1")]).binary(),
     command("retests","GET","/scans/{scanId}/retests","List the retests of a scan."),
     command("sarif","GET","/scans/{scanId}/sarif","Download the scan findings as SARIF.").query(&[param("repository", "str", "")]).binary(),
     command("sarif-upload","POST","/scans/{scanId}/sarif","Upload the scan findings to GitHub code scanning.").body(&[param("repository", "str", "Repository full name."),param("ref", "str", "Git ref for the upload."),param("commit_sha", "str", "Commit SHA for the upload."),param("checkout_uri", "str", "Checkout URI for the upload."),param("github_api_base_url", "str", "GitHub API base URL.")]),
@@ -922,6 +930,12 @@ const CHAT: &[Command] = &[
         "Get one finding of a chat session.",
     ),
     command(
+        "finding file",
+        "POST",
+        "/chat/{chatId}/findings/{findingId}/file",
+        "File a chat finding into the organization issue list.",
+    ),
+    command(
         "files",
         "GET",
         "/chat/{chatId}/files",
@@ -947,6 +961,12 @@ const CHAT: &[Command] = &[
         "Download all files of a chat session as an archive.",
     )
     .binary(),
+    command(
+        "share",
+        "POST",
+        "/chat/{chatId}/share",
+        "Create a share link for a chat session.",
+    ),
 ];
 
 const INTEGRATIONS: &[Command] = &[
@@ -1024,4 +1044,52 @@ const GROUP_HELP: &[(Text, Text)] = &[
     ("license", "Read license information"),
     ("tokens", "Manage API tokens"),
     ("uploads", "Upload files for scans"),
+];
+
+const SCHEDULES: &[Command] = &[
+    command("list", "GET", "/schedules", "List scan schedules."),
+    command("get", "GET", "/schedules/{scheduleId}", "Get one schedule."),
+    command(
+        "delete",
+        "DELETE",
+        "/schedules/{scheduleId}",
+        "Delete a schedule.",
+    ),
+    command(
+        "template",
+        "GET",
+        "/schedules/{scheduleId}/template",
+        "Get the schedule configuration template.",
+    ),
+];
+
+const UPLOADS: &[Command] = &[
+    command(
+        "request",
+        "POST",
+        "/uploads/request",
+        concat!(
+            "Request an upload URL. To scan local source, prefer ",
+            "`strix cloud scans start --source DIR`, which packs, uploads, ",
+            "and starts the scan in one step.",
+        ),
+    )
+    .body(&[
+        param("file_name", "str", "File name.").required(),
+        param("file_size", "int", "File size in bytes.").required(),
+        param("category", "str", "Upload category."),
+    ]),
+    command(
+        "complete",
+        "POST",
+        "/uploads/complete",
+        "Mark an upload as complete.",
+    )
+    .body(&[param("upload_id", "str", "Upload ID.").required()]),
+    command(
+        "delete",
+        "DELETE",
+        "/uploads/{uploadId}",
+        "Delete an upload.",
+    ),
 ];

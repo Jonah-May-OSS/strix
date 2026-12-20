@@ -162,27 +162,6 @@ class TuiController(_DisplayState):
         await self._begin_scan()
         return {"approved": approved}
 
-    async def _decide_approval(self, payload: dict[str, Any]) -> dict[str, Any]:
-        approval_id = self._required_string(payload, "approval_id")
-        approved = payload.get("approved")
-        if not isinstance(approved, bool):
-            raise TypeError("approved must be a boolean")
-        if self.scan_loop is None or self.scan_loop.is_closed():
-            raise RuntimeError("Scan loop is not ready")
-
-        async def decide() -> bool:
-            guard = getattr(self.coordinator, "action_approvals", None)
-            return bool(guard and guard.resolve(approval_id, approved, decided_by="terminal"))
-
-        if self.scan_loop is asyncio.get_running_loop():
-            accepted = await decide()
-        else:
-            future = asyncio.run_coroutine_threadsafe(decide(), self.scan_loop)
-            accepted = await asyncio.wrap_future(future)
-        if not accepted:
-            raise ValueError("Approval is unknown or has expired")
-        return {"approval_id": approval_id, "approved": approved}
-
     async def _send_message(self, payload: dict[str, Any]) -> dict[str, Any]:
         agent_id = self._required_string(payload, "agent_id")
         message = self._required_string(payload, "message")
@@ -264,40 +243,12 @@ class TuiController(_DisplayState):
                     wait_for_delivery=True,
                 )
 
-            def approval_state() -> dict[str, Any]:
-                async def snapshot() -> dict[str, Any]:
-                    guard = getattr(self.coordinator, "action_approvals", None)
-                    return {
-                        "pending": self._pending_approvals(full_summary=True),
-                        "can_decide": guard is not None,
-                        "on_timeout": guard.settings.on_timeout if guard else "block",
-                    }
-
-                if self.scan_loop is None or self.scan_loop.is_closed():
-                    return {"pending": [], "can_decide": False}
-                return asyncio.run_coroutine_threadsafe(snapshot(), self.scan_loop).result(
-                    timeout=5
-                )
-
-            def approval_decide(approval_id: str, approved: bool) -> bool:
-                if self.scan_loop is None or self.scan_loop.is_closed():
-                    return False
-                future = asyncio.run_coroutine_threadsafe(
-                    self._decide_approval({"approval_id": approval_id, "approved": approved}),
-                    self.scan_loop,
-                )
-                try:
-                    future.result(timeout=5)
-                except ValueError:
-                    return False
-                return True
-
             httpd, url, token = serve(
                 self.report_state.get_run_dir(),
                 open_browser=True,
                 steer_handler=steer,
-                approval_state=approval_state,
-                approval_decide=approval_decide,
+                approval_state=self._viewer_approval_state,
+                approval_decide=self._viewer_approval_decide,
             )
             self._viewer_started(httpd, authorized_url(url, token))
         except Exception:  # noqa: BLE001 - viewer startup failures must not crash the TUI

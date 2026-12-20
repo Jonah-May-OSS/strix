@@ -7,18 +7,17 @@ import os
 from pathlib import Path
 from typing import cast
 
-from strix.config import apply_config_override
+from strix.config import apply_config_override  # noqa: F401 - native profile selection
 from strix.config.settings import DEFAULT_MAX_TURNS
-from strix.core.paths import RUNS_DIR_NAME, run_dir_for, runtime_state_dir
-from strix.interface import display
-from strix.interface.resume_picker import list_run_summaries
+from strix.core.paths import RUNS_DIR_NAME, run_dir_for, runtime_state_dir  # noqa: F401
+from strix.interface import display, environment
+from strix.interface.resume_picker import list_run_summaries  # noqa: F401
 from strix.interface.scan_setup import attach_workspace_mount, build_targets_info
 from strix.interface.update_check import self_update  # noqa: F401 - native option callback
 from strix.interface.utils import (
-    check_mountable_dir,
     collect_local_sources,
     resolve_workspace_files,
-    validate_config_file,
+    validate_config_file,  # noqa: F401 - native profile selection
 )
 from strix.skills import SKILLS_DIR_ENV, env_skill_dirs, validate_requested_skills
 
@@ -205,11 +204,7 @@ Strix Cloud:
         ),
     )
 
-    parser.add_argument(
-        "--config",
-        type=str,
-        help="Path to a custom config file (JSON) to use instead of ~/.strix/cli-config.json",
-    )
+    display.add_config_option(parser)
 
     parser.add_argument(
         "--mcp-config",
@@ -237,33 +232,8 @@ Strix Cloud:
 
     display.add_budget_options(parser, DEFAULT_MAX_TURNS)
 
-    parser.add_argument(
-        "-r",
-        "--resume",
-        type=str,
-        nargs="?",
-        const="",
-        metavar="RUN_NAME",
-        help=(
-            "Resume a prior scan by its run name (the dir under ./strix_runs/). "
-            "Picks up the root + every non-terminal subagent's full LLM history "
-            "and agent topology. Skips fresh run-name generation. Without a "
-            "name, opens a picker of the prior runs."
-        ),
-    )
-
-    args = parser.parse_args()
-    # Startup-resolved state lives alongside the parsed flags. The full schema
-    # is established here so downstream code reads attributes directly.
-    args.needs_setup = False
-    args.resume_picker = False
-    args.targets_info = []
-    args.local_sources = []
-    args.diff_scope = {"active": False}
-    args.run_name = None
-
-    if args.config:
-        apply_config_override(validate_config_file(args.config))
+    display.add_resume_option(parser)
+    args = display.parse_startup(parser)
 
     if args.mcp_config:
         mcp_config_path = Path(args.mcp_config).expanduser()
@@ -324,22 +294,7 @@ Strix Cloud:
     args.user_instruction = args.instruction or None
 
     if args.resume is not None:
-        if args.target or args.target_list:
-            parser.error(
-                "Cannot combine --resume with --target/--target-list. "
-                "--resume picks up where the prior run left off, including the "
-                "original target list."
-            )
-        if not args.resume.strip():
-            # A bare --resume: main() opens the inline picker of prior runs
-            # before anything launches; headless has nobody to pick, so it
-            # lists them.
-            args.resume = None
-            args.resume_picker = True
-            if args.non_interactive:
-                parser.error(resume_run_list_message("--resume needs a run name in headless mode."))
-            if not list_run_summaries():
-                parser.error(f"--resume: no runs in ./{RUNS_DIR_NAME} to resume")
+        if display.wants_resume_picker(parser, args):
             return args
         try:
             load_resume_state(args)
@@ -380,49 +335,10 @@ def load_resume_state(args: argparse.Namespace) -> None:
     Raises :class:`ResumeError` when the run is missing, unreadable, or its
     recorded workspace is gone.
     """
-    from strix.report.writer import read_run_record
-
     run_dir = run_dir_for(args.resume)
-    state_path = run_dir / "run.json"
-    if not state_path.exists():
-        raise ResumeError(
-            f"--resume {args.resume}: no such run "
-            f"(missing {state_path}; remove --resume for a fresh start)"
-        )
-    try:
-        state = read_run_record(run_dir)
-    except (RuntimeError, TypeError) as exc:
-        raise ResumeError(f"--resume {args.resume}: run.json unreadable: {exc}") from exc
-
+    state = environment.read_saved_run(args.resume, run_dir)
     args.targets_info = state.get("targets_info") or []
-    # A target-less run has no targets_info at all. It is driven by its
-    # instruction, over a mounted working directory or over nothing when the
-    # mount was declined, so either of those is enough to resume it.
     workspace_mount = state.get("workspace_mount") or None
-    if not args.targets_info and not workspace_mount and not state.get("user_instruction"):
-        raise ResumeError(f"--resume {args.resume}: run.json has no targets_info")
-
-    for target in args.targets_info:
-        if not isinstance(target, dict):
-            continue
-        details = target.get("details") or {}
-        if target.get("type") == "local_code" and details.get("target_path"):
-            try:
-                check_mountable_dir(Path(details["target_path"]).expanduser())
-            except ValueError as exc:
-                raise ResumeError(f"--resume {args.resume}: {exc}") from exc
-            continue
-        if target.get("type") != "repository":
-            continue
-        cloned = details.get("cloned_repo_path")
-        if not cloned:
-            continue
-        if not Path(cloned).expanduser().exists():
-            raise ResumeError(
-                f"--resume {args.resume}: cloned repo at {cloned} is missing. "
-                f"It was deleted between runs. Pick a fresh --run-name to "
-                f"re-clone, or restore the directory before resuming."
-            )
 
     if args.instruction is None:
         args.instruction = state.get("instruction")
@@ -437,39 +353,12 @@ def load_resume_state(args: argparse.Namespace) -> None:
     # to still be there.
     args.workspace_mount = workspace_mount
 
-    # Replace the workspace files the run started with, unless this resume names
-    # its own. The persisted record is revalidated like a fresh flag, so an
-    # edited run.json cannot widen what a resume places. A file deleted between
-    # runs is dropped rather than fatal: it is context for the agent, not scope.
-    if not getattr(args, "workspace_files", None):
-        restored = [
-            f"{source_path}:{workspace_path}"
-            for workspace_file in state.get("workspace_files") or []
-            if isinstance(workspace_file, dict)
-            and (source_path := Path(str(workspace_file.get("source_path") or ""))).is_file()
-            and (workspace_path := str(workspace_file.get("workspace_path") or ""))
-        ]
-        try:
-            args.workspace_files = resolve_workspace_files(restored)
-        except ValueError as error:
-            raise ResumeError(f"--resume {args.resume}: invalid workspace file: {error}") from error
+    environment.validate_saved_workspace(args, state)
     if workspace_mount:
-        if not Path(workspace_mount).expanduser().is_dir():
-            raise ResumeError(
-                f"--resume {args.resume}: the working directory {workspace_mount} "
-                f"is missing. Restore it before resuming, or start a fresh run."
-            )
         attach_workspace_mount(args)
     if state.get("diff_scope"):
         args.diff_scope = state.get("diff_scope")
     persisted_scan_mode = state.get("scan_mode")
     if persisted_scan_mode and args.scan_mode == "deep":
         args.scan_mode = persisted_scan_mode
-    agents_path = runtime_state_dir(run_dir) / "agents.json"
-    if not agents_path.exists():
-        raise ResumeError(
-            f"--resume {args.resume}: missing {agents_path}. The run was "
-            f"persisted but never reached its first agent snapshot — "
-            f"there's nothing to resume from. Pick a fresh --run-name "
-            f"or remove --resume to start over with the same targets."
-        )
+    environment.require_snapshot(args.resume, runtime_state_dir(run_dir))

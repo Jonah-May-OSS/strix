@@ -184,6 +184,42 @@ impl DisplayFrames {
         Ok(())
     }
 
+    /// Coalesce bursts for 50 ms without dropping changes signaled while
+    /// the client is receiving the current snapshot.
+    async fn _broadcast_loop(slf: Py<Self>) -> PyResult<()> {
+        let result = async {
+            let event = Python::attach(|py| slf.getattr(py, "_broadcast_event"))?;
+            loop {
+                wait(Python::attach(|py| event.call_method0(py, "wait"))?).await?;
+                let delay = Python::attach(|py| {
+                    event.call_method0(py, "clear")?;
+                    py.import("asyncio")?
+                        .call_method1("sleep", (0.05,))
+                        .map(Bound::unbind)
+                })?;
+                wait(delay).await?;
+                wait(Python::attach(|py| slf.call_method0(py, "_flush_updates"))?).await?;
+            }
+        }
+        .await;
+        Python::attach(|py| {
+            let error: PyErr = match result {
+                Ok(()) => return Ok(()),
+                Err(err) => err,
+            };
+            if error.is_instance_of::<PyValueError>(py) {
+                server(py)?.getattr("logger")?.call_method(
+                    "exception",
+                    ("TUI projection could not be framed",),
+                    Some(&kw!(py,"exc_info"=>error.value(py))),
+                )?;
+            } else if !error.is_instance_of::<PyOSError>(py) {
+                return Err(error);
+            }
+            Self::_close_socket(slf.bind(py))
+        })
+    }
+
     async fn _send_state_if_changed(slf: Py<Self>) -> PyResult<()> {
         let update = Python::attach(|py| -> PyResult<_> {
             let owner = slf.bind(py);

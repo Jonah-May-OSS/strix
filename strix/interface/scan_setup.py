@@ -9,12 +9,10 @@ errors and exiting the process is the caller's job.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from typing import TYPE_CHECKING, Any
 
-from strix import config
-from strix.config import Settings, load_settings
+from strix.config import load_settings
 from strix.core.paths import run_dir_for  # noqa: F401 - native run record location
 from strix.interface import display
 from strix.interface.utils import (
@@ -44,7 +42,6 @@ from strix.utils.api_spec import (
 if TYPE_CHECKING:
     import argparse
 
-    from agents.models.interface import Model
 
 logger = logging.getLogger(__name__)
 
@@ -64,48 +61,8 @@ telemetry_start = display.telemetry_start
 _persist_run_record = display._persist_run_record
 
 
-async def preflight_model_connection(
-    model_name: str,
-    *,
-    settings: Settings | None = None,
-) -> None:
-    """Verify the configured model route before starting a scan."""
-    resolved = load_settings() if settings is None else settings
-    providers = config.preflight_providers(model_name, resolved)
-
-    async def _preflight(name: str, provider: Any) -> None:
-        try:
-            await preflight_request(
-                provider.get_model(name), **config.preflight_options(name, resolved)
-            )
-        except Exception as exc:
-            raise ModelConnectionError(name, exc) from exc
-
-    await asyncio.gather(*(_preflight(name, provider) for name, provider in providers.items()))
-
-
-async def preflight_request(
-    model: Model,
-    *,
-    model_name: str,
-    extra_headers: dict[str, str] | None,
-    extra_body: dict[str, Any] | None,
-    timeout: int,
-    api_base_setting: str,
-) -> None:
-    """Send one tiny request to ``model`` and fail if it does not answer in ``timeout`` seconds.
-
-    ``api_base_setting`` names the environment variable that points at this
-    model's endpoint, so the timeout message sends the user to the right one.
-    """
-    request = config.preflight_payload(model_name, extra_headers, extra_body, timeout)
-    try:
-        await asyncio.wait_for(model.get_response(**request), timeout=timeout)
-    except TimeoutError:
-        raise TimeoutError(
-            f"{model_name} did not answer within {timeout}s (LLM_PREFLIGHT_TIMEOUT). "
-            f"Check {api_base_setting} and that the endpoint is reachable."
-        ) from None
+preflight_model_connection = display.preflight_model_connection
+preflight_request = display.preflight_request
 
 
 def build_targets_info(args: argparse.Namespace) -> None:

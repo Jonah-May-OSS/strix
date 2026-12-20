@@ -266,6 +266,10 @@ def approval_state(context: dict[str, Any], tool: str, args: dict[str, Any]) -> 
 def approval_files(
     state: dict[str, Any], files: dict[str, str], truncated: dict[str, int]
 ) -> dict[str, str] | None: ...
+async def judge_approval(judge: object, state: dict[str, Any]) -> tuple[bool, str, str | None]: ...
+async def evaluate_approval(
+    guard: object, state: dict[str, Any]
+) -> tuple[bool, str, str | None] | None: ...
 
 class ApprovalQueue:
     @staticmethod

@@ -5,7 +5,6 @@ import os
 import shutil
 import subprocess
 import tempfile
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
@@ -40,53 +39,9 @@ _SUPPORTED_SCOPE_MODES = {"auto", "diff", "full"}
 _MAX_FILES_PER_SECTION = 120
 
 
-@dataclass
-class DiffEntry:
-    status: str
-    path: str
-    old_path: str | None = None
-    similarity: int | None = None
-
-
-@dataclass
-class RepoDiffScope:
-    source_path: str
-    workspace_subdir: str | None
-    base_ref: str
-    merge_base: str
-    added_files: list[str]
-    modified_files: list[str]
-    renamed_files: list[dict[str, Any]]
-    deleted_files: list[str]
-    analyzable_files: list[str]
-    truncated_sections: dict[str, bool] = field(default_factory=dict)
-
-    def to_metadata(self) -> dict[str, Any]:
-        return {
-            "source_path": self.source_path,
-            "workspace_subdir": self.workspace_subdir,
-            "base_ref": self.base_ref,
-            "merge_base": self.merge_base,
-            "added_files": self.added_files,
-            "modified_files": self.modified_files,
-            "renamed_files": self.renamed_files,
-            "deleted_files": self.deleted_files,
-            "analyzable_files": self.analyzable_files,
-            "added_files_count": len(self.added_files),
-            "modified_files_count": len(self.modified_files),
-            "renamed_files_count": len(self.renamed_files),
-            "deleted_files_count": len(self.deleted_files),
-            "analyzable_files_count": len(self.analyzable_files),
-            "truncated_sections": self.truncated_sections,
-        }
-
-
-@dataclass
-class DiffScopeResult:
-    active: bool
-    mode: str
-    instruction_block: str = ""
-    metadata: dict[str, Any] = field(default_factory=dict)
+DiffEntry = git_metadata.DiffEntry
+RepoDiffScope = git_metadata.RepoDiffScope
+DiffScopeResult = git_metadata.DiffScopeResult
 
 
 _run_git_command = git_metadata._run_git_command
@@ -106,12 +61,7 @@ _parse_name_status_z = git_metadata._parse_name_status_z
 _classify_diff_entries = git_metadata._classify_diff_entries
 
 
-def _truncate_file_list(
-    files: list[str], max_files: int = _MAX_FILES_PER_SECTION
-) -> tuple[list[str], bool]:
-    if len(files) <= max_files:
-        return files, False
-    return files[:max_files], True
+_truncate_file_list = git_metadata._truncate_file_list
 
 
 def build_diff_scope_instruction(scopes: list[RepoDiffScope]) -> str:

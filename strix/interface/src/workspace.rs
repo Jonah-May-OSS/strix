@@ -239,9 +239,169 @@ fn read_workspace_files<'p>(
     Ok(result)
 }
 
+// Saved workspace data is untrusted. Reapply the same local path checks as
+// a fresh command, including private directories and destination traversal.
+fn resume_error(name: &Obj<'_>, message: String, cause: Option<PyErr>) -> PyResult<PyErr> {
+    let py = name.py();
+    let error = PyErr::from_value(
+        py.import("strix.interface.cli_args")?
+            .call_method1("ResumeError", (format!("--resume {name}: {message}"),))?,
+    );
+    error.set_cause(py, cause);
+    Ok(error)
+}
+
+#[pyfunction]
+fn read_saved_run<'p>(name: &Obj<'p>, run_dir: &Obj<'p>) -> PyResult<Obj<'p>> {
+    use pyo3::exceptions::{PyRuntimeError, PyTypeError};
+    let py = name.py();
+    let path = run_dir.call_method1("joinpath", ("run.json",))?;
+    if !path.call_method0("exists")?.is_truthy()? {
+        return Err(resume_error(
+            name,
+            format!("no such run (missing {path}; remove --resume for a fresh start)"),
+            None,
+        )?);
+    }
+    let writer = py.import("strix.report.writer")?;
+    let state = match writer.call_method1("read_run_record", (run_dir,)) {
+        Err(e) if e.is_instance_of::<PyRuntimeError>(py) || e.is_instance_of::<PyTypeError>(py) => {
+            return Err(resume_error(
+                name,
+                format!("run.json unreadable: {}", e.value(py)),
+                Some(e),
+            )?)
+        }
+        result => result?,
+    };
+    let targets = get(&state, "targets_info")?;
+    if targets.is_truthy()? {
+        validate_local_paths(name, &targets)?;
+    } else if !get(&state, "workspace_mount")?.is_truthy()?
+        && !get(&state, "user_instruction")?.is_truthy()?
+    {
+        return Err(resume_error(
+            name,
+            "run.json has no targets_info".into(),
+            None,
+        )?);
+    }
+    Ok(state)
+}
+
+fn validate_local_paths(name: &Obj<'_>, targets: &Obj<'_>) -> PyResult<()> {
+    let py = name.py();
+    let path = py.import("pathlib")?.getattr("Path")?;
+    for entry in targets.try_iter()? {
+        let target = entry?;
+        if !target.is_instance_of::<PyDict>() {
+            continue;
+        }
+        let details = get(&target, "details")?;
+        if !details.is_truthy()? {
+            continue;
+        }
+        let kind = get(&target, "type")?;
+        if kind.eq("local_code")? {
+            let source = get(&details, "target_path")?;
+            if source.is_truthy()? {
+                let check = path
+                    .call1((source,))?
+                    .call_method0("expanduser")
+                    .and_then(|dir| check_mountable_dir(&dir));
+                if let Err(e) = check {
+                    if !e.is_instance_of::<PyValueError>(py) {
+                        return Err(e);
+                    }
+                    return Err(resume_error(name, text(e.value(py))?, Some(e))?);
+                }
+            }
+        } else if kind.eq("repository")? {
+            let cloned = get(&details, "cloned_repo_path")?;
+            if cloned.is_truthy()?
+                && !path
+                    .call1((&cloned,))?
+                    .call_method0("expanduser")?
+                    .call_method0("exists")?
+                    .is_truthy()?
+            {
+                return Err(resume_error(
+                    name,
+                    format!(
+                        "cloned repo at {cloned} is missing. It was deleted between runs. \
+                    Pick a fresh --run-name to re-clone, or restore the directory before resuming."
+                    ),
+                    None,
+                )?);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[pyfunction]
+fn validate_saved_workspace(args: &Obj<'_>, state: &Obj<'_>) -> PyResult<()> {
+    let py = args.py();
+    let path = py.import("pathlib")?.getattr("Path")?;
+    let name = args.getattr("resume")?;
+    if !attr(args, "workspace_files")?.is_truthy()? {
+        let saved = get(state, "workspace_files")?;
+        let mut specs = Vec::new();
+        if saved.is_truthy()? {
+            for entry in saved.try_iter()? {
+                let file = entry?;
+                if !file.is_instance_of::<PyDict>() {
+                    continue;
+                }
+                let source = path.call1((field(&file, "source_path")?,))?;
+                if !source.call_method0("is_file")?.is_truthy()? {
+                    continue;
+                }
+                let dest = field(&file, "workspace_path")?;
+                if !dest.is_empty() {
+                    specs.push(format!("{source}:{dest}"));
+                }
+            }
+        }
+        match resolve_workspace_files(py, Some(specs)) {
+            Err(e) if e.is_instance_of::<PyValueError>(py) => {
+                return Err(resume_error(
+                    &name,
+                    format!("invalid workspace file: {}", e.value(py)),
+                    Some(e),
+                )?)
+            }
+            result => args.setattr("workspace_files", result?)?,
+        }
+    }
+    let mount = args.getattr("workspace_mount")?;
+    if mount.is_truthy()?
+        && !path
+            .call1((&mount,))?
+            .call_method0("expanduser")?
+            .call_method0("is_dir")?
+            .is_truthy()?
+    {
+        return Err(resume_error(&name,format!("the working directory {mount} is missing. Restore it before resuming, or start a fresh run."),None)?);
+    }
+    Ok(())
+}
+
+#[pyfunction]
+fn require_snapshot(name: &Obj<'_>, directory: &Obj<'_>) -> PyResult<()> {
+    let path = directory.call_method1("joinpath", ("agents.json",))?;
+    if !path.call_method0("exists")?.is_truthy()? {
+        return Err(resume_error(name,format!("missing {path}. The run was persisted but never reached its first agent snapshot — \
+            there's nothing to resume from. Pick a fresh --run-name or remove --resume to start over with the same targets."),None)?);
+    }
+    Ok(())
+}
 pub(super) fn register(m: &Module<'_>) -> PyResult<()> {
     export!(
         m,
+        read_saved_run,
+        validate_saved_workspace,
+        require_snapshot,
         sanitize_name,
         derive_repo_base_name,
         derive_local_base_name,
@@ -459,6 +619,38 @@ fn labels_do_not_leak_parent_paths_or_repository_suffixes() -> PyResult<()> {
         ] {
             assert_eq!(derive_repo_base_name(&PyString::new(py, source))?, label);
         }
+        Ok(())
+    })
+}
+
+#[test]
+fn saved_files_are_revalidated_and_explicit_files_win() -> PyResult<()> {
+    Python::attach(|py| {
+        let tmp = py.import("tempfile")?.call_method0("TemporaryDirectory")?;
+        let folder = py
+            .import("pathlib")?
+            .call_method1("Path", (tmp.getattr("name")?,))?;
+        let source = folder.call_method1("joinpath", ("example.txt",))?;
+        source.call_method1("write_text", ("example",))?;
+        let args = py.import("types")?.call_method0("SimpleNamespace")?;
+        args.setattr("resume", "sample")?;
+        args.setattr("workspace_mount", py.None())?;
+        let file = kw!(py,"source_path"=>&source,"workspace_path"=>"/workspace/example.txt");
+        let state = kw!(py,"workspace_files"=>PyList::new(py,[&file])?);
+        validate_saved_workspace(&args, &state)?;
+        let files = args.getattr("workspace_files")?;
+        assert_eq!(files.len()?, 1);
+        file.set_item("workspace_path", "../private")?;
+        validate_saved_workspace(&args, &state)?;
+        assert!(files.is(&args.getattr("workspace_files")?));
+        args.setattr("workspace_files", py.None())?;
+        let err = validate_saved_workspace(&args, &state).unwrap_err();
+        assert!(err.is_instance_of::<PyValueError>(py));
+        assert!(err.value(py).str()?.contains("invalid workspace file")?);
+        source.call_method0("unlink")?;
+        validate_saved_workspace(&args, &state)?;
+        assert!(args.getattr("workspace_files")?.is_empty()?);
+        tmp.call_method0("cleanup")?;
         Ok(())
     })
 }

@@ -109,18 +109,3 @@ class TuiBackendServer(_DisplayFrames):
     async def _resync_collection(self, name: str) -> None:
         async with self._sync_lock:
             await self._send_collection_if_changed(name, resync=True)
-
-    async def _broadcast_loop(self) -> None:
-        try:
-            while True:
-                await self._broadcast_event.wait()
-                self._broadcast_event.clear()
-                await asyncio.sleep(0.05)
-                await self._flush_updates()
-        except asyncio.CancelledError:
-            raise
-        except (_MessageTooLargeError, ValueError):
-            logger.exception("TUI projection could not be framed")
-            self._close_socket()
-        except (ConnectionError, OSError):
-            self._close_socket()

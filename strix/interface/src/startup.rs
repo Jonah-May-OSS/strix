@@ -157,6 +157,10 @@ pub(super) fn register(m: &Module<'_>) -> PyResult<()> {
         _fall_back_to_headless,
         _pick_run_to_resume,
         check_updates,
+        add_config_option,
+        add_resume_option,
+        wants_resume_picker,
+        parse_startup,
         add_version_options,
         add_output_options,
         add_budget_options,
@@ -164,8 +168,104 @@ pub(super) fn register(m: &Module<'_>) -> PyResult<()> {
     )
 }
 
-// Register common presentation and cost-control options in their original
-// positions so help and shell completion keep the same ordering.
+// Preserve option order for argparse help and shell completion.
+#[pyfunction]
+fn add_config_option(parser: &Obj<'_>) -> PyResult<()> {
+    let py = parser.py();
+    let opts = kw!(py,"type"=>py.get_type::<PyString>(),"help"=>"Path to a custom config file (JSON) to use instead of ~/.strix/cli-config.json");
+    parser.call_method("add_argument", ("--config",), Some(&opts))?;
+    Ok(())
+}
+
+#[pyfunction]
+fn add_resume_option(parser: &Obj<'_>) -> PyResult<()> {
+    let py = parser.py();
+    let opts = kw!(py,"type"=>py.get_type::<PyString>(),"nargs"=>"?","const"=>"","metavar"=>"RUN_NAME","help"=>concat!(
+        "Resume a prior scan by its run name (the dir under ./strix_runs/). ",
+        "Picks up the root + every non-terminal subagent's full LLM history ",
+        "and agent topology. Skips fresh run-name generation. Without a ",
+        "name, opens a picker of the prior runs."
+    ));
+    parser.call_method("add_argument", ("-r", "--resume"), Some(&opts))?;
+    Ok(())
+}
+
+/// A bare resume flag opens the local picker. Headless callers get the
+/// saved-run list in the argparse diagnostic instead.
+#[pyfunction]
+fn wants_resume_picker(parser: &Obj<'_>, args: &Obj<'_>) -> PyResult<bool> {
+    if args.getattr("target")?.is_truthy()? || args.getattr("target_list")?.is_truthy()? {
+        parser.call_method1(
+            "error",
+            ("Cannot combine --resume with --target/--target-list. \
+            --resume picks up where the prior run left off, including the original target list.",),
+        )?;
+    }
+    if args.getattr("resume")?.call_method0("strip")?.is_truthy()? {
+        return Ok(false);
+    }
+    let py = args.py();
+    args.setattr("resume", py.None())?;
+    args.setattr("resume_picker", true)?;
+    let cli = py.import("strix.interface.cli_args")?;
+    if args.getattr("non_interactive")?.is_truthy()? {
+        let message = cli.call_method1(
+            "resume_run_list_message",
+            ("--resume needs a run name in headless mode.",),
+        )?;
+        parser.call_method1("error", (message,))?;
+    }
+    if !cli.call_method0("list_run_summaries")?.is_truthy()? {
+        let dir = cli.getattr("RUNS_DIR_NAME")?;
+        parser.call_method1(
+            "error",
+            (format!("--resume: no runs in ./{dir} to resume"),),
+        )?;
+    }
+    Ok(true)
+}
+
+/// Use fresh containers on every parse, including repeated invocations by
+/// the interactive setup UI. Apply config before any setting can be cached.
+#[pyfunction]
+fn parse_startup<'p>(parser: &Obj<'p>) -> PyResult<Obj<'p>> {
+    let py = parser.py();
+    let args = parser.call_method0("parse_args")?;
+    args.setattr("needs_setup", false)?;
+    args.setattr("resume_picker", false)?;
+    args.setattr("targets_info", PyList::empty(py))?;
+    args.setattr("local_sources", PyList::empty(py))?;
+    args.setattr("diff_scope", kw!(py,"active"=>false))?;
+    args.setattr("run_name", py.None())?;
+    let config = args.getattr("config")?;
+    if config.is_truthy()? {
+        let cli = py.import("strix.interface.cli_args")?;
+        let path = cli.call_method1("validate_config_file", (config,))?;
+        cli.call_method1("apply_config_override", (path,))?;
+    }
+    Ok(args)
+}
+
+#[test]
+fn parses_profiles_with_fresh_containers() -> PyResult<()> {
+    Python::attach(|py| {
+        let parser = py.import("argparse")?.call_method0("ArgumentParser")?;
+        add_config_option(&parser)?;
+        add_resume_option(&parser)?;
+        let parse = py
+            .import("functools")?
+            .call_method1("partial", (parser.getattr("parse_args")?, vec!["-r"]))?;
+        parser.setattr("parse_args", parse)?;
+        let first = parse_startup(&parser)?;
+        let next = parse_startup(&parser)?;
+        assert!(first.getattr("resume")?.eq("")?);
+        for key in ["targets_info", "local_sources", "diff_scope"] {
+            assert!(!first.getattr(key)?.is(&next.getattr(key)?));
+        }
+        Ok(())
+    })
+}
+
 #[pyfunction]
 fn add_version_options(parser: &Obj<'_>) -> PyResult<()> {
     let py = parser.py();

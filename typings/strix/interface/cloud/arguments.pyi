@@ -1,7 +1,34 @@
 import argparse
+from dataclasses import dataclass
 from typing import Any, NoReturn
 
-from strix.interface.cloud.spec import Cmd, P
+@dataclass(frozen=True)
+class P:
+    name: str
+    kind: str = "str"
+    required: bool = False
+    help: str = ""
+    # Command-line name when the field name collides with a common option.
+    flag: str | None = None
+
+@dataclass(frozen=True)
+class Cmd:
+    method: str
+    path: str
+    help: str
+    query: tuple[P, ...] = ()
+    body: tuple[P, ...] = ()
+    binary: bool = False
+    wait_path: str | None = None
+    # When true, `--wait` polls GET on this same path until the status is final.
+    wait_self: bool = False
+    # Response field that holds a URL a person must open, for example a hosted
+    # checkout page. The runner opens the browser for an interactive terminal
+    # and always prints the URL.
+    link: str | None = None
+    # Caller retries for this mutation must carry one stable opaque key. The
+    # platform binds it to the authenticated actor and exact request body.
+    idempotent: bool = False
 
 class CloudArgumentParser(argparse.ArgumentParser):
     def error(self, message: str) -> NoReturn: ...
