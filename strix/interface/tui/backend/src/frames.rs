@@ -1,5 +1,6 @@
 //! Stage display updates. The async writer commits only after the last frame succeeds.
 use super::*;
+use crate::await_sdk::wait;
 use display::projection_module;
 use pyo3::types::PyTuple;
 
@@ -127,6 +128,120 @@ impl DisplayFrames {
         };
         let body = kw!(py,"ok"=>false,"command"=>label,"error"=>protocol::structured_error(exc)?);
         protocol::envelope(py, "command_result", &body, Some(id.extract()?)).map(Some)
+    }
+
+    async fn _read_frame(slf: Py<Self>, maximum: usize) -> PyResult<Py<PyBytes>> {
+        read_frame(&slf, maximum).await
+    }
+
+    async fn _handshake(slf: Py<Self>, connection: Py<PyAny>, timeout: f64) -> PyResult<()> {
+        Python::attach(|py| -> PyResult<()> {
+            let server = slf.bind(py);
+            if !server.getattr("_socket")?.is_none() {
+                return Err(pyo3::exceptions::PyRuntimeError::new_err(
+                    "TUI backend is already started",
+                ));
+            }
+            connection.call_method1(py, "setblocking", (false,))?;
+            server.setattr("_socket", connection)
+        })?;
+        if let Err(err) = negotiate(&slf, timeout).await {
+            return Python::attach(|py| {
+                use pyo3::exceptions::{PyTimeoutError, PyTypeError};
+                let message = if err.is_instance_of::<PyTimeoutError>(py) {
+                    "Timed out waiting for TUI protocol ready".to_owned()
+                } else if err.is_instance_of::<PyEOFError>(py)
+                    || err.is_instance_of::<PyOSError>(py)
+                {
+                    format!("TUI closed during protocol handshake: {}", err.value(py))
+                } else if err.is_instance_of::<PyTypeError>(py)
+                    || err.is_instance_of::<PyValueError>(py)
+                {
+                    err.value(py).str()?.to_string()
+                } else {
+                    return Err(err);
+                };
+                let failure = protocol::ProtocolHandshakeError::new_err(message);
+                failure.set_cause(py, Some(err));
+                Err(failure)
+            });
+        }
+        Ok(())
+    }
+
+    async fn _send_command_response(slf: Py<Self>, response: Py<PyAny>) -> PyResult<()> {
+        let op = Python::attach(|py| slf.call_method1(py, "_send", (&response,)))?;
+        if let Err(err) = wait(op).await {
+            let fallback = Python::attach(|py| -> PyResult<_> {
+                if !err.is_instance(py, &server(py)?.getattr("_MessageTooLargeError")?) {
+                    return Err(err);
+                }
+                let short = slf.call_method1(py, "_oversized_response", (response,))?;
+                slf.call_method1(py, "_send", (short,))
+            })?;
+            wait(fallback).await?;
+        }
+        Ok(())
+    }
+
+    async fn _send_state_if_changed(slf: Py<Self>) -> PyResult<()> {
+        let update = Python::attach(|py| -> PyResult<_> {
+            let owner = slf.bind(py);
+            let Some((rev, fingerprint, raw)) = Self::_state_update(owner)? else {
+                return Ok(None);
+            };
+            let op = owner.call_method1("_send_raw", (raw,))?;
+            Ok(Some((rev, fingerprint.unbind(), op.unbind())))
+        })?;
+        if let Some((rev, fingerprint, op)) = update {
+            wait(op).await?;
+            Python::attach(|py| -> PyResult<()> {
+                let owner = slf.bind(py);
+                owner.setattr("_state_revision", rev)?;
+                owner.setattr("_state_fingerprint", fingerprint)
+            })?;
+        }
+        Ok(())
+    }
+
+    #[pyo3(signature=(name,*,resync=false))]
+    async fn _send_collection_if_changed(
+        slf: Py<Self>,
+        name: String,
+        resync: bool,
+    ) -> PyResult<()> {
+        let update = Python::attach(|py| -> PyResult<_> {
+            let Some((revision, index, cursor, frames)) =
+                Self::_collection_update(slf.bind(py), &name, resync)?
+            else {
+                return Ok(None);
+            };
+            Ok(Some((
+                revision,
+                index.unbind(),
+                cursor.unbind(),
+                frames.try_iter()?.unbind(),
+            )))
+        })?;
+        let Some((revision, index, cursor, frames)) = update else {
+            return Ok(());
+        };
+        // Pull one frame at a time. Keep the prior cursor and index if the
+        // client disconnects or the sender is cancelled during the batch.
+        while let Some(op) = Python::attach(|py| -> PyResult<_> {
+            let mut it = frames.bind(py).clone();
+            it.next()
+                .map(|raw| slf.call_method1(py, "_collection_frame", (raw?,)))
+                .transpose()
+        })? {
+            wait(op).await?;
+        }
+        Python::attach(|py| {
+            let state = slf.bind(py).getattr("_collections")?.get_item(name)?;
+            state.setattr("revision", revision)?;
+            state.setattr("index", index)?;
+            state.setattr("source_cursor", cursor)
+        })
     }
 
     fn _close_socket(slf: &Bound<'_, Self>) -> PyResult<()> {
@@ -318,4 +433,60 @@ fn request_window_evicts_only_the_oldest_entry() {
         assert!(state._remember_request("0".into()).is_ok());
         assert_eq!(state.seen.len(), 10_000);
     });
+}
+
+async fn read_exactly(owner: &Py<DisplayFrames>, size: usize) -> PyResult<Vec<u8>> {
+    let (connection, event_loop) = Python::attach(|py| -> PyResult<_> {
+        Ok((
+            DisplayFrames::_connected_socket(owner.bind(py))?.unbind(),
+            py.import("asyncio")?
+                .call_method0("get_running_loop")?
+                .unbind(),
+        ))
+    })?;
+    let mut data = Vec::with_capacity(size);
+    while data.len() < size {
+        let receive = Python::attach(|py| {
+            event_loop.call_method1(py, "sock_recv", (&connection, size - data.len()))
+        })?;
+        let chunk = wait(receive).await?;
+        Python::attach(|py| -> PyResult<()> {
+            let bytes = chunk.bind(py).cast::<PyBytes>()?.as_bytes();
+            if bytes.is_empty() {
+                return Err(PyEOFError::new_err("TUI IPC peer closed"));
+            }
+            data.extend_from_slice(bytes);
+            Ok(())
+        })?;
+    }
+    Ok(data)
+}
+
+async fn read_frame(owner: &Py<DisplayFrames>, maximum: usize) -> PyResult<Py<PyBytes>> {
+    let header = read_exactly(owner, 4).await?;
+    let size = protocol::frame_size(&header, maximum)?;
+    let data = read_exactly(owner, size).await?;
+    Ok(Python::attach(|py| PyBytes::new(py, &data).unbind()))
+}
+
+async fn negotiate(owner: &Py<DisplayFrames>, timeout: f64) -> PyResult<()> {
+    let hello = Python::attach(|py| -> PyResult<_> {
+        let fields = kw!(py,"capabilities"=>PyList::new(py,protocol::CAPABILITIES)?);
+        owner.call_method1(
+            py,
+            "_send",
+            (protocol::envelope(py, "hello", &fields, None)?,),
+        )
+    })?;
+    wait(hello).await?;
+    let op = Python::attach(|py| -> PyResult<_> {
+        let limit = server(py)?.getattr("MAX_COMMAND_BYTES")?;
+        let read = owner.call_method1(py, "_read_frame", (limit,))?;
+        Ok(py
+            .import("asyncio")?
+            .call_method1("wait_for", (read, timeout))?
+            .unbind())
+    })?;
+    let raw = wait(op).await?;
+    Python::attach(|py| protocol::validate_ready(raw.bind(py).cast()?))
 }

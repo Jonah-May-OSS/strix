@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 import logging
 from typing import TYPE_CHECKING, Any
 
@@ -12,13 +11,9 @@ from strix.interface.tui.backend import _DisplayFrames
 from strix.interface.tui.backend.protocol import (
     MAX_COLLECTION_FRAME_BYTES,  # noqa: F401 - native frame limit
     MAX_COMMAND_BYTES,
-    PROTOCOL_CAPABILITIES,
-    ProtocolHandshakeError,
     decode_message,
-    envelope,
+    envelope,  # noqa: F401 - native response envelope
     frame,
-    frame_size,
-    validate_ready,
 )
 
 
@@ -47,21 +42,8 @@ class TuiBackendServer(_DisplayFrames):
         self, connection: socket.socket, handshake_timeout: float | None = None
     ) -> None:
         """Negotiate protocol v3 before activating command or state traffic."""
-        if self._socket is not None:
-            raise RuntimeError("TUI backend is already started")
-        connection.setblocking(False)  # noqa: FBT003
-        self._socket = connection
         timeout = _HANDSHAKE_TIMEOUT if handshake_timeout is None else handshake_timeout
-        try:
-            await self._send(envelope("hello", {"capabilities": list(PROTOCOL_CAPABILITIES)}))
-            await asyncio.wait_for(self._receive_ready(), timeout=timeout)
-        except TimeoutError as exc:
-            raise ProtocolHandshakeError("Timed out waiting for TUI protocol ready") from exc
-        except (EOFError, ConnectionError, OSError) as exc:
-            raise ProtocolHandshakeError(f"TUI closed during protocol handshake: {exc}") from exc
-        except (TypeError, ValueError, json.JSONDecodeError, UnicodeDecodeError) as exc:
-            raise ProtocolHandshakeError(str(exc)) from exc
-
+        await self._handshake(connection, timeout)
         self.activated = True
         self._reader_task = asyncio.create_task(self._read_loop())
         self._broadcast_task = asyncio.create_task(self._broadcast_loop())
@@ -79,27 +61,6 @@ class TuiBackendServer(_DisplayFrames):
         self._reader_task = None
         self._broadcast_task = None
         self._close_socket()
-
-    async def _read_exactly(self, size: int) -> bytes:
-        connection = self._connected_socket()
-        loop = asyncio.get_running_loop()
-        chunks: list[bytes] = []
-        remaining = size
-        while remaining:
-            chunk = await loop.sock_recv(connection, remaining)
-            if not chunk:
-                raise EOFError("TUI IPC peer closed")
-            chunks.append(chunk)
-            remaining -= len(chunk)
-        return b"".join(chunks)
-
-    async def _read_frame(self, maximum: int) -> bytes:
-        size = frame_size(await self._read_exactly(4), maximum)
-        return await self._read_exactly(size)
-
-    async def _receive_ready(self) -> None:
-        raw = await self._read_frame(MAX_COMMAND_BYTES)
-        validate_ready(raw)
 
     async def _read_loop(self) -> None:
         try:
@@ -138,31 +99,6 @@ class TuiBackendServer(_DisplayFrames):
         framed = frame(raw)
         async with self._write_lock:
             await asyncio.get_running_loop().sock_sendall(connection, framed)
-
-    async def _send_command_response(self, response: dict[str, Any]) -> None:
-        try:
-            await self._send(response)
-        except _MessageTooLargeError:
-            await self._send(self._oversized_response(response))
-
-    async def _send_state_if_changed(self) -> None:
-        update = self._state_update()
-        if update is None:
-            return
-        revision, fingerprint, raw = update
-        await self._send_raw(raw)
-        self._state_revision = revision
-        self._state_fingerprint = fingerprint
-
-    async def _send_collection_if_changed(self, name: str, *, resync: bool = False) -> None:
-        update = self._collection_update(name, resync)
-        if update is None:
-            return
-        revision, index, cursor, frames = update
-        for raw in frames:
-            await self._collection_frame(raw)
-        state = self._collections[name]
-        state.revision, state.index, state.source_cursor = revision, index, cursor
 
     async def _flush_updates(self) -> None:
         async with self._sync_lock:

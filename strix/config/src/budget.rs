@@ -85,8 +85,149 @@ fn band(fraction: f64, bands: &[f64]) -> Option<usize> {
     bands.iter().rposition(|threshold| fraction >= *threshold)
 }
 
+type Object<'p> = Bound<'p, PyAny>;
+fn hooks(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
+    py.import("strix.core.hooks")
+}
+
+fn pause(coordinator: &Object<'_>, message: &str, operator: bool) -> PyResult<PyErr> {
+    let py = coordinator.py();
+    let opts = pyo3::types::PyDict::new(py);
+    if !coordinator.is_none() {
+        opts.set_item("resume_epoch", coordinator.getattr("resume_epoch")?)?;
+    }
+    opts.set_item("operator_pause", operator)?;
+    Ok(PyErr::from_value(hooks(py)?.call_method(
+        "BudgetPausedError",
+        (message,),
+        Some(&opts),
+    )?))
+}
+
+fn append_notice(
+    context: &Object<'_>,
+    items: &Object<'_>,
+    warning: Option<(usize, String)>,
+) -> PyResult<()> {
+    if let Some((stage, notice)) = warning {
+        let py = context.py();
+        let suffix = hooks(py)?.call_method1("_wrapup_directive", (context, stage))?;
+        let item = pyo3::types::PyDict::new(py);
+        item.set_item("role", "user")?;
+        item.set_item("content", format!("{notice} {suffix}"))?;
+        items.call_method1("append", (item,))?;
+    }
+    Ok(())
+}
+
 #[pymethods]
 impl CostBudget {
+    /// Operator holds override all policies. A deferred budget compares only
+    /// settled costs and never charges requests already in flight twice.
+    fn before_request(slf: &Bound<'_, Self>, context: &Object<'_>) -> PyResult<()> {
+        let py = slf.py();
+        let m = hooks(py)?;
+        let data = context.getattr("context")?;
+        let coordinator = m.call_method1("coordinator_from_context", (&data,))?;
+        let deferred = slf.borrow().policy == "pause";
+        if !coordinator.is_none() {
+            let operator = coordinator.getattr("operator_paused")?.is_truthy()?;
+            if operator || (deferred && coordinator.getattr("budget_paused")?.is_truthy()?) {
+                return Err(pause(
+                    &coordinator,
+                    "scan paused; waiting for the operator to resume",
+                    operator,
+                )?);
+            }
+        }
+        if deferred && slf.borrow().limit.is_some() {
+            let report = m.call_method0("get_global_report_state")?;
+            if !report.is_none() {
+                let spent = report.call_method0("get_total_llm_cost")?.extract()?;
+                if let Some(message) = slf.borrow().pause_message(spent) {
+                    return Err(pause(&coordinator, &message, false)?);
+                }
+            }
+        }
+        let key = m.getattr("LLM_TURN_KEY")?;
+        let count = data.call_method1("get", (&key, 0))?;
+        let next = py
+            .import("builtins")?
+            .call_method1("int", (count,))?
+            .add(1)?;
+        data.set_item(key, next)
+    }
+
+    fn warn_turns(slf: &Bound<'_, Self>, context: &Object<'_>, items: &Object<'_>) -> PyResult<()> {
+        if slf.borrow().max_turns.is_none() {
+            return Ok(());
+        }
+        let py = slf.py();
+        let getattr = py.import("builtins")?.getattr("getattr")?;
+        let usage = getattr.call1((context, "usage", py.None()))?;
+        let requests = getattr.call1((usage, "requests", py.None()))?;
+        let warning = slf.borrow().turn_notice(&requests)?;
+        append_notice(context, items, warning)
+    }
+
+    fn warn_cost(slf: &Bound<'_, Self>, context: &Object<'_>, items: &Object<'_>) -> PyResult<()> {
+        if slf.borrow().limit.is_none() || slf.borrow().policy == "pause" {
+            return Ok(());
+        }
+        let report = hooks(slf.py())?.call_method0("get_global_report_state")?;
+        if report.is_none() {
+            return Ok(());
+        }
+        let cost = report.call_method0("get_total_llm_cost")?.extract()?;
+        let root = context
+            .getattr("context")?
+            .call_method1("get", ("parent_id",))?
+            .is_none();
+        let warning = slf.borrow().cost_notice(cost, root);
+        append_notice(context, items, warning)
+    }
+
+    fn record_usage(
+        slf: &Bound<'_, Self>,
+        context: &Object<'_>,
+        agent: &Object<'_>,
+        response: &Object<'_>,
+        model: &str,
+    ) -> PyResult<()> {
+        let py = slf.py();
+        let m = hooks(py)?;
+        let report = m.call_method0("get_global_report_state")?;
+        if report.is_none() {
+            return Ok(());
+        }
+        let mut data = context.getattr("context")?;
+        if !data.is_instance_of::<pyo3::types::PyDict>() {
+            data = pyo3::types::PyDict::new(py).into_any();
+        }
+        m.call_method1(
+            "record_response_usage",
+            (
+                &report,
+                &data,
+                agent,
+                response,
+                model,
+                m.getattr("LLM_MODEL_KEY")?,
+            ),
+        )?;
+        let root = data.call_method1("get", ("parent_id",))?.is_none();
+        let reason = slf.borrow().settle(&report, root)?;
+        if let Some((kind, message)) = reason {
+            let error = match kind {
+                "pause" => "BudgetPausedError",
+                "reserve" => "SubagentBudgetReservedError",
+                _ => "BudgetExceededError",
+            };
+            return Err(PyErr::from_value(m.call_method1(error, (message,))?));
+        }
+        Ok(())
+    }
+
     #[new]
     fn new(
         max_budget_usd: Option<f64>,

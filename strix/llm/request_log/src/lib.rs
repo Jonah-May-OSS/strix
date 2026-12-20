@@ -57,8 +57,46 @@ macro_rules! request_method {
         }
     };
 }
-request_method!(get_response, false);
-request_method!(stream_response, true);
+request_method!(get_response, observe::Mode::LoggedResponse);
+request_method!(stream_response, observe::Mode::LoggedStream);
+request_method!(single_response, observe::Mode::Direct);
+request_method!(single_stream, observe::Mode::Replay);
+
+#[pyfunction]
+fn init_single(model: &Obj<'_>, inner: &Obj<'_>) -> PyResult<()> {
+    model.setattr("_inner", inner)
+}
+
+#[pyfunction]
+fn get_retry_advice<'p>(model: &Obj<'p>, request: &Obj<'p>) -> PyResult<Obj<'p>> {
+    model
+        .getattr("_inner")?
+        .call_method1("get_retry_advice", (request,))
+}
+
+fn single_model<'p>(m: &Bound<'p, PyModule>) -> PyResult<Obj<'p>> {
+    let py = m.py();
+    let model = m.getattr("Model")?;
+    let attrs = PyDict::new(py);
+    attrs.set_item("__module__", "strix.config.models")?;
+    attrs.set_item(
+        "__doc__",
+        "Expose a non-streaming gateway response as one completed SDK event.",
+    )?;
+    let bind = py.import("functools")?.getattr("partialmethod")?;
+    for (name, callback) in [
+        ("__init__", wrap_pyfunction!(init_single, m)?),
+        ("get_response", wrap_pyfunction!(single_response, m)?),
+        ("stream_response", wrap_pyfunction!(single_stream, m)?),
+        ("get_retry_advice", wrap_pyfunction!(get_retry_advice, m)?),
+        ("close", wrap_pyfunction!(close, m)?),
+    ] {
+        attrs.set_item(name, bind.call1((callback,))?)?;
+    }
+    model
+        .get_type()
+        .call1(("_NonStreamingModel", (&model,), attrs))
+}
 
 fn model_class<'p>(
     m: &Bound<'p, PyModule>,
@@ -167,6 +205,7 @@ fn request_log(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("_DEFAULT_CALL_CONTEXT", m.call_method0("LlmCallContext")?)?;
     m.add("CANCEL_REASON_PREFIX", "strix:")?;
     m.add("RequestLoggingModel", model_class(m, &diagnostics)?)?;
+    m.add("_NonStreamingModel", single_model(m)?)?;
     m.add(
         "__all__",
         PyList::new(

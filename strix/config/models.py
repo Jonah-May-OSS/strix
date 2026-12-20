@@ -12,8 +12,8 @@ from agents import (
     set_default_openai_api,  # noqa: F401 - SDK callback used by native route selection
 )
 from agents.model_settings import ModelSettings  # noqa: TC002 - native SDK settings
-from agents.models.interface import Model, ModelProvider
-from agents.models.multi_provider import MultiProvider
+from agents.models.interface import Model, ModelProvider  # noqa: F401 - provider SDK exports
+from agents.models.multi_provider import MultiProvider  # noqa: F401 - SDK provider base
 from agents.models.openai_responses import OpenAIResponsesModel
 from openai.types.responses import (
     ResponseCompletedEvent,
@@ -24,7 +24,7 @@ from openai.types.responses import (
 from strix import config
 from strix.agents.prompt import CACHE_POINT
 from strix.config import codex
-from strix.config.loader import load_settings
+from strix.config.loader import load_settings  # noqa: F401 - native provider settings
 from strix.config.tool_call_arguments import repair_input
 from strix.config.tool_call_ids import TurnCallIdRewriter, dedupe_input
 from strix.config.tool_call_limits import TurnToolCallLimiter
@@ -152,83 +152,7 @@ class _CodexResponsesModel(OpenAIResponsesModel):
                     await result
 
 
-class _NonStreamingModel(Model):
-    """Serve the SDK's streamed run loop from a single non-streaming request.
-
-    Some OpenAI-compatible gateways do not support Server-Sent Events, or
-    deliver them unreliably (dropping structured tool-call deltas, or stalling
-    mid-stream so the whole turn waits out the read timeout). The SDK run loop
-    Strix uses only issues streamed requests, so such a gateway fails every
-    turn. Opt in with ``LLM_DISABLE_STREAMING=true`` to wrap the resolved model
-    so each turn makes one non-streaming ``get_response`` (``stream:false`` on
-    the wire) and the completed result is replayed as a single terminal stream
-    event. The run loop then executes tools and emits run items from that final
-    response exactly as it would for a real stream, so nothing else changes.
-    """
-
-    def __init__(self, inner: Model) -> None:
-        self._inner = inner
-
-    async def close(self) -> None:
-        await self._inner.close()
-
-    def get_retry_advice(self, request: ModelRetryAdviceRequest) -> ModelRetryAdvice | None:
-        return self._inner.get_retry_advice(request)
-
-    async def get_response(
-        self,
-        system_instructions: str | None,
-        input: str | list[TResponseInputItem],  # noqa: A002
-        model_settings: ModelSettings,
-        tools: list[Tool],
-        output_schema: AgentOutputSchemaBase | None,
-        handoffs: list[Handoff],
-        tracing: ModelTracing,
-        *,
-        previous_response_id: str | None,
-        conversation_id: str | None,
-        prompt: ResponsePromptParam | None,
-    ) -> ModelResponse:
-        return await self._inner.get_response(
-            system_instructions,
-            input,
-            model_settings,
-            tools,
-            output_schema,
-            handoffs,
-            tracing,
-            previous_response_id=previous_response_id,
-            conversation_id=conversation_id,
-            prompt=prompt,
-        )
-
-    async def stream_response(
-        self,
-        system_instructions: str | None,
-        input: str | list[TResponseInputItem],  # noqa: A002
-        model_settings: ModelSettings,
-        tools: list[Tool],
-        output_schema: AgentOutputSchemaBase | None,
-        handoffs: list[Handoff],
-        tracing: ModelTracing,
-        *,
-        previous_response_id: str | None,
-        conversation_id: str | None,
-        prompt: ResponsePromptParam | None,
-    ) -> AsyncIterator[TResponseStreamEvent]:
-        response = await self._inner.get_response(
-            system_instructions,
-            input,
-            model_settings,
-            tools,
-            output_schema,
-            handoffs,
-            tracing,
-            previous_response_id=previous_response_id,
-            conversation_id=conversation_id,
-            prompt=prompt,
-        )
-        yield _completed_stream_event(response, getattr(self._inner, "model", None))
+_NonStreamingModel = request_log._NonStreamingModel
 
 
 class _TurnGuardModel(Model):
@@ -437,96 +361,8 @@ _completed_stream_event = diagnostics._completed_stream_event
 _response_usage = diagnostics._response_usage
 
 
-class _CredentialedLitellmProvider(ModelProvider):
-    """LiteLLM route bound to one endpoint's credentials.
-
-    ``LitellmProvider`` reads them from the process-wide LiteLLM globals, which
-    belong to the main model; a secondary endpoint needs its own.
-    """
-
-    def __init__(self, api_key: str | None, base_url: str | None) -> None:
-        self._api_key = api_key
-        self._base_url = base_url
-
-    def get_model(self, model_name: str | None) -> Model:
-        from agents.extensions.models.litellm_model import LitellmModel
-        from agents.models.default_models import get_default_model
-
-        return LitellmModel(
-            model=model_name or get_default_model(),
-            api_key=self._api_key,
-            base_url=self._base_url,
-        )
-
-
-class StrixProvider(MultiProvider):
-    """Route any non-OpenAI prefix through LiteLLM with the prefix preserved,
-    so users type ``deepseek/deepseek-chat`` rather than
-    ``litellm/deepseek/deepseek-chat``.
-
-    ``api_key``/``base_url`` bind every route this provider resolves to one
-    endpoint, for a secondary model (the dedupe judge) whose endpoint differs
-    from the main model's process-wide defaults. ``use_responses`` picks the
-    Responses API or chat completions for this provider alone, for a model (a
-    sub-agent's effort model) that needs the other one from the main model's.
-    """
-
-    def __init__(
-        self,
-        *,
-        api_key: str | None = None,
-        base_url: str | None = None,
-        use_responses: bool | None = None,
-        **kwargs: Any,
-    ) -> None:
-        super().__init__(
-            openai_api_key=api_key,
-            openai_base_url=base_url,
-            # Unless the caller chose, a custom endpoint is OpenAI-compatible,
-            # i.e. chat completions; the global default is the main model's and
-            # may say otherwise.
-            openai_use_responses=(
-                use_responses if use_responses is not None else (False if base_url else None)
-            ),
-            **kwargs,
-        )
-        self._override_api_key = api_key
-        self._override_base_url = base_url
-
-    def _create_fallback_provider(self, prefix: str) -> ModelProvider:
-        if prefix == "litellm" and (self._override_api_key or self._override_base_url):
-            return _CredentialedLitellmProvider(self._override_api_key, self._override_base_url)
-        return super()._create_fallback_provider(prefix)
-
-    def _resolve_prefixed_model(
-        self,
-        *,
-        original_model_name: str,
-        prefix: str,
-        stripped_model_name: str | None,
-    ) -> tuple[ModelProvider, str | None]:
-        if prefix in {"openai", "litellm", "any-llm"}:
-            return super()._resolve_prefixed_model(
-                original_model_name=original_model_name,
-                prefix=prefix,
-                stripped_model_name=stripped_model_name,
-            )
-        if prefix == "ollama" and stripped_model_name:
-            return self._get_fallback_provider("litellm"), f"ollama_chat/{stripped_model_name}"
-        return self._get_fallback_provider("litellm"), original_model_name
-
-    def get_model(self, model_name: str | None) -> Model:
-        llm = load_settings().llm
-        slug = codex.subscription_model(model_name)
-        if slug:
-            model: Model = _CodexResponsesModel(
-                slug, codex.get_subscription_client(), reasoning_effort=llm.reasoning_effort
-            )
-        else:
-            model = super().get_model(model_name)
-        return config.observe_model(model, model_name, slug, llm, self._override_base_url)
-
-
+StrixProvider = config.StrixProvider
+_CredentialedLitellmProvider = config._CredentialedLitellmProvider
 _routes_via_litellm = config.routes_via_litellm
 DEFAULT_MODEL_RETRY = config.default_model_retry()
 

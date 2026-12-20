@@ -66,6 +66,7 @@ members = [
     "core/paths",
     "utils/resource_paths",
     "utils/local_policy",
+    "config/codex",
     "config/loader",
     "config",
 ]

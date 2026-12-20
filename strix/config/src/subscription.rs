@@ -1,5 +1,5 @@
-//! Local subscription profile data and OAuth state. The Python SDK adapter
-//! owns transport, HTTP error handling and the async client.
+//! Local subscription profile data and OAuth state. The codex extension owns
+//! transport, HTTP error handling and the async client.
 use pyo3::{
     exceptions::PyValueError,
     prelude::*,

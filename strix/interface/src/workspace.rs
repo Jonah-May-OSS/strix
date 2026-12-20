@@ -242,6 +242,13 @@ fn read_workspace_files<'p>(
 pub(super) fn register(m: &Module<'_>) -> PyResult<()> {
     export!(
         m,
+        sanitize_name,
+        derive_repo_base_name,
+        derive_local_base_name,
+        assign_workspace_subdirs,
+        is_whitebox_scan,
+        collect_local_sources,
+        dedupe_local_targets,
         check_mountable_dir,
         _is_within,
         _workspace_file_dest,
@@ -280,4 +287,178 @@ fn destinations_must_be_single_line_and_stay_in_workspace() {
             "docs/a"
         );
     });
+}
+
+// Build filesystem labels without converting surrogate-escaped host paths to
+// UTF-8 first. Each disallowed code point maps to one dash.
+#[pyfunction]
+fn sanitize_name(name: &Obj<'_>) -> PyResult<String> {
+    let stripped = name.call_method0("strip")?;
+    let mut label = String::new();
+    for point in stripped.try_iter()? {
+        let c = point?.extract::<char>().unwrap_or('-');
+        label.push(
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '-'
+            },
+        );
+    }
+    if label.is_empty() {
+        label.push_str("target");
+    }
+    Ok(label)
+}
+
+#[pyfunction]
+fn derive_repo_base_name(repo_url: &Obj<'_>) -> PyResult<String> {
+    let url = repo_url.call_method1("removesuffix", ("/",))?;
+    let path = if url.contains(":")? && url.call_method1("startswith", ("git@",))?.is_truthy()? {
+        url.call_method1("partition", (":",))?.get_item(2)?
+    } else {
+        let path = url
+            .py()
+            .import("urllib.parse")?
+            .call_method1("urlparse", (&url,))?
+            .getattr("path")?;
+        if path.is_truthy()? {
+            path
+        } else {
+            url
+        }
+    };
+    let base = path
+        .call_method1("rpartition", ("/",))?
+        .get_item(2)?
+        .call_method1("removesuffix", (".git",))?;
+    if base.is_truthy()? {
+        sanitize_name(&base)
+    } else {
+        Ok("repository".into())
+    }
+}
+
+#[pyfunction]
+fn derive_local_base_name(path_str: &Obj<'_>) -> PyResult<String> {
+    let py = path_str.py();
+    let path = py.import("pathlib")?.call_method1("Path", (path_str,))?;
+    let resolved = match path.call_method0("resolve") {
+        Err(e)
+            if e.is_instance_of::<PyOSError>(py)
+                || e.is_instance_of::<pyo3::exceptions::PyRuntimeError>(py) =>
+        {
+            path
+        }
+        other => other?,
+    };
+    let name = resolved.getattr("name")?;
+    if name.is_truthy()? {
+        sanitize_name(&name)
+    } else {
+        Ok("workspace".into())
+    }
+}
+
+#[pyfunction]
+fn assign_workspace_subdirs(targets_info: &Obj<'_>) -> PyResult<()> {
+    let mut counts = HashMap::<String, usize>::new();
+    for item in targets_info.try_iter()? {
+        let item = item?;
+        let details = item.get_item("details")?;
+        let kind = item.get_item("type")?;
+        let name = if kind.eq("repository")? {
+            derive_repo_base_name(&details.get_item("target_repo")?)?
+        } else if kind.eq("local_code")? {
+            derive_local_base_name(&details.call_method1("get", ("target_path", "local"))?)?
+        } else {
+            continue;
+        };
+        let count = counts.entry(name.clone()).or_default();
+        *count += 1;
+        let label = if *count == 1 {
+            name
+        } else {
+            format!("{name}-{count}")
+        };
+        details.set_item("workspace_subdir", label)?;
+    }
+    Ok(())
+}
+
+#[pyfunction]
+fn is_whitebox_scan(targets_info: &Obj<'_>) -> PyResult<bool> {
+    if !targets_info.is_truthy()? {
+        return Ok(false);
+    }
+    for item in targets_info.try_iter()? {
+        if get(&item?, "type")?.eq("local_code")? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+#[pyfunction]
+fn collect_local_sources<'p>(targets_info: &Obj<'p>) -> PyResult<Bound<'p, PyList>> {
+    let py = targets_info.py();
+    let result = PyList::empty(py);
+    for item in targets_info.try_iter()? {
+        let item = item?;
+        let details = item.get_item("details")?;
+        let kind = item.get_item("type")?;
+        let local = kind.eq("local_code")?;
+        let field = if local {
+            "target_path"
+        } else if kind.eq("repository")? {
+            "cloned_repo_path"
+        } else {
+            continue;
+        };
+        if !details.contains(field)? {
+            continue;
+        }
+        let row = kw!(py,"source_path"=>details.get_item(field)?,"workspace_subdir"=>get(&details,"workspace_subdir")?,"protect_metadata"=>local);
+        if local {
+            row.set_item("read_only", get(&details, "read_only")?.is_truthy()?)?;
+        }
+        result.append(row)?;
+    }
+    Ok(result)
+}
+
+#[pyfunction]
+fn dedupe_local_targets<'p>(targets_info: &Obj<'p>) -> PyResult<Bound<'p, PyList>> {
+    let seen = pyo3::types::PySet::empty(targets_info.py())?;
+    let result = PyList::empty(targets_info.py());
+    for item in targets_info.try_iter()? {
+        let item = item?;
+        let details = get(&item, "details")?;
+        if get(&item, "type")?.eq("local_code")? && details.is_truthy()? {
+            let path = get(&details, "target_path")?;
+            if path.is_truthy()? {
+                if seen.contains(&path)? {
+                    continue;
+                }
+                seen.add(path)?;
+            }
+        }
+        result.append(item)?;
+    }
+    Ok(result)
+}
+
+#[test]
+fn labels_do_not_leak_parent_paths_or_repository_suffixes() -> PyResult<()> {
+    Python::attach(|py| {
+        for (source, label) in [
+            ("git@example:private/name.git", "name"),
+            ("https://example/a/b.git/", "b"),
+            ("repo.git.git", "repo.git"),
+            ("proj é.git", "proj--"),
+        ] {
+            assert_eq!(derive_repo_base_name(&PyString::new(py, source))?, label);
+        }
+        Ok(())
+    })
 }
