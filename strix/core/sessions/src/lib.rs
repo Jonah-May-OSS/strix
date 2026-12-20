@@ -49,42 +49,17 @@ fn locked_connection(py: Python<'_>, session: Object) -> PyResult<Connection> {
     Ok(Connection { stack, session })
 }
 
-// An acquire can finish immediately before cancellation reaches our Rust
-// continuation. Check the actual task result before releasing ownership.
-struct WriteLock {
-    lock: Object,
-    acquire: Object,
-}
-impl Drop for WriteLock {
-    fn drop(&mut self) {
-        Python::attach(|py| {
-            let task = self.acquire.bind(py);
-            if task
-                .call_method0("result")
-                .and_then(|v| v.is_truthy())
-                .unwrap_or(false)
-            {
-                let _ = self.lock.bind(py).call_method0("release");
-            }
-        });
-    }
-}
+#[path = "../../../async_lock.rs"]
+mod async_lock;
+use async_lock::WriteLock;
 
 async fn write_lock(session: &Object) -> PyResult<WriteLock> {
-    let guard = Python::attach(|py| -> PyResult<_> {
-        let lock = py
-            .import("strix.storage")?
-            .call_method1("session_write_lock", (session,))?;
-        let acquire = py
-            .import("asyncio")?
-            .call_method1("ensure_future", (lock.call_method0("acquire")?,))?;
-        Ok(WriteLock {
-            lock: lock.unbind(),
-            acquire: acquire.unbind(),
-        })
+    let lock = Python::attach(|py| {
+        py.import("strix.storage")?
+            .call_method1("session_write_lock", (session,))
+            .map(Bound::unbind)
     })?;
-    wait(Python::attach(|py| guard.acquire.clone_ref(py))).await?;
-    Ok(guard)
+    async_lock::acquire(lock).await
 }
 
 async fn call(session: &Object, name: &str, items: Option<&Object>) -> PyResult<Object> {

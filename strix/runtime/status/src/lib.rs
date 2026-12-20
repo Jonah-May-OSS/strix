@@ -2,6 +2,7 @@
 #[path = "../../../await_sdk.rs"]
 mod await_sdk;
 mod cleanup;
+mod registry;
 use pyo3::{
     prelude::*,
     types::{PyList, PyString},
@@ -10,6 +11,8 @@ use pyo3::{
 #[pymodule(gil_used = true)]
 fn status(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
+    registry::register(m)?;
+    m.add_function(wrap_pyfunction!(cleanup::stop_container, m)?)?;
     m.add_function(wrap_pyfunction!(cleanup::cleanup, m)?)?;
     m.add_function(wrap_pyfunction!(cleanup::discard_session, m)?)?;
     m.add_function(wrap_pyfunction!(cleanup::discard_when_created, m)?)?;

@@ -198,6 +198,8 @@ hiddenimports = [
     'strix.tools.agents_graph.tools',
     'strix.tools.finish.tool',
     'strix.tools.notes.tools',
+    'strix.tools._record_tool',
+    'strix.tools.test_objects',
     'strix.tools.proxy._calls',
     'strix.tools.proxy.tools',
     'strix.tools.python.tool',

@@ -275,10 +275,132 @@ fn configured_dirs<'p>(
     Ok(dirs.to_tuple())
 }
 
+// Read the public catalog state at call time. Profiles can replace
+// directory lists or invalidate the metadata cache without a module reload.
+fn catalog(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
+    py.import("strix.skills")
+}
+
+/// Register a directory ahead of the built-in Markdown catalog. The most
+/// recently registered directory takes precedence. Priority directories are
+/// grouped with the operator's own documents when listing the catalog.
+#[pyfunction(signature=(path,*,priority=false))]
+fn register_skill_dir(path: &Obj<'_>, priority: bool) -> PyResult<()> {
+    let m = catalog(path.py())?;
+    register_dir(
+        path,
+        m.getattr("_EXTRA_SKILL_DIRS")?.cast()?,
+        m.getattr("_PRIORITY_SKILL_DIRS")?.cast()?,
+        priority,
+    )
+}
+
+#[pyfunction]
+fn registered_skill_dirs(py: Python<'_>) -> PyResult<Bound<'_, pyo3::types::PyTuple>> {
+    let roots = catalog(py)?
+        .getattr("_EXTRA_SKILL_DIRS")?
+        .cast_into::<PyList>()?;
+    let copy = roots.get_slice(0, roots.len());
+    copy.reverse()?;
+    Ok(copy.to_tuple())
+}
+
+#[pyfunction]
+fn env_skill_dirs(py: Python<'_>) -> PyResult<Bound<'_, pyo3::types::PyTuple>> {
+    configured_dirs(
+        py,
+        &catalog(py)?
+            .getattr("SKILLS_DIR_ENV")?
+            .extract::<String>()?,
+    )
+}
+
+/// Return existing directories in priority order with packaged files last.
+#[pyfunction]
+fn skill_search_dirs(py: Python<'_>) -> PyResult<Bound<'_, pyo3::types::PyTuple>> {
+    let m = catalog(py)?;
+    search_dirs(
+        &m.call_method0("registered_skill_dirs")?,
+        &m.call_method0("env_skill_dirs")?,
+        &m.call_method1("get_strix_resource_path", ("skills",))?,
+    )
+}
+
+#[pyfunction]
+fn _document_index(py: Python<'_>) -> PyResult<Dict<'_>> {
+    let m = catalog(py)?;
+    index_documents(
+        &m.call_method0("skill_search_dirs")?,
+        &m.getattr("_INTERNAL_SKILL_CATEGORIES")?,
+    )
+}
+
+#[pyfunction]
+fn get_all_skill_names(py: Python<'_>) -> PyResult<Bound<'_, PySet>> {
+    document_names(catalog(py)?.call_method0("_document_index")?.cast()?)
+}
+
+#[pyfunction]
+fn get_available_skills(py: Python<'_>) -> PyResult<Dict<'_>> {
+    let m = catalog(py)?;
+    let priority = m
+        .getattr("_PRIORITY_SKILL_DIRS")?
+        .call_method1("union", (m.call_method0("env_skill_dirs")?,))?;
+    catalog_rows(
+        m.call_method0("_document_index")?.cast()?,
+        &priority,
+        m.getattr("_SKILL_METADATA_CACHE")?.cast()?,
+    )
+}
+
+/// Return a diagnostic for unknown names or requests above the given limit.
+#[pyfunction(signature=(skill_list,max_skills=Some(5)))]
+fn validate_requested_skills(
+    skill_list: &Bound<'_, PyList>,
+    max_skills: Option<i64>,
+) -> PyResult<Option<String>> {
+    validate_requested(
+        skill_list,
+        max_skills,
+        &catalog(skill_list.py())?.getattr("_document_index")?,
+    )
+}
+
+/// Do not disclose custom document names in usage telemetry.
+#[pyfunction]
+fn _track_skill_loaded(skill_name: &str, file_path: &Obj<'_>) -> PyResult<()> {
+    let m = catalog(file_path.py())?;
+    let builtin = m.call_method1("get_strix_resource_path", ("skills",))?;
+    let label = if file_path
+        .call_method1("is_relative_to", (builtin,))?
+        .is_truthy()?
+    {
+        skill_name
+    } else {
+        "custom"
+    };
+    m.getattr("_LOADED_SKILLS")?.cast::<PySet>()?.add(label)
+}
+
+#[pyfunction]
+fn get_loaded_skill_names(py: Python<'_>) -> PyResult<Bound<'_, PyList>> {
+    sorted(catalog(py)?.getattr("_LOADED_SKILLS")?)
+}
+
 pub(super) fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = parent.py();
     let m = PyModule::new(py, "strix.config.documents")?;
     m.setattr("__package__", "strix.config")?;
+    m.add_function(wrap_pyfunction!(register_skill_dir, &m)?)?;
+    m.add_function(wrap_pyfunction!(registered_skill_dirs, &m)?)?;
+    m.add_function(wrap_pyfunction!(env_skill_dirs, &m)?)?;
+    m.add_function(wrap_pyfunction!(skill_search_dirs, &m)?)?;
+    m.add_function(wrap_pyfunction!(_document_index, &m)?)?;
+    m.add_function(wrap_pyfunction!(get_all_skill_names, &m)?)?;
+    m.add_function(wrap_pyfunction!(get_available_skills, &m)?)?;
+    m.add_function(wrap_pyfunction!(validate_requested_skills, &m)?)?;
+    m.add_function(wrap_pyfunction!(_track_skill_loaded, &m)?)?;
+    m.add_function(wrap_pyfunction!(get_loaded_skill_names, &m)?)?;
     m.add_function(wrap_pyfunction!(configured_dirs, &m)?)?;
     m.add_function(wrap_pyfunction!(register_dir, &m)?)?;
     m.add_function(wrap_pyfunction!(search_dirs, &m)?)?;

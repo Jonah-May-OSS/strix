@@ -13,10 +13,14 @@ mod approval;
 mod approval_judge;
 mod approval_queue;
 mod approval_review;
+#[path = "../../async_lock.rs"]
+mod async_lock;
 #[path = "../../await_sdk.rs"]
 mod await_sdk;
 mod budget_state;
+mod documents;
 mod images;
+mod inventory;
 mod ledger;
 mod mirror;
 mod notes;
@@ -188,6 +192,7 @@ fn storage(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<budget_state::BudgetState>()?;
     m.add_function(wrap_pyfunction!(approval_judge::judge_approval, m)?)?;
     m.add_function(wrap_pyfunction!(approval_judge::evaluate_approval, m)?)?;
+    m.add_function(wrap_pyfunction!(documents::validate_document, m)?)?;
     m.add_function(wrap_pyfunction!(review_lifecycle::review_context, m)?)?;
     m.add_function(wrap_pyfunction!(review_lifecycle::review_arguments, m)?)?;
     m.add_class::<approval_queue::ApprovalQueue>()?;

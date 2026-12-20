@@ -30,6 +30,7 @@ members = [
     "core/sessions",
     "tools/output_store",
     "tools/notes",
+    "tools/test_objects",
     "tools/todo",
     "tools/coverage",
     "config/settings",

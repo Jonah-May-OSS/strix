@@ -2,6 +2,8 @@
 #[path = "../../../shared/api.rs"]
 mod api;
 use api::*;
+#[path = "../../../../async_lock.rs"]
+mod async_lock;
 #[path = "../../../../await_sdk.rs"]
 mod await_sdk;
 mod display;

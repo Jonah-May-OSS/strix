@@ -287,6 +287,69 @@ impl DisplayFrames {
         })
     }
 
+    async fn _send(slf: Py<Self>, message: Py<PyAny>) -> PyResult<()> {
+        let op = Python::attach(|py| {
+            let raw = slf.call_method1(py, "_encode", (message,))?;
+            slf.call_method1(py, "_send_raw", (raw,))
+        })?;
+        wait(op).await?;
+        Ok(())
+    }
+
+    async fn _send_raw(slf: Py<Self>, raw: Py<PyBytes>) -> PyResult<()> {
+        let (connection, frame, lock) = Python::attach(|py| -> PyResult<_> {
+            let connection = slf.call_method0(py, "_connected_socket")?;
+            let frame = server(py)?.call_method1("frame", (raw,))?.unbind();
+            Ok((connection, frame, slf.getattr(py, "_write_lock")?))
+        })?;
+        let _guard = crate::async_lock::acquire(lock).await?;
+        let send = Python::attach(|py| {
+            py.import("asyncio")?
+                .call_method0("get_running_loop")?
+                .call_method1("sock_sendall", (connection, frame))
+                .map(Bound::unbind)
+        })?;
+        wait(send).await?;
+        Ok(())
+    }
+
+    async fn _flush_updates(slf: Py<Self>) -> PyResult<()> {
+        let lock = Python::attach(|py| slf.getattr(py, "_sync_lock"))?;
+        let _guard = crate::async_lock::acquire(lock).await?;
+        wait(Python::attach(|py| {
+            slf.call_method0(py, "_send_state_if_changed")
+        })?)
+        .await?;
+        let names = Python::attach(|py| {
+            server(py)?
+                .getattr("_COLLECTIONS")?
+                .extract::<Vec<String>>()
+        })?;
+        for name in names {
+            wait(Python::attach(|py| {
+                slf.call_method1(py, "_send_collection_if_changed", (name,))
+            })?)
+            .await?;
+        }
+        Ok(())
+    }
+
+    async fn _resync_collection(slf: Py<Self>, name: String) -> PyResult<()> {
+        let lock = Python::attach(|py| slf.getattr(py, "_sync_lock"))?;
+        let _guard = crate::async_lock::acquire(lock).await?;
+        let op = Python::attach(|py| {
+            slf.bind(py)
+                .call_method(
+                    "_send_collection_if_changed",
+                    (name,),
+                    Some(&kw!(py,"resync"=>true)),
+                )
+                .map(Bound::unbind)
+        })?;
+        wait(op).await?;
+        Ok(())
+    }
+
     async fn _send_state_if_changed(slf: Py<Self>) -> PyResult<()> {
         let update = Python::attach(|py| -> PyResult<_> {
             let owner = slf.bind(py);

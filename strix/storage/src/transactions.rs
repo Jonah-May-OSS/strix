@@ -126,8 +126,80 @@ impl RecordMirror {
         })
     }
 
+    fn read_document<'p>(
+        &self,
+        py: Python<'p>,
+        identity: &str,
+    ) -> PyResult<Option<(String, Bound<'p, PyList>)>> {
+        self.locked(py, |rows| documents::read(rows, identity))
+    }
+
+    fn replace_document(
+        &self,
+        py: Python<'_>,
+        identity: &str,
+        body: &str,
+        author: Option<&str>,
+    ) -> PyResult<usize> {
+        self.locked(py, |rows| {
+            let count = documents::replace(rows, identity, body, author)?;
+            self.persist(rows)?;
+            Ok(count)
+        })
+    }
+
+    fn append_amendment(
+        &self,
+        py: Python<'_>,
+        identity: &str,
+        body: &str,
+        author: Option<&str>,
+    ) -> PyResult<(usize, Option<String>)> {
+        self.locked(py, |rows| {
+            let result = documents::append(rows, identity, body, author)?;
+            if result.1.is_none() {
+                self.persist(rows)?;
+            }
+            Ok(result)
+        })
+    }
+
     fn flush(&self, py: Python<'_>) -> PyResult<()> {
         self.locked(py, |records| self.persist(records))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature=(identifier,kind,source,agent_id,agent_name,details))]
+    fn record_object(
+        &self,
+        py: Python<'_>,
+        identifier: &str,
+        kind: &str,
+        source: &str,
+        agent_id: Option<&str>,
+        agent_name: Option<&str>,
+        details: &Obj<'_>,
+    ) -> PyResult<bool> {
+        let id = inventory::strip(identifier);
+        if !inventory::valid(id, source) {
+            return Ok(false);
+        }
+        self.locked(py, |rows| {
+            if !rows.contains(id)? {
+                let row = inventory::entry(py, kind, source, agent_id, agent_name, details)?;
+                rows.set_item(id, &row)?;
+                self.persist(rows)?;
+                if let Some(path) = self.path() {
+                    inventory::export(&path, id, &row, self.logger.bind(py))?;
+                }
+            }
+            Ok(true)
+        })
+    }
+
+    fn matching_test_objects<'p>(&self, py: Python<'p>, text: &str) -> PyResult<Bound<'p, PyList>> {
+        let items = self.locked(py, |rows| Ok(rows.items()))?;
+        inventory::matches(&items, text)
     }
 
     #[allow(clippy::too_many_arguments)]

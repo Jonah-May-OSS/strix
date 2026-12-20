@@ -14,11 +14,6 @@ from agents.model_settings import ModelSettings  # noqa: TC002 - native SDK sett
 from agents.models.interface import Model, ModelProvider  # noqa: F401 - provider SDK exports
 from agents.models.multi_provider import MultiProvider  # noqa: F401 - SDK provider base
 from agents.models.openai_responses import OpenAIResponsesModel
-from openai.types.responses import (
-    ResponseCompletedEvent,
-    ResponseOutputItemAddedEvent,
-    ResponseOutputItemDoneEvent,
-)
 
 from strix import config
 from strix.agents.prompt import CACHE_POINT
@@ -26,7 +21,7 @@ from strix.config import codex
 from strix.config.loader import load_settings  # noqa: F401 - native provider settings
 from strix.config.tool_call_arguments import repair_input
 from strix.config.tool_call_ids import TurnCallIdRewriter, dedupe_input
-from strix.config.tool_call_limits import TurnToolCallLimiter
+from strix.config.tool_call_limits import ResponseLimits, guard_event
 from strix.llm import context_budget, request_log
 from strix.llm.provider_errors import classify_provider_failure  # noqa: F401 - native quota policy
 from strix.telemetry import diagnostics
@@ -119,7 +114,7 @@ class _CodexResponsesModel(OpenAIResponsesModel):
 _NonStreamingModel = request_log._NonStreamingModel
 
 
-class _TurnGuardModel(Model):
+class _TurnGuardModel(ResponseLimits, Model):
     """Keep one turn from corrupting the conversation or running away.
 
     Tool-call ids: providers that number calls per turn (``exec_command:0``,
@@ -145,32 +140,6 @@ class _TurnGuardModel(Model):
     ``LLM_STREAM_FIRST_EVENT_TIMEOUT`` and ``LLM_STREAM_TOTAL_TIMEOUT`` bound
     the first event and the whole stream.
     """
-
-    def __init__(
-        self,
-        inner: Model,
-        *,
-        max_tool_calls_per_turn: int = 0,
-        stream_idle_timeout: float | None = None,
-        first_event_timeout: float | None = None,
-        total_timeout: float | None = None,
-    ) -> None:
-        self._inner = inner
-        self._max_tool_calls_per_turn = max_tool_calls_per_turn
-        self._stream_idle_timeout = stream_idle_timeout
-        self._first_event_timeout = first_event_timeout
-        self._total_timeout = total_timeout
-
-    def _limiter(self) -> TurnToolCallLimiter:
-        return TurnToolCallLimiter(self._max_tool_calls_per_turn)
-
-    def _log_dropped(self, limiter: TurnToolCallLimiter) -> None:
-        if limiter.dropped:
-            logger.warning(
-                "dropped %d tool call(s) past the per-response limit of %d",
-                limiter.dropped,
-                self._max_tool_calls_per_turn,
-            )
 
     async def close(self) -> None:
         await self._inner.close()
@@ -301,26 +270,7 @@ async def _with_timeouts(
         yield event
 
 
-def _guard_event(
-    event: TResponseStreamEvent, rewriter: TurnCallIdRewriter, limiter: TurnToolCallLimiter
-) -> TResponseStreamEvent | None:
-    if isinstance(event, ResponseOutputItemAddedEvent | ResponseOutputItemDoneEvent):
-        rewritten = rewriter.rewrite_item(event.item, event.output_index)
-        if not limiter.allow(rewritten):
-            return None
-        if rewritten is not event.item:
-            return event.model_copy(update={"item": rewritten})
-        return event
-    if isinstance(event, ResponseCompletedEvent):
-        original = list(event.response.output)
-        output = limiter.filter_items(rewriter.rewrite_items(original))
-        if output != original:
-            return event.model_copy(
-                update={"response": event.response.model_copy(update={"output": output})}
-            )
-    return event
-
-
+_guard_event = guard_event
 _completed_stream_event = diagnostics._completed_stream_event
 _response_usage = diagnostics._response_usage
 

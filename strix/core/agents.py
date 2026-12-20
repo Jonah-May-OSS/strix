@@ -78,20 +78,10 @@ class AgentCoordinator(storage.BudgetState):
         self._extend_budget: Callable[[], None] | None = None
         self._set_budget_limit: Callable[[float | None], None] | None = None
 
-    def set_snapshot_path(self, path: Path) -> None:
-        self._snapshot_path = path
-
-    def mark_shutting_down(self) -> None:
-        self.is_shutting_down = True
-        if self.action_approvals is not None:
-            self.action_approvals.block_pending()
-
     async def trigger_budget_stop(self) -> None:
         """Signal a scan-wide budget stop and wake every parked agent so it exits."""
         async with self._lock:
-            self._budget_stopped = True
-            for runtime in self.runtimes.values():
-                runtime.wake.set()
+            self._stop_budget_locked()
 
     async def pause_for_budget(self, agent_id: str) -> None:
         async with self._lock:
@@ -105,9 +95,8 @@ class AgentCoordinator(storage.BudgetState):
         meantime, so the stop is not overwritten.
         """
         async with self._lock:
-            if self.statuses.get(agent_id) != "running":
+            if not self._park_budget_locked(agent_id):
                 return False
-            self._set_status_locked(agent_id, "budget_paused")
         logger.info("agent.status %s=budget_paused", agent_id)
         await self._maybe_snapshot()
         return True
@@ -119,14 +108,7 @@ class AgentCoordinator(storage.BudgetState):
         agent parks before its next call. Returns the ``resume_epoch`` to wait on.
         """
         async with self._lock:
-            first = self._pause_reason is None
-            self._budget_paused = True
-            self._operator_paused = True
-            self._pause_reason = reason
-            self._pause_detail = detail
-            epoch = self._resume_epoch
-            if self.statuses.get(agent_id) == "running":
-                self._set_status_locked(agent_id, "budget_paused")
+            first, epoch = self._hold_provider_locked(agent_id, reason, detail)
         if first:
             logger.warning("scan paused: the LLM provider rejected a call (%s): %s", reason, detail)
         await self._maybe_snapshot()
@@ -168,9 +150,7 @@ class AgentCoordinator(storage.BudgetState):
         lands; nothing is cancelled.
         """
         async with self._lock:
-            self._budget_paused = True
-            self._operator_paused = True
-            self._operator_hold = True
+            self._hold_budget_locked()
         logger.info("scan paused by the operator")
         await self._maybe_snapshot()
 
@@ -265,12 +245,7 @@ class AgentCoordinator(storage.BudgetState):
 
     async def claim_reserve_notification(self) -> str | None:
         async with self._lock:
-            if self._reserve_stopped:
-                return None
-            self._reserve_stopped = True
-            for runtime in self.runtimes.values():
-                runtime.wake.set()
-            return next((aid for aid, parent in self.parent_of.items() if parent is None), None)
+            return self._reserve_locked()
 
     async def register(
         self,
@@ -626,12 +601,6 @@ class AgentCoordinator(storage.BudgetState):
         async with self._lock:
             return storage.status_rows(self, agent_id, ACTIVE_STATUSES)
 
-    async def graph_snapshot(
-        self,
-    ) -> tuple[dict[str, str | None], dict[str, Status], dict[str, str], dict[str, str]]:
-        async with self._lock:
-            return storage.graph_snapshot(self)
-
     def _message_to_session_item(self, message: dict[str, Any]) -> TResponseInputItem:
         sender = str(message.get("from", "unknown"))
         content = str(message.get("content", ""))
@@ -660,10 +629,6 @@ class AgentCoordinator(storage.BudgetState):
             queue.extend(child for child, parent in self.parent_of.items() if parent == aid)
         return order
 
-    async def snapshot(self) -> dict[str, Any]:
-        async with self._lock:
-            return storage.run_snapshot(self)
-
     async def restore(self, snap: dict[str, Any]) -> None:
         async with self._lock:
             mailboxes = storage.restore_snapshot(self, snap)
@@ -671,16 +636,6 @@ class AgentCoordinator(storage.BudgetState):
                 self.runtimes.setdefault(aid, AgentRuntime()).mailbox = messages
             for aid in self.statuses:
                 self.runtimes.setdefault(aid, AgentRuntime())
-
-    async def _maybe_snapshot(self) -> None:
-        path = self._snapshot_path
-        if path is None:
-            return
-        try:
-            data = await self.snapshot()
-            storage.save_records(path, data)
-        except Exception:
-            logger.exception("coordinator snapshot to %s failed", path)
 
 
 def coordinator_from_context(ctx: dict[str, Any]) -> AgentCoordinator | None:
