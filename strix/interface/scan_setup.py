@@ -14,13 +14,12 @@ from typing import TYPE_CHECKING, Any
 
 from strix.config import load_settings
 from strix.core.paths import run_dir_for  # noqa: F401 - native run record location
-from strix.interface import display
+from strix.interface import display, environment
 from strix.interface.utils import (
     assign_workspace_subdirs,
     clone_repository,
     collect_local_sources,
     dedupe_local_targets,
-    derive_local_base_name,
     generate_run_name,
     infer_target_type,
     read_target_list_file,
@@ -52,6 +51,7 @@ ModelConnectionError = display.ModelConnectionError
 check_header_safe_credentials = display.check_header_safe_credentials
 telemetry_start = display.telemetry_start
 _persist_run_record = display._persist_run_record
+attach_workspace_mount = environment.attach_workspace_mount
 
 
 preflight_model_connection = display.preflight_model_connection
@@ -158,26 +158,3 @@ def prepare_run(args: argparse.Namespace) -> None:
 
     attach_workspace_mount(args)
     _persist_run_record(args)
-
-
-def attach_workspace_mount(args: argparse.Namespace) -> None:
-    """Expose ``args.workspace_mount`` to the sandbox without making it a target.
-
-    A workspace mount is a directory the agent works in, not something to test:
-    it stays out of ``targets_info``, so it carries no authorized scope, and it
-    is attached after diff-scope resolution so it contributes no diff context.
-    The instruction is the only source of truth for what to do with it.
-    """
-    mount = getattr(args, "workspace_mount", None)
-    if not mount:
-        return
-    args.workspace_subdir = derive_local_base_name(mount)
-    local_sources = list(getattr(args, "local_sources", None) or [])
-    local_sources.append(
-        {
-            "source_path": mount,
-            "workspace_subdir": args.workspace_subdir,
-            "protect_metadata": True,
-        }
-    )
-    args.local_sources = local_sources

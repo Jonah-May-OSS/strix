@@ -231,6 +231,19 @@ impl RuntimeDisplay {
         slf.setattr("server", m.call_method1("TuiBackendServer", (controller,))?)
     }
 
+    fn init_run_state(slf: &Bound<'_, Self>) -> PyResult<()> {
+        let py = slf.py();
+        let display = runtime(py)?.getattr("display")?;
+        let config = display.call_method(
+            "report_config",
+            (slf.getattr("args")?,),
+            Some(&kw!(py,"tui"=>true)),
+        )?;
+        slf.setattr("scan_config", config)?;
+        slf.call_method0("_hydrate_report")?;
+        Ok(())
+    }
+
     #[staticmethod]
     async fn _wait_terminal(process: Py<PyAny>) -> PyResult<()> {
         let op = Python::attach(|py| {

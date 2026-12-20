@@ -188,6 +188,27 @@ fn mirror_api_key_to_provider_env(model_name: Option<&str>, api_key: &Obj<'_>) -
     )
 }
 
+/// Resolve through the public model module so application overrides and
+/// secondary models use the same route selection as the default client.
+#[pyfunction]
+fn provider_for_model<'p>(model_name: &Obj<'p>, settings: &Obj<'p>) -> PyResult<Obj<'p>> {
+    let py = model_name.py();
+    let m = py.import("strix.config.models")?;
+    let api = m.call_method1("resolve_api_type", (model_name, settings))?;
+    let options = PyDict::new(py);
+    options.set_item("use_responses", api.eq("responses")?)?;
+    m.call_method("StrixProvider", (), Some(&options))
+}
+
+#[pyfunction]
+fn configure_cost_callbacks(py: Python<'_>) -> PyResult<()> {
+    let m = py.import("strix.config.models")?;
+    configure_litellm_compatibility(
+        &m.getattr("_register_litellm_cost_callback")?,
+        &m.getattr("_install_openrouter_stream_cost_capture")?,
+    )
+}
+
 #[pyfunction]
 fn configure_sdk_api_route(model_name: &str, settings: &Obj<'_>) -> PyResult<()> {
     let m = settings.py().import("strix.config.models")?;
@@ -353,6 +374,8 @@ fn reasoning_extension_keeps_custom_fields_without_aliasing() -> PyResult<()> {
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(mirror_api_key_to_provider_env, m)?)?;
+    m.add_function(wrap_pyfunction!(provider_for_model, m)?)?;
+    m.add_function(wrap_pyfunction!(configure_cost_callbacks, m)?)?;
     m.add_function(wrap_pyfunction!(configure_sdk_api_route, m)?)?;
     m.add_function(wrap_pyfunction!(configure_sdk_model_defaults, m)?)?;
     m.add_function(wrap_pyfunction!(configure_attribution, m)?)?;

@@ -24,6 +24,7 @@ members = [
     ".",
     "storage",
     "core/action_approval_files",
+    "core/action_approvals",
     "tools/_record_tool",
     "tools/reporting",
     "tools/finish",

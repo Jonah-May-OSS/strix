@@ -59,7 +59,7 @@ if TYPE_CHECKING:
     from agents.items import ModelResponse, TResponseStreamEvent
     from openai import AsyncOpenAI
 
-    from strix.config.settings import ReasoningEffort, Settings
+    from strix.config.settings import ReasoningEffort
 
 
 logger = logging.getLogger(__name__)
@@ -200,15 +200,8 @@ configure_sdk_api_route = config.configure_sdk_api_route
 _mirror_api_key_to_provider_env = config.mirror_api_key_to_provider_env
 
 
-def provider_for_model(model_name: str, settings: Settings) -> StrixProvider:
-    """Provider for a second model, which may need the other API from the main model's."""
-    return StrixProvider(use_responses=resolve_api_type(model_name, settings) == "responses")
-
-
-def _configure_litellm_compatibility() -> None:
-    config.configure_litellm_compatibility(
-        _register_litellm_cost_callback, _install_openrouter_stream_cost_capture
-    )
+provider_for_model = config.provider_for_model
+_configure_litellm_compatibility = config.configure_cost_callbacks
 
 
 # Agent ids are 8 hex characters and can repeat across runs; the session id

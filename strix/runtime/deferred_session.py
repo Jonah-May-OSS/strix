@@ -2,13 +2,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from agents.sandbox.session.manager import Instrumentation
+from agents.sandbox.session.manager import Instrumentation  # noqa: F401 - native pending state
 from agents.sandbox.session.sandbox_session import SandboxSession
 from agents.sandbox.session.sandbox_session_state import SandboxSessionState
-from agents.sandbox.snapshot import NoopSnapshot
+from agents.sandbox.snapshot import NoopSnapshot  # noqa: F401 - native pending state
 
 from strix.runtime.status import DeferredResources, DeferredSandboxClient
 
@@ -19,6 +18,7 @@ __all__ = ["DeferredSandboxClient", "DeferredSandboxSession"]
 if TYPE_CHECKING:
     import io
     from collections.abc import Sequence
+    from pathlib import Path
 
     from agents.sandbox.entries import BaseEntry
     from agents.sandbox.manifest import Manifest
@@ -42,18 +42,7 @@ class DeferredSandboxSession(DeferredResources, SandboxSession):
         manifest: Manifest,
         exposed_ports: tuple[int, ...] = (),
     ) -> None:
-        self._bring_up = bring_up
-        self._pending_state: SandboxSessionState = _PendingSessionState(
-            snapshot=NoopSnapshot(id="pending"),
-            manifest=manifest,
-            exposed_ports=exposed_ports,
-        )
-        self._pending_limits: Any = None
-        self._pending_archive_limits: Any = None
-        self._resolved: BaseSandboxSession | None = None
-        self._client: Any = None
-        self._instrumentation: Instrumentation = Instrumentation()
-        self._seq = 0
+        self._init_pending(bring_up, manifest, exposed_ports)
 
     async def resolve(self) -> BaseSandboxSession:
         if self._resolved is not None:
@@ -61,32 +50,6 @@ class DeferredSandboxSession(DeferredResources, SandboxSession):
         client, session = await asyncio.shield(self._bring_up)
         self._adopt(client, session)
         return session
-
-    def _adopt(self, client: Any, session: BaseSandboxSession) -> None:
-        if self._resolved is not None:
-            return
-        self._client = client
-        self._resolved = session
-        self._inner = session
-        self._apply_pending_limits(session)
-
-    def _manifest_base_dir(self) -> Path:
-        if self._resolved is None:
-            return Path.cwd()
-        return self._resolved._manifest_base_dir()
-
-    def normalize_path(self, path: Path | str, *, for_write: bool = False) -> Path:
-        if self._resolved is None:
-            return Path(path)
-        return self._resolved.normalize_path(path, for_write=for_write)
-
-    def register_persist_workspace_skip_path(self, path: Path | str) -> Path:
-        if self._resolved is None:
-            return Path(path)
-        return self._resolved.register_persist_workspace_skip_path(path)
-
-    def supports_pty(self) -> bool:
-        return self._resolved.supports_pty() if self._resolved is not None else False
 
     async def start(self) -> None:
         if self._resolved is None:

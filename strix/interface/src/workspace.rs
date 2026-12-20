@@ -406,6 +406,7 @@ pub(super) fn register(m: &Module<'_>) -> PyResult<()> {
         sanitize_name,
         derive_repo_base_name,
         derive_local_base_name,
+        attach_workspace_mount,
         assign_workspace_subdirs,
         is_whitebox_scan,
         collect_local_sources,
@@ -498,6 +499,56 @@ fn derive_repo_base_name(repo_url: &Obj<'_>) -> PyResult<String> {
     } else {
         Ok("repository".into())
     }
+}
+
+/// A working directory is a protected source, never a target. Copy the
+/// collection first so a resumed run cannot modify the saved source list.
+#[pyfunction]
+fn attach_workspace_mount(args: &Obj<'_>) -> PyResult<()> {
+    let mount = attr(args, "workspace_mount")?;
+    if !mount.is_truthy()? {
+        return Ok(());
+    }
+    let py = args.py();
+    let name = derive_local_base_name(&mount)?;
+    args.setattr("workspace_subdir", &name)?;
+    let previous = attr(args, "local_sources")?;
+    let sources = if previous.is_truthy()? {
+        py.import("builtins")?.call_method1("list", (previous,))?
+    } else {
+        PyList::empty(py).into_any()
+    };
+    let entry = kw!(py,"source_path"=>mount,"workspace_subdir"=>name,"protect_metadata"=>true);
+    sources.call_method1("append", (entry,))?;
+    args.setattr("local_sources", sources)
+}
+
+#[test]
+fn mount_is_separate_from_targets_and_saved_sources() -> PyResult<()> {
+    Python::attach(|py| {
+        let args = py.import("types")?.call_method0("SimpleNamespace")?;
+        let saved = PyList::new(py, ["existing"])?;
+        let targets = PyList::empty(py);
+        args.setattr("targets_info", &targets)?;
+        args.setattr("local_sources", &saved)?;
+        attach_workspace_mount(&args)?;
+        assert!(args.getattr("local_sources")?.is(&saved));
+        args.setattr("workspace_mount", "docs")?;
+        attach_workspace_mount(&args)?;
+        let current = args.getattr("local_sources")?;
+        assert_eq!(current.len()?, 2);
+        assert_eq!(saved.len(), 1);
+        assert!(current
+            .get_item(1)?
+            .get_item("protect_metadata")?
+            .is_truthy()?);
+        assert!(current
+            .get_item(1)?
+            .get_item("workspace_subdir")?
+            .eq("docs")?);
+        assert!(args.getattr("targets_info")?.is(&targets) && targets.is_empty());
+        Ok(())
+    })
 }
 
 #[pyfunction]
