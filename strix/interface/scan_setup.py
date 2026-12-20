@@ -13,6 +13,7 @@ import asyncio
 import logging
 from typing import TYPE_CHECKING, Any
 
+from strix import config
 from strix.config import Settings, load_settings
 from strix.core.paths import run_dir_for  # noqa: F401 - native run record location
 from strix.interface import display
@@ -69,34 +70,13 @@ async def preflight_model_connection(
     settings: Settings | None = None,
 ) -> None:
     """Verify the configured model route before starting a scan."""
-    from strix.config.models import (
-        StrixProvider,
-        configure_sdk_model_defaults,
-        provider_for_model,
-        resolve_effort_models,
-    )
+    resolved = load_settings() if settings is None else settings
+    providers = config.preflight_providers(model_name, resolved)
 
-    resolved_settings = load_settings() if settings is None else settings
-    check_header_safe_credentials(resolved_settings)
-    configure_sdk_model_defaults(resolved_settings)
-    llm = resolved_settings.llm
-    try:
-        effort_models = resolve_effort_models(model_name, resolved_settings)
-    except Exception as exc:
-        raise ModelConnectionError(model_name, exc) from exc
-    # An effort model may need the other API from the main model's.
-    providers = {name: provider_for_model(name, resolved_settings) for name in effort_models}
-    providers[model_name] = StrixProvider()
-
-    async def _preflight(name: str, provider: StrixProvider) -> None:
+    async def _preflight(name: str, provider: Any) -> None:
         try:
             await preflight_request(
-                provider.get_model(name),
-                model_name=name,
-                extra_headers=llm.extra_headers,
-                extra_body=llm.extra_body,
-                timeout=llm.preflight_timeout,
-                api_base_setting="LLM_API_BASE",
+                provider.get_model(name), **config.preflight_options(name, resolved)
             )
         except Exception as exc:
             raise ModelConnectionError(name, exc) from exc
@@ -118,35 +98,9 @@ async def preflight_request(
     ``api_base_setting`` names the environment variable that points at this
     model's endpoint, so the timeout message sends the user to the right one.
     """
-    from agents.models.interface import ModelTracing
-
-    from strix.core.inputs import make_model_settings
-
-    request_settings = make_model_settings(
-        None,
-        model_name=model_name,
-        request_timeout=timeout,
-        prompt_cache=False,
-        extra_headers=extra_headers,
-        extra_body=extra_body,
-        has_tools=False,
-    )
+    request = config.preflight_payload(model_name, extra_headers, extra_body, timeout)
     try:
-        await asyncio.wait_for(
-            model.get_response(
-                system_instructions="You are a helpful assistant.",
-                input="Reply with just 'OK'.",
-                model_settings=request_settings,
-                tools=[],
-                output_schema=None,
-                handoffs=[],
-                tracing=ModelTracing.DISABLED,
-                previous_response_id=None,
-                conversation_id=None,
-                prompt=None,
-            ),
-            timeout=timeout,
-        )
+        await asyncio.wait_for(model.get_response(**request), timeout=timeout)
     except TimeoutError:
         raise TimeoutError(
             f"{model_name} did not answer within {timeout}s (LLM_PREFLIGHT_TIMEOUT). "

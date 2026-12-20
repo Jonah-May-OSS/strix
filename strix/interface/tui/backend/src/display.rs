@@ -103,6 +103,77 @@ impl DisplayState {
         Self
     }
 
+    fn _init_display(slf: &Bound<'_, Self>, args: &Obj<'_>) -> PyResult<()> {
+        let py = slf.py();
+        let projection = projection_module(py)?;
+        let setup = args.getattr("needs_setup")?.is_truthy()?;
+        slf.setattr("setup_mode", setup)?;
+        slf.setattr("scan_started", !setup)?;
+        slf.setattr("_start_in_progress", false)?;
+        slf.setattr("scan_state", if setup { "setup" } else { "running" })?;
+        let targets = PyList::empty(py);
+        for item in args.getattr("targets_info")?.try_iter()? {
+            let item = item?;
+            if item.is_instance_of::<PyDict>() {
+                let value = get(&item, "original")?;
+                if value.is_truthy()? {
+                    targets.append(value.str()?)?;
+                }
+            }
+        }
+        slf.setattr("targets", targets)?;
+        for (key, choices, fallback) in [
+            ("scan_mode", "SCAN_MODES", "deep"),
+            ("scope_mode", "SCOPE_MODES", "auto"),
+        ] {
+            let requested = args.getattr(key)?.str()?;
+            if projection.getattr(choices)?.contains(&requested)? {
+                slf.setattr(key, requested)?;
+            } else {
+                slf.setattr(key, fallback)?;
+            }
+        }
+        for key in ["instruction", "diff_base"] {
+            let value = args.getattr(key)?;
+            if value.is_instance_of::<PyString>() {
+                slf.setattr(key, value.call_method0("strip")?)?;
+            } else if key == "instruction" {
+                slf.setattr(key, "")?;
+            } else {
+                slf.setattr(key, py.None())?;
+            }
+        }
+        let budget = args.getattr("max_budget_usd")?;
+        slf.setattr("max_budget_usd", display_budget(&budget)?)?;
+        let turns = args.getattr("max_turns")?;
+        if positive_integer(&turns)? {
+            slf.setattr("max_turns", turns)?;
+        } else {
+            slf.setattr(
+                "max_turns",
+                py.import("strix.interface.tui.backend.controller")?
+                    .getattr("DEFAULT_MAX_TURNS")?,
+            )?;
+        }
+        // Host mounts need explicit confirmation. Never inherit a pending
+        // choice or a viewer session from a previous display.
+        for key in [
+            "scan_loop",
+            "workspace_mount",
+            "pending_workspace_mount",
+            "error",
+            "viewer_url",
+            "_viewer_httpd",
+        ] {
+            slf.setattr(key, py.None())?;
+        }
+        slf.setattr("_projection", projection.call_method0("StateProjection")?)?;
+        slf.setattr("messages", PyList::empty(py))?;
+        slf.setattr("_next_message_id", 1)?;
+        slf.setattr("mcp_connections", PyList::empty(py))?;
+        slf.setattr("viewer_status", "idle")
+    }
+
     #[pyo3(signature=(*,report_state=None,scan_loop=None))]
     fn set_runtime(
         slf: &Bound<'_, Self>,
@@ -453,6 +524,38 @@ fn model_lookup_only_suppresses_ordinary_exceptions() -> PyResult<()> {
             ""
         );
         assert!(optional::<String>(py, Err(PyKeyboardInterrupt::new_err(()))).is_err());
+        Ok(())
+    })
+}
+
+fn positive_integer(value: &Obj<'_>) -> PyResult<bool> {
+    use pyo3::types::{PyBool, PyInt};
+    Ok(value.is_instance_of::<PyInt>() && !value.is_instance_of::<PyBool>() && value.gt(0)?)
+}
+
+fn display_budget(value: &Obj<'_>) -> PyResult<Option<f64>> {
+    use pyo3::types::{PyBool, PyFloat, PyInt};
+    if value.is_instance_of::<PyBool>()
+        || !(value.is_instance_of::<PyInt>() || value.is_instance_of::<PyFloat>())
+    {
+        return Ok(None);
+    }
+    let amount = value.extract::<f64>()?;
+    Ok((amount.is_finite() && amount > 0.).then_some(amount))
+}
+
+#[test]
+fn display_limits_exclude_flags_and_non_finite_amounts() -> PyResult<()> {
+    Python::attach(|py| {
+        let flag = true.into_pyobject(py)?;
+        assert!(!positive_integer(&flag)? && display_budget(&flag)?.is_none());
+        for n in [f64::INFINITY, f64::NAN, -1., 0.] {
+            assert_eq!(display_budget(&n.into_pyobject(py)?.into_any())?, None);
+        }
+        assert_eq!(
+            display_budget(&2.5f64.into_pyobject(py)?.into_any())?,
+            Some(2.5)
+        );
         Ok(())
     })
 }

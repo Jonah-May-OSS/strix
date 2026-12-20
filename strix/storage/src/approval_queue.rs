@@ -76,6 +76,12 @@ fn settle(guard: &Obj<'_>, id: &str, decision: &str, by: Option<&str>) -> PyResu
     Ok(true)
 }
 
+type ReviewResult<'p> = (Dict<'p>, Option<String>, Option<String>);
+
+fn approval_id(py: Python<'_>) -> PyResult<String> {
+    py.import("uuid")?.call_method0("uuid4")?.str()?.extract()
+}
+
 #[pymethods]
 impl ApprovalQueue {
     // The Python subclass owns configuration, tasks and the pending dictionary.
@@ -93,6 +99,115 @@ impl ApprovalQueue {
         fields: Option<&Dict<'_>>,
     ) -> PyResult<()> {
         emit(slf, event, event_type, fields)
+    }
+
+    #[staticmethod]
+    fn _blocked(reason: &str) -> String {
+        format!("Blocked by action approvals ({reason}): this action did not run. Do not retry it; find a non-destructive way to continue.")
+    }
+
+    /// Return the audit event, a reason requiring human review, or a final block.
+    /// Missing verdicts always fail closed. Incomplete bodies can only be
+    /// cleared by a person, never by a model or an inherited timeout policy.
+    #[pyo3(signature=(context,state,verdict))]
+    fn _review_event<'p>(
+        slf: &Bound<'p, Self>,
+        context: &Dict<'p>,
+        state: &Dict<'p>,
+        verdict: Option<(Obj<'p>, String, Option<String>)>,
+    ) -> PyResult<ReviewResult<'p>> {
+        let py = slf.py();
+        let event = PyDict::new(py);
+        let args = state
+            .as_any()
+            .get_item("arguments")?
+            .cast_into::<PyDict>()?;
+        let tool = state.as_any().get_item("tool")?.extract::<String>()?;
+        let cut = args.call_method1("get", ("body_truncated",))?.is_truthy()?;
+        // The public JSON parser requires a boolean. Preserve the original
+        // truth test for injected in-process reviewers as well.
+        let verdict = verdict
+            .map(|(risk, category, reason)| risk.is_truthy().map(|risky| (risky, category, reason)))
+            .transpose()?;
+        let unassessed = !cut && verdict.is_none();
+        let (risky, category, explanation) = if cut {
+            (
+                true,
+                "changes_target".into(),
+                Some("The request body is too long to check in full.".into()),
+            )
+        } else {
+            verdict.unwrap_or_else(|| {
+                (
+                    true,
+                    "not_assessed".into(),
+                    Some("the approval judge could not assess the action".into()),
+                )
+            })
+        };
+        let id = context.call_method1("get", ("agent_id", ""))?.str()?;
+        let coordinator = context.call_method1("get", ("coordinator",))?;
+        let names = py
+            .import("builtins")?
+            .call_method1("getattr", (coordinator, "names", PyDict::new(py)))?;
+        let mode = slf.getattr("settings")?.getattr("mode")?;
+        event.set_item("type", "checked")?;
+        event.set_item("approval_id", py.None())?;
+        event.set_item("agent_id", &id)?;
+        event.set_item("agent_name", names.call_method1("get", (&id, &id))?)?;
+        event.set_item("tool", &tool)?;
+        event.set_item("summary", approval::approval_summary(&tool, &args)?)?;
+        event.set_item("arguments", args)?;
+        event.set_item("truncated", cut)?;
+        event.set_item("risky", risky)?;
+        event.set_item("category", &category)?;
+        event.set_item("reason", &explanation)?;
+        event.set_item("mode", &mode)?;
+        event.set_item("expires_at", py.None())?;
+        event.set_item("decision", "allowed")?;
+        event.set_item("decided_by", py.None())?;
+        event.set_item("created_at", clock(py)?.call_method0("isoformat")?)?;
+        if !risky {
+            emit(slf, &event, "checked", None)?;
+            return Ok((event, None, None));
+        }
+        let reason = explanation
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| category.replace('_', " "));
+        if unassessed || mode.eq("auto")? {
+            event.set_item("approval_id", approval_id(py)?)?;
+            let fields = PyDict::new(py);
+            fields.set_item("decision", "blocked")?;
+            fields.set_item("decided_by", "strix")?;
+            for kind in ["checked", "blocked"] {
+                emit(slf, &event, kind, Some(&fields))?;
+            }
+            return Ok((event, None, Some(Self::_blocked(&reason))));
+        }
+        Ok((event, Some(reason), None))
+    }
+
+    fn _decision_message(
+        slf: &Bound<'_, Self>,
+        decision: &str,
+        event: &Dict<'_>,
+        reason: &str,
+    ) -> PyResult<Option<String>> {
+        if allowed(slf, decision, event)? {
+            return Ok(None);
+        }
+        let detail = match decision {
+            "denied" => format!("denied by a person; {reason}"),
+            "timed_out" => {
+                let seconds = slf.getattr("settings")?.getattr("timeout_seconds")?;
+                let minutes = seconds
+                    .call_method1("__truediv__", (60,))?
+                    .call_method1("__format__", ("g",))?;
+                format!("no answer within {minutes} minutes; {reason}")
+            }
+            _ => "the agent or scan stopped".into(),
+        };
+        Ok(Some(Self::_blocked(&detail)))
     }
 
     fn pending<'p>(slf: &Bound<'p, Self>) -> PyResult<Vec<Obj<'p>>> {
@@ -176,11 +291,7 @@ impl ApprovalQueue {
 
     fn _request<'p>(slf: &Bound<'p, Self>, event: &Dict<'p>) -> PyResult<(String, Obj<'p>)> {
         let py = slf.py();
-        let id = py
-            .import("uuid")?
-            .call_method0("uuid4")?
-            .str()?
-            .extract::<String>()?;
+        let id = approval_id(py)?;
         let args = PyDict::new(py);
         args.set_item(
             "seconds",

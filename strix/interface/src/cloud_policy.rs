@@ -418,6 +418,105 @@ pub(super) fn register(parent: &Module<'_>) -> PyResult<()> {
         .set_item(module.name()?, &module)?;
     parent.add("cloud_policy", module)
 }
+fn valid_key(key: &str) -> bool {
+    (1..=200).contains(&key.len())
+        && key.as_bytes()[0].is_ascii_alphanumeric()
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._:/=-".contains(&b))
+}
+
+#[pyfunction]
+fn _resolve_idempotency_key(cmd: &Obj<'_>, args: &Obj<'_>) -> PyResult<Option<String>> {
+    if !cmd.getattr("idempotent")?.is_truthy()? {
+        return Ok(None);
+    }
+    let py = cmd.py();
+    let supplied = attr(args, "idempotency_key")?;
+    let key = if supplied.is_instance_of::<PyString>() {
+        supplied.extract::<String>().unwrap_or_default()
+    } else {
+        py.import("strix.interface.cloud.runner")?
+            .call_method0("uuid4")?
+            .str()?
+            .extract()?
+    };
+    if !valid_key(&key) {
+        return Err(failure(
+            &http(py)?,
+            concat!(
+                "--idempotency-key must be 1-200 characters, start with a letter or digit, and ",
+                "contain only letters, digits, '.', '_', ':', '/', '=', or '-'."
+            ),
+            "EXIT_USAGE",
+        )?);
+    }
+    Ok(Some(key))
+}
+
+fn explicitly_true(fields: &Obj<'_>, name: &str) -> PyResult<bool> {
+    Ok(get(fields, name)?.is(pyo3::types::PyBool::new(fields.py(), true)))
+}
+
+#[pyfunction]
+fn _idempotency_response_is_retryable(response: &Obj<'_>) -> PyResult<bool> {
+    match response.getattr("status_code")?.extract::<i32>()? {
+        429 | 500..=599 => Ok(true),
+        409 => {
+            let fields = http(response.py())?.call_method1("parsed", (response,))?;
+            if !fields.is_instance_of::<PyDict>() {
+                return Ok(false);
+            }
+            let code = get(&fields, "code")?;
+            Ok(explicitly_true(&fields, "retry_safe")?
+                || code.eq("idempotency_request_in_progress")?
+                || code.eq("idempotency_outcome_unknown")?)
+        }
+        _ => Ok(false),
+    }
+}
+
+#[pyfunction]
+fn _scan_rejection_is_definitive(response: &Obj<'_>) -> PyResult<bool> {
+    let fields = http(response.py())?.call_method1("parsed", (response,))?;
+    if fields.is_instance_of::<PyDict>() {
+        // An explicit retry hint takes precedence over a conflicting terminal
+        // flag. Keep the archive until the outcome is unambiguous.
+        if explicitly_true(&fields, "retry_safe")? {
+            return Ok(false);
+        }
+        if explicitly_true(&fields, "terminal")? {
+            return Ok(true);
+        }
+    }
+    Ok(matches!(
+        response.getattr("status_code")?.extract::<i32>()?,
+        400..=404 | 409 | 413 | 415 | 422
+    ))
+}
+
+#[test]
+fn terminal_and_retry_flags_must_be_json_booleans() -> PyResult<()> {
+    Python::attach(|py| {
+        let fields = PyDict::new(py);
+        fields.set_item("terminal", 1)?;
+        fields.set_item("retry_safe", "true")?;
+        assert!(!explicitly_true(&fields, "terminal")?);
+        assert!(!explicitly_true(&fields, "retry_safe")?);
+        fields.set_item("retry_safe", true)?;
+        assert!(explicitly_true(&fields, "retry_safe")?);
+        Ok(())
+    })
+}
+
+#[test]
+fn opaque_keys_have_bounded_ascii_syntax() {
+    for key in ["", "_private", "bad key", "abc\n", "α", &"X".repeat(201)] {
+        assert!(!valid_key(key));
+    }
+    assert!(valid_key("0._:/=-") && valid_key(&"z".repeat(200)));
+}
+
 fn functions(m: &Module<'_>) -> PyResult<()> {
     export!(
         m,
@@ -430,6 +529,9 @@ fn functions(m: &Module<'_>) -> PyResult<()> {
         _validate_stored_token_origin,
         _validate_upload_url,
         _check_upload,
+        _resolve_idempotency_key,
+        _idempotency_response_is_retryable,
+        _scan_rejection_is_definitive,
         _selection_stat,
         _check_file_identity,
         parsed,

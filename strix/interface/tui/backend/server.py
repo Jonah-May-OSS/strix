@@ -6,7 +6,6 @@ import asyncio
 import contextlib
 import json
 import logging
-from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from strix.interface.tui.backend import _DisplayFrames
@@ -17,10 +16,8 @@ from strix.interface.tui.backend.protocol import (
     ProtocolHandshakeError,
     decode_message,
     envelope,
-    error_identity,
     frame,
     frame_size,
-    structured_error,
     validate_ready,
 )
 
@@ -40,29 +37,11 @@ class _MessageTooLargeError(ValueError):
     pass
 
 
-@dataclass
-class _CollectionState:
-    revision: int = 0
-    index: bytes | None = None
-    source_cursor: int | None = None
-
-
 class TuiBackendServer(_DisplayFrames):
     """Serve one TUI child over an authenticated, connected socket."""
 
     def __init__(self, controller: TuiController) -> None:
-        self.controller = controller
-        self._socket: socket.socket | None = None
-        self._reader_task: asyncio.Task[None] | None = None
-        self._broadcast_event = asyncio.Event()
-        self._broadcast_task: asyncio.Task[None] | None = None
-        self._write_lock = asyncio.Lock()
-        self._sync_lock = asyncio.Lock()
-        self._state_revision = 0
-        self._state_fingerprint: bytes | None = None
-        self._collections = {name: _CollectionState() for name in _COLLECTIONS}
-        self.activated = False
-        controller.set_change_callback(self.notify_changed)
+        self._init_frames(controller)
 
     async def start(
         self, connection: socket.socket, handshake_timeout: float | None = None
@@ -137,47 +116,19 @@ class TuiBackendServer(_DisplayFrames):
             self._close_socket()
 
     _decode_message = staticmethod(decode_message)
-    _structured_error = staticmethod(structured_error)
 
     async def _handle_message(self, raw: bytes) -> tuple[dict[str, Any] | None, str | None]:
         request_id: str | None = None
         command = ""
-        resync: str | None = None
         try:
             request_id, command, payload = self._decode_message(raw)
             self._remember_request(request_id)
             if command == "collection.resync":
-                collection = payload.get("collection")
-                if not isinstance(collection, str) or collection not in _COLLECTIONS:
-                    choices = ", ".join(_COLLECTIONS)
-                    raise ValueError(f"collection must be one of: {choices}")  # noqa: TRY301
-                result: dict[str, Any] = {"collection": collection, "resyncing": True}
-                resync = collection
-            else:
-                result = await self.controller.handle(command, payload)
-            response = envelope(
-                "command_result",
-                {"ok": True, "command": command, "result": result},
-                request_id=request_id,
-            )
+                return self._resync_response(request_id, payload)
+            result = await self.controller.handle(command, payload)
+            return self._command_result(request_id, command, result), None
         except Exception as exc:  # noqa: BLE001 - command failures are protocol results
-            if request_id is None:
-                request_id, command = error_identity(raw)
-            if request_id is None:
-                # A malformed envelope without an ID cannot be correlated. Keep
-                # the reader alive and wait for the next valid command.
-                logger.warning("Ignoring uncorrelatable TUI command: %s", exc)
-                return None, None
-            response = envelope(
-                "command_result",
-                {
-                    "ok": False,
-                    "command": command,
-                    "error": self._structured_error(exc),
-                },
-                request_id=request_id,
-            )
-        return response, resync
+            return self._command_failure(raw, request_id, command, exc), None
 
     async def _send(self, message: dict[str, Any]) -> None:
         await self._send_raw(self._encode(message))

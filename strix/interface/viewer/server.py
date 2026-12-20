@@ -1,7 +1,7 @@
 """HTTP adapter for the interactive viewer.
 
 Rust enforces browser sessions and serves saved reports and bundled assets.
-Python supplies the live application callbacks and POST handlers.
+Python supplies the live application callbacks.
 """
 
 from __future__ import annotations
@@ -39,8 +39,6 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
                     return
                 if path == "/api/agents/steer":
                     self._handle_steer()
-                elif path == "/api/approvals/decide":
-                    self._handle_approval_decision()
                 else:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": "unknown endpoint"})
             except BrokenPipeError:
@@ -52,31 +50,6 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
 
         # Cap on a steering message so a runaway client cannot flood the agent.
         _STEER_MESSAGE_MAX = 4000
-
-        def _handle_approval_decision(self) -> None:
-            if state.approval_decide is None:
-                self._send_json(HTTPStatus.FORBIDDEN, {"error": "approvals_unavailable"})
-                return
-            body = self._read_body()
-            approval_id, approved = body.get("approval_id"), body.get("approved")
-            if (
-                not isinstance(approval_id, str)
-                or not approval_id.strip()
-                or not isinstance(approved, bool)
-            ):
-                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid_decision"})
-                return
-            if body.get("run") not in (None, state.run_dir.name) or not state.reader.running(
-                state.run_dir
-            ):
-                self._send_json(HTTPStatus.CONFLICT, {"error": "approvals_unavailable"})
-                return
-            if not state.approval_decide(approval_id, approved):
-                self._send_json(
-                    HTTPStatus.CONFLICT, {"error": "approval_already_settled_or_unknown"}
-                )
-                return
-            self._send_json(HTTPStatus.OK, {"ok": True})
 
         def _handle_steer(self) -> None:
             body = self._read_body()

@@ -142,6 +142,40 @@ impl RuntimeDisplay {
         Self
     }
 
+    fn _hydrate_report(slf: &Bound<'_, Self>) -> PyResult<()> {
+        let py = slf.py();
+        let m = runtime(py)?;
+        let config = slf.getattr("scan_config")?;
+        let report = m.call_method1("ReportState", (config.get_item("run_name")?,))?;
+        slf.setattr("report_state", &report)?;
+        report.call_method0("hydrate_from_run_dir")?;
+        report.call_method1("set_scan_config", (config,))?;
+        report.call_method0("save_run_data")?;
+        m.call_method1("set_global_report_state", (&report,))?;
+        slf.getattr("live_view")?.call_method1(
+            "hydrate_from_run_dir",
+            (report.call_method0("get_run_dir")?,),
+        )?;
+        let controller = slf.getattr("controller")?;
+        let kw = kw!(py,"report_state"=>&report,"scan_loop"=>py.import("asyncio")?.call_method0("get_running_loop")?);
+        controller.call_method("set_runtime", (), Some(&kw))?;
+        let changed = slf.getattr("_report_changed")?;
+        for field in [
+            "vulnerability_found_callback",
+            "vulnerability_updated_callback",
+            "vulnerability_deleted_callback",
+        ] {
+            report.setattr(field, &changed)?;
+        }
+        controller.call_method0("notify_changed")?;
+        Ok(())
+    }
+
+    fn _report_changed(slf: &Bound<'_, Self>, _report: &Obj<'_>) -> PyResult<()> {
+        slf.getattr("controller")?.call_method0("notify_changed")?;
+        Ok(())
+    }
+
     fn capture_event(slf: &Bound<'_, Self>, agent_id: &Obj<'_>, event: &Obj<'_>) -> PyResult<()> {
         let py = slf.py();
         slf.getattr("live_view")?

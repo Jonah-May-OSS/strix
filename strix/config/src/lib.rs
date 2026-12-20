@@ -7,6 +7,8 @@ mod deadline;
 mod documents;
 mod history;
 mod model_names;
+mod model_policy;
+mod probes;
 mod sdk_defaults;
 mod subscription;
 mod validation;
@@ -58,6 +60,8 @@ fn config(m: &Bound<'_, PyModule>) -> PyResult<()> {
     budget::register(m)?;
     catalog::register(m)?;
     sdk_defaults::register(m)?;
+    model_policy::register(m)?;
+    probes::register(m)?;
     documents::register(m)?;
     subscription::register(m)?;
     let mut names = MODELS.to_vec();

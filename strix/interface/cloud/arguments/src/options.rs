@@ -291,5 +291,64 @@ pub(super) fn common_parser<'p>(
             None,
         )?;
     }
+    if path == "/scans" && method == "POST" {
+        source_review_options(&parser)?;
+    }
     Ok(parser)
+}
+
+// Consent by digest and immediate interactive approval are mutually exclusive.
+fn source_review_options(parser: &Obj<'_>) -> PyResult<()> {
+    let py = parser.py();
+    option(
+        parser,
+        "--source",
+        "DIRECTORY",
+        "Package a local directory, upload it, and attach it to this scan.",
+        None,
+    )?;
+    switch(
+        parser,
+        "--dry-run",
+        "Build and print the source manifest without uploading or starting a scan.",
+    )?;
+    let consent = parser.call_method0("add_mutually_exclusive_group")?;
+    switch(
+        &consent,
+        "--yes",
+        "Approve the source snapshot built by this invocation without a prompt.",
+    )?;
+    option(
+        &consent,
+        "--approve-sha256",
+        "SHA256",
+        concat!(
+            "Upload only if the archive exactly matches this --dry-run SHA-256 digest. ",
+            "Best for agent and CI approval handoffs."
+        ),
+        None,
+    )?;
+    switch(
+        parser,
+        "--show-files",
+        "Include every selected relative path in the source manifest.",
+    )?;
+    let exclude = kw!(py,"action"=>"append","default"=>PyList::empty(py),"metavar"=>"GLOB",
+        "help"=>"Exclude a path glob from the upload. May be repeated.");
+    parser.call_method("add_argument", ("--exclude",), Some(&exclude))?;
+    switch(
+        parser,
+        "--include-hidden",
+        "Include hidden files except .git and secret-like filenames.",
+    )?;
+    switch(
+        parser,
+        "--include-sensitive",
+        "Include files with secret-like names. Use only after reviewing --dry-run.",
+    )?;
+    switch(
+        parser,
+        "--include-archives",
+        "Include nested archives. Use only when they are required source inputs.",
+    )
 }

@@ -11,6 +11,7 @@ use std::{
 
 mod approval;
 mod approval_queue;
+mod approval_review;
 mod images;
 mod ledger;
 mod mirror;
@@ -171,6 +172,14 @@ fn storage(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(approval::parse_approval, m)?)?;
     m.add_function(wrap_pyfunction!(approval::emit_approval, m)?)?;
     m.add_function(wrap_pyfunction!(approval::pending_approvals, m)?)?;
+    m.add("LLM_SYSTEM_PROMPT", approval_review::LLM_SYSTEM_PROMPT)?;
+    m.add(
+        "PREFILTER_INSTRUCTIONS",
+        approval_review::PREFILTER_INSTRUCTIONS,
+    )?;
+    m.add_function(wrap_pyfunction!(approval_review::build_execution_facts, m)?)?;
+    m.add_function(wrap_pyfunction!(approval_review::approval_state, m)?)?;
+    m.add_function(wrap_pyfunction!(approval_review::approval_files, m)?)?;
     m.add_class::<approval_queue::ApprovalQueue>()?;
     m.add_class::<review_paths::ReviewFiles>()?;
     m.add_function(wrap_pyfunction!(review_paths::script_paths, m)?)?;

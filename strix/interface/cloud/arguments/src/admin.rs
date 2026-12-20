@@ -42,6 +42,7 @@ struct Command {
     query: &'static [Param],
     body: &'static [Param],
     link: Option<Text>,
+    binary: bool,
 }
 
 const fn command(verb: Text, method: Text, path: Text, help: Text) -> Command {
@@ -53,10 +54,15 @@ const fn command(verb: Text, method: Text, path: Text, help: Text) -> Command {
         query: &[],
         body: &[],
         link: None,
+        binary: false,
     }
 }
 
 impl Command {
+    const fn binary(mut self) -> Self {
+        self.binary = true;
+        self
+    }
     const fn query(mut self, params: &'static [Param]) -> Self {
         self.query = params;
         self
@@ -93,6 +99,9 @@ pub(super) fn administrative_commands<'p>(
             options.set_item("query", parameters(param_type, entry.query)?)?;
             options.set_item("body", parameters(param_type, entry.body)?)?;
             options.set_item("link", entry.link)?;
+            if entry.binary {
+                options.set_item("binary", true)?;
+            }
             let value = cmd.call((entry.method, entry.path, entry.help), Some(&options))?;
             verbs.set_item(entry.verb, value)?;
         }
@@ -132,6 +141,16 @@ fn each_default_names_a_unique_read_command() {
 }
 
 const ADMIN: &[(Text, &[Command])] = &[
+    ("scans", SCANS),
+    ("vulns", VULNS),
+    ("domains", DOMAINS),
+    ("repos", REPOS),
+    ("supply-chain", SUPPLY_CHAIN),
+    ("pr-reviews", PR_REVIEWS),
+    ("chat", CHAT),
+    ("integrations", INTEGRATIONS),
+    ("connectors", CONNECTORS),
+    ("tokens", TOKENS),
     ("billing", BILLING),
     ("knowledge", KNOWLEDGE),
     ("org", ORG),
@@ -521,6 +540,433 @@ const WORKSPACES: &[Command] = &[
         "Create a workspace and become its admin.",
     )
     .body(&[param("name", "str", "Workspace name.").required()]),
+];
+
+const GIT_TOKEN_BODY: &[Param] = &[
+    param("access_token", "str", "Provider access token.")
+        .required()
+        .flag("provider-token"),
+    param(
+        "instance_url",
+        "str",
+        "GitLab base URL, for example https://gitlab.com.",
+    ),
+    param("account_email", "str", "Bitbucket account email address."),
+    param(
+        "installation_id",
+        "int",
+        "Existing installation ID to update.",
+    ),
+];
+
+const SCANS: &[Command] = &[
+    command("list","GET","/scans","List scans.").query(&[param("page", "int", "Results page (starts at 1)."),param("limit", "int", "Results per page (1-100)."),param("status", "str", ""),param("scan_type", "str", ""),param("date_from", "str", ""),param("date_to", "str", ""),param("domain_id", "str", ""),param("repository_id", "str", ""),param("search", "str", ""),param("include_retests", "bool", "Include per-finding retest scans."),param("sort_by", "str", "Sort key; currently created_at."),param("sort_order", "str", "Sort order: asc or desc.")]),
+    command("get","GET","/scans/{scanId}","Get one scan."),
+    command("agents","GET","/scans/{scanId}/agents","List the agents of a scan."),
+    command("report","GET","/scans/{scanId}/report","Download the scan report.").query(&[param("format", "str", "Report content: technical (default), retest, attestation, or executive_summary. Advanced formats require Enterprise."),param("type", "str", "Rendered file type: pdf (default) or docx. DOCX requires Enterprise."),param("providerName", "str", "Enterprise report-cover provider name (up to 80 characters).").flag("provider-name"),param("memberName0", "str", "First Enterprise report preparer's name (up to 120 characters).").flag("member-name-0"),param("memberEmail0", "str", "First Enterprise report preparer's email address.").flag("member-email-0"),param("memberName1", "str", "Second Enterprise report preparer's name (up to 120 characters).").flag("member-name-1"),param("memberEmail1", "str", "Second Enterprise report preparer's email address.").flag("member-email-1")]).binary(),
+    command("retests","GET","/scans/{scanId}/retests","List the retests of a scan."),
+    command("sarif","GET","/scans/{scanId}/sarif","Download the scan findings as SARIF.").query(&[param("repository", "str", "")]).binary(),
+    command("sarif-upload","POST","/scans/{scanId}/sarif","Upload the scan findings to GitHub code scanning.").body(&[param("repository", "str", "Repository full name."),param("ref", "str", "Git ref for the upload."),param("commit_sha", "str", "Commit SHA for the upload."),param("checkout_uri", "str", "Checkout URI for the upload."),param("github_api_base_url", "str", "GitHub API base URL.")]),
+    command("template","GET","/scans/{scanId}/template","Get the scan configuration template."),
+    command("trace","GET","/scans/{scanId}/trace","List trace events for one agent of a scan.").query(&[param("agent_id", "str", "Agent ID to read the trace for.").required(),param("cursor", "str", ""),param("limit", "int", ""),param("tool_name", "str", "")]),
+    command("trace-event","GET","/scans/{scanId}/trace/{eventId}","Get one trace event of a scan."),
+];
+
+const VULNS: &[Command] = &[
+    command("list", "GET", "/vulnerabilities", "List vulnerabilities.").query(&[
+        param("page", "int", "Results page (starts at 1)."),
+        param("limit", "int", "Results per page (1-100)."),
+        param("scan_id", "str", ""),
+        param("severity", "str", ""),
+        param("status", "str", ""),
+        param("search", "str", ""),
+        param("from", "str", ""),
+        param("to", "str", ""),
+        param("domain_id", "str", ""),
+        param("repository_id", "str", ""),
+        param("finding_type", "str", ""),
+        param("dependency_relation", "str", ""),
+        param("reachability", "str", ""),
+        param("sort_by", "str", ""),
+        param("sort_order", "str", "Sort order: asc or desc."),
+    ]),
+    command(
+        "get",
+        "GET",
+        "/vulnerabilities/{vulnerabilityId}",
+        "Get one vulnerability.",
+    ),
+    command(
+        "history",
+        "GET",
+        "/vulnerabilities/{vulnerabilityId}/history",
+        "Get the change history of a vulnerability.",
+    ),
+    command(
+        "update",
+        "PATCH",
+        "/vulnerabilities/{vulnerabilityId}",
+        "Update the status or severity of a vulnerability.",
+    )
+    .body(&[
+        param(
+            "status",
+            "str",
+            "New status: open, in_progress, snoozed, fixed, ignored, or not_affected.",
+        ),
+        param("note", "str", "Note that explains the change."),
+        param("severity", "str", "New severity."),
+        param("severity_reason", "str", "Reason for the severity change."),
+    ]),
+    command(
+        "fix-pr",
+        "POST",
+        "/vulnerabilities/{vulnerabilityId}/create-fix-pr",
+        "Create a fix pull request for a vulnerability.",
+    ),
+    command(
+        "push",
+        "POST",
+        "/vulnerabilities/{vulnerabilityId}/push",
+        "Push one vulnerability to an issue tracker.",
+    )
+    .body(&[
+        param(
+            "provider",
+            "str",
+            "Tracker provider, for example jira or linear.",
+        )
+        .required(),
+        param("collection_id", "str", "Tracker project or collection ID."),
+    ]),
+    command(
+        "push-bulk",
+        "POST",
+        "/vulnerabilities/bulk-push",
+        "Push many vulnerabilities to an issue tracker.",
+    )
+    .body(&[
+        param(
+            "provider",
+            "str",
+            "Tracker provider, for example jira or linear.",
+        )
+        .required(),
+        param("vulnerability_ids", "list", "Vulnerability IDs to push.").required(),
+        param("collection_id", "str", "Tracker project or collection ID."),
+    ]),
+];
+
+const DOMAINS: &[Command] = &[
+    command("list", "GET", "/domains", "List domain assets.").query(&[
+        param("page", "int", "Results page (starts at 1)."),
+        param("limit", "int", "Results per page (1-100)."),
+        param("search", "str", ""),
+        param("verified", "str", ""),
+        param("business_unit", "str", ""),
+        param("tags", "str", ""),
+        param("sort_by", "str", ""),
+        param("sort_order", "str", "Sort order: asc or desc."),
+    ]),
+    command("add", "POST", "/domains", "Add a domain asset.").body(&[
+        param("domain", "str", "Domain name or URL.").required(),
+        param(
+            "asset_type",
+            "str",
+            "Asset type, for example web_app or api.",
+        )
+        .required(),
+        param("context", "str", "Extra context about the asset."),
+        param("tags", "list", "Tags for the asset."),
+        param("business_unit", "str", "Business unit for the asset."),
+    ]),
+    command(
+        "update",
+        "PATCH",
+        "/domains/{domainId}",
+        "Update a domain asset.",
+    )
+    .body(&[
+        param("context", "str", "Extra context about the asset."),
+        param("tags", "list", "Tags for the asset."),
+        param("business_unit", "str", "Business unit for the asset."),
+    ]),
+    command(
+        "remove",
+        "DELETE",
+        "/domains/{domainId}",
+        "Remove a domain asset.",
+    ),
+    command(
+        "verify",
+        "POST",
+        "/domains/{domainId}/verify",
+        "Verify domain ownership.",
+    ),
+    command(
+        "auto-verify",
+        "POST",
+        "/domains/{domainId}/auto-verify",
+        "Verify domain ownership through a DNS provider.",
+    )
+    .body(&[param("provider", "str", "DNS provider name.").required()]),
+];
+
+const REPOS: &[Command] = &[
+    command("list", "GET", "/repositories", "List repository assets.").query(&[
+        param("page", "int", "Results page (starts at 1)."),
+        param("limit", "int", "Results per page (1-100)."),
+        param("search", "str", ""),
+        param("business_unit", "str", ""),
+        param("tags", "str", ""),
+        param("sort_by", "str", ""),
+        param("sort_order", "str", "Sort order: asc or desc."),
+    ]),
+    command(
+        "add",
+        "POST",
+        "/repositories",
+        "Add a repository asset. Use --data for the fields.",
+    ),
+    command(
+        "update",
+        "PATCH",
+        "/repositories/{repositoryId}",
+        "Update a repository asset.",
+    )
+    .body(&[
+        param("pr_review_enabled", "bool", "Turn PR reviews on or off."),
+        param(
+            "pr_review_approvals_enabled",
+            "bool",
+            "Let reviews approve clean PRs.",
+        ),
+        param(
+            "pr_review_non_blocking",
+            "bool",
+            "Make review verdicts non-blocking.",
+        ),
+        param(
+            "pr_review_on_push",
+            "bool",
+            "Review new pushes to open PRs.",
+        ),
+        param("tags", "list", "Tags for the asset."),
+        param("business_unit", "str", "Business unit for the asset."),
+    ]),
+    command(
+        "remove",
+        "DELETE",
+        "/repositories/{repositoryId}",
+        "Remove a repository asset.",
+    ),
+    command(
+        "supply-chain summary",
+        "GET",
+        "/repositories/{repositoryId}/supply-chain/summary",
+        "Get the supply-chain summary of a repository.",
+    )
+    .query(&[param("job_id", "str", ""), param("snapshot_id", "str", "")]),
+    command(
+        "supply-chain findings",
+        "GET",
+        "/repositories/{repositoryId}/supply-chain/findings",
+        "List the supply-chain findings of a repository.",
+    )
+    .query(&[
+        param("job_id", "str", ""),
+        param("snapshot_id", "str", ""),
+        param("component_id", "str", ""),
+    ]),
+    command(
+        "supply-chain components",
+        "GET",
+        "/repositories/{repositoryId}/supply-chain/components",
+        "List the dependency components of a repository.",
+    )
+    .query(&[
+        param("job_id", "str", ""),
+        param("snapshot_id", "str", ""),
+        param("component_id", "str", ""),
+        param("ecosystem", "str", ""),
+        param("status", "str", ""),
+        param("relationship", "str", ""),
+        param("source_file", "str", ""),
+        param("q", "str", ""),
+        param("changed", "str", ""),
+        param("limit", "int", "Maximum components to return."),
+        param("offset", "int", "Number of components to skip."),
+    ]),
+    command(
+        "supply-chain sbom",
+        "GET",
+        "/repositories/{repositoryId}/supply-chain/sbom",
+        "Download the SBOM of a repository.",
+    )
+    .query(&[
+        param("job_id", "str", ""),
+        param("snapshot_id", "str", ""),
+        param("format", "str", ""),
+    ])
+    .binary(),
+    command(
+        "supply-chain policy",
+        "PATCH",
+        "/repositories/{repositoryId}/supply-chain/policy",
+        "Update the supply-chain policy of a repository.",
+    )
+    .body(&[
+        param(
+            "supply_chain_enabled",
+            "bool",
+            "Turn supply-chain scans on or off.",
+        ),
+        param(
+            "supply_chain_pr_checks_enabled",
+            "bool",
+            "Run checks on pull requests.",
+        ),
+        param(
+            "supply_chain_policy_mode",
+            "str",
+            "Policy mode for new findings.",
+        ),
+    ]),
+];
+
+const SUPPLY_CHAIN: &[Command] = &[command(
+    "summary",
+    "GET",
+    "/supply-chain/summary",
+    "Get the organization supply-chain summary.",
+)];
+
+const PR_REVIEWS: &[Command] = &[
+    command("list", "GET", "/pr-reviews", "List PR reviews.").query(&[
+        param("page", "int", "Results page (starts at 1)."),
+        param("limit", "int", "Results per page (1-100)."),
+        param("search", "str", ""),
+        param("status", "str", ""),
+        param("group", "str", ""),
+        param("pr_state", "str", ""),
+        param("repository_full_name", "str", ""),
+        param("date_from", "str", ""),
+        param("date_to", "str", ""),
+        param("sort_by", "str", ""),
+        param("sort_order", "str", ""),
+        param(
+            "include_counts",
+            "bool",
+            "Include exact disposition counts.",
+        ),
+    ]),
+    command(
+        "get",
+        "GET",
+        "/pr-reviews/{prReviewId}",
+        "Get one PR review.",
+    ),
+    command(
+        "findings",
+        "GET",
+        "/pr-reviews/findings",
+        "List PR review findings.",
+    )
+    .query(&[
+        param("page", "int", "Results page (starts at 1)."),
+        param("limit", "int", "Results per page (1-100)."),
+        param("severity", "str", ""),
+        param("pr_state", "str", ""),
+        param("search", "str", ""),
+        param("repository_full_name", "str", ""),
+        param(
+            "include_stats",
+            "bool",
+            "Include all-time impact statistics.",
+        ),
+    ]),
+    command(
+        "settings",
+        "GET",
+        "/pr-reviews/settings",
+        "Get the PR review settings.",
+    ),
+    command(
+        "settings update",
+        "PATCH",
+        "/pr-reviews/settings",
+        "Update the PR review settings. Use --data for fields that have no option.",
+    )
+    .body(&[
+        param("review_on_push", "bool", "Review new pushes to open PRs."),
+        param("block_on_findings", "bool", "Block PRs that have findings."),
+        param("blocking_severities", "list", "Severities that block a PR."),
+        param("approve_clean_prs", "bool", "Approve PRs without findings."),
+        param("target_branches", "list", "Branches that get reviews."),
+    ]),
+];
+
+const CHAT: &[Command] = &[
+    command("list", "GET", "/chat", "List chat sessions."),
+    command("get", "GET", "/chat/{chatId}", "Get one chat session."),
+    command(
+        "findings",
+        "GET",
+        "/chat/{chatId}/findings",
+        "List the findings of a chat session.",
+    ),
+    command(
+        "finding",
+        "GET",
+        "/chat/{chatId}/findings/{findingId}",
+        "Get one finding of a chat session.",
+    ),
+    command(
+        "files",
+        "GET",
+        "/chat/{chatId}/files",
+        "List the files of a chat session.",
+    ),
+    command(
+        "files download",
+        "GET",
+        "/chat/{chatId}/files/download",
+        "Download one file of a chat session.",
+    )
+    .query(&[param(
+        "path",
+        "str",
+        "Relative path in the session, or an absolute path under /workspace.",
+    )
+    .required()])
+    .binary(),
+    command(
+        "files archive",
+        "GET",
+        "/chat/{chatId}/files/archive",
+        "Download all files of a chat session as an archive.",
+    )
+    .binary(),
+];
+
+const INTEGRATIONS: &[Command] = &[
+    command("list","GET","/integrations","List the connected integrations."),
+    command("connect","POST","/integrations/{provider}/connect","Connect a Git provider. The provider is gitlab or bitbucket.").body(GIT_TOKEN_BODY),
+    command("validate","POST","/integrations/{provider}/validate","Validate a Git provider token. The provider is gitlab or bitbucket.").body(GIT_TOKEN_BODY),
+    command("install","POST","/integrations/{provider}/install-url","Create an installation link. The provider is github or slack. A person approves it.").link("url"),
+    command("disconnect","DELETE","/integrations/{provider}","Disconnect an integration.").query(&[param("installation_id", "int", "Installation ID. Required for github, gitlab, and bitbucket; unsupported for other providers.")]),
+];
+
+const CONNECTORS: &[Command] = &[
+    command("list","GET","/connectors","List network connectors."),
+    command("get","GET","/connectors/{connectorId}","Get one network connector.").query(&[param("include_command", "bool", "Include the one-time Docker enrollment command. The command contains sensitive connector credentials.")]),
+    command("status","GET","/connectors/{connectorId}/status","Get the status of a network connector."),
+];
+
+const TOKENS: &[Command] = &[
+    command("list","GET","/tokens","List API tokens.").query(&[param("type", "str", "")]),
+    command("create","POST","/tokens","Create an API token.").body(&[param("type", "str", "Token type, personal or service.").required(),param("name", "str", "Token name.").required(),param("scopes", "list", "API scopes for the token."),param("rbac_scopes", "json-list", "JSON array of resource restrictions; each item has type target, tag, or business_unit and a value."),param("expires_at", "str", "Absolute expiration date/time (ISO 8601; mutually exclusive with --expires-in-days)."),param("expires_in_days", "int", "Days until the token expires.")]),
+    command("revoke","DELETE","/tokens/{tokenId}","Revoke an API token."),
 ];
 
 const DEFAULT_VERBS: &[(Text, Text)] = &[

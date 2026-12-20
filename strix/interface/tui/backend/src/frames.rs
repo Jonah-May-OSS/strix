@@ -27,12 +27,106 @@ pub(super) struct DisplayFrames {
 type StateUpdate<'p> = (u64, Obj<'p>, Obj<'p>);
 type CollectionUpdate<'p> = (u64, Obj<'p>, Obj<'p>, Obj<'p>);
 
+#[pyclass(get_all, set_all, module = "strix.interface.tui.backend")]
+#[derive(Default)]
+struct CollectionState {
+    revision: u64,
+    index: Option<Py<PyBytes>>,
+    source_cursor: Option<Py<PyAny>>,
+}
+
 #[pymethods]
 impl DisplayFrames {
     #[new]
     #[pyo3(signature=(*_args, **_kwargs))]
     fn new(_args: &Bound<'_, PyTuple>, _kwargs: Option<&Map<'_>>) -> Self {
         Self::default()
+    }
+
+    fn _init_frames(slf: &Bound<'_, Self>, controller: &Obj<'_>) -> PyResult<()> {
+        let py = slf.py();
+        let aio = py.import("asyncio")?;
+        slf.setattr("controller", controller)?;
+        for name in [
+            "_socket",
+            "_reader_task",
+            "_broadcast_task",
+            "_state_fingerprint",
+        ] {
+            slf.setattr(name, py.None())?;
+        }
+        slf.setattr("_broadcast_event", aio.call_method0("Event")?)?;
+        for name in ["_write_lock", "_sync_lock"] {
+            slf.setattr(name, aio.call_method0("Lock")?)?;
+        }
+        slf.setattr("_state_revision", 0)?;
+        let collections = PyDict::new(py);
+        for name in server(py)?.getattr("_COLLECTIONS")?.try_iter()? {
+            collections.set_item(name?, Bound::new(py, CollectionState::default())?)?;
+        }
+        slf.setattr("_collections", collections)?;
+        slf.setattr("activated", false)?;
+        controller.call_method1("set_change_callback", (slf.getattr("notify_changed")?,))?;
+        Ok(())
+    }
+
+    fn _resync_response<'p>(
+        slf: &Bound<'p, Self>,
+        request_id: &str,
+        payload: &Obj<'p>,
+    ) -> PyResult<(Map<'p>, Obj<'p>)> {
+        let py = slf.py();
+        let name = get(payload, "collection")?;
+        let choices = server(py)?.getattr("_COLLECTIONS")?;
+        if !name.is_instance_of::<PyString>() || !choices.contains(&name)? {
+            let labels = PyString::new(py, ", ").call_method1("join", (choices,))?;
+            return Err(PyValueError::new_err(format!(
+                "collection must be one of: {labels}"
+            )));
+        }
+        let result = kw!(py,"collection"=>&name,"resyncing"=>true);
+        let response = Self::_command_result(
+            slf,
+            request_id,
+            &PyString::new(py, "collection.resync"),
+            &result,
+        )?;
+        Ok((response, name))
+    }
+
+    fn _command_result<'p>(
+        slf: &Bound<'p, Self>,
+        request_id: &str,
+        command: &Obj<'p>,
+        result: &Obj<'p>,
+    ) -> PyResult<Map<'p>> {
+        let py = slf.py();
+        let body = kw!(py,"ok"=>true,"command"=>command,"result"=>result);
+        protocol::envelope(py, "command_result", &body, Some(request_id))
+    }
+
+    #[pyo3(signature=(raw,request_id,command,exc))]
+    fn _command_failure<'p>(
+        slf: &Bound<'p, Self>,
+        raw: &Bound<'p, PyBytes>,
+        request_id: Option<Obj<'p>>,
+        command: Obj<'p>,
+        exc: &Obj<'p>,
+    ) -> PyResult<Option<Map<'p>>> {
+        let py = slf.py();
+        let (id, label) = if request_id.is_some() {
+            (request_id, command)
+        } else {
+            protocol::error_identity(raw)?
+        };
+        let Some(id) = id else {
+            server(py)?
+                .getattr("logger")?
+                .call_method1("warning", ("Ignoring uncorrelatable TUI command: %s", exc))?;
+            return Ok(None);
+        };
+        let body = kw!(py,"ok"=>false,"command"=>label,"error"=>protocol::structured_error(exc)?);
+        protocol::envelope(py, "command_result", &body, Some(id.extract()?)).map(Some)
     }
 
     fn _close_socket(slf: &Bound<'_, Self>) -> PyResult<()> {
