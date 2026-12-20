@@ -55,7 +55,7 @@ class AgentRuntime:
     user_wake_required: bool = False
 
 
-class AgentCoordinator:
+class AgentCoordinator(storage.BudgetState):
     """Single owner for graph state, SDK runtimes, messages, and resume snapshots."""
 
     def __init__(self) -> None:
@@ -75,16 +75,6 @@ class AgentCoordinator:
         self._snapshot_path: Path | None = None
         self.is_shutting_down = False
         self.root_finish_tool = "finish_scan"
-        self._budget_stopped = False
-        self._reserve_stopped = False
-        self._budget_paused = False
-        self._operator_paused = False
-        # The operator's own pause, which ending a provider pause must not lift.
-        self._operator_hold = False
-        self._resume_epoch = 0
-        self._pause_reason: str | None = None
-        self._pause_detail: str | None = None
-        self._budget_policy: BudgetPolicy = "stop"
         self._extend_budget: Callable[[], None] | None = None
         self._set_budget_limit: Callable[[float | None], None] | None = None
 
@@ -96,60 +86,12 @@ class AgentCoordinator:
         if self.action_approvals is not None:
             self.action_approvals.block_pending()
 
-    @property
-    def budget_stopped(self) -> bool:
-        return self._budget_stopped
-
     async def trigger_budget_stop(self) -> None:
         """Signal a scan-wide budget stop and wake every parked agent so it exits."""
         async with self._lock:
             self._budget_stopped = True
             for runtime in self.runtimes.values():
                 runtime.wake.set()
-
-    @property
-    def reserve_stopped(self) -> bool:
-        return self._reserve_stopped
-
-    @property
-    def budget_paused(self) -> bool:
-        return self._budget_paused
-
-    @property
-    def operator_paused(self) -> bool:
-        return self._operator_paused
-
-    @property
-    def operator_hold(self) -> bool:
-        """The operator paused the scan, whether or not the provider paused it too."""
-        return self._operator_hold
-
-    @property
-    def pause_reason(self) -> str | None:
-        """Why the scan is paused when the LLM provider caused it, else ``None``."""
-        return self._pause_reason
-
-    @property
-    def pause_detail(self) -> str | None:
-        return self._pause_detail
-
-    @property
-    def resume_epoch(self) -> int:
-        """Bumped by every ``resume_budget``; an agent parks against the value it read."""
-        return self._resume_epoch
-
-    @property
-    def budget_policy(self) -> BudgetPolicy:
-        return self._budget_policy
-
-    def set_budget_policy(self, policy: BudgetPolicy) -> None:
-        self._budget_policy = policy
-
-    def set_budget_extender(self, extend: Callable[[], None]) -> None:
-        self._extend_budget = extend
-
-    def set_budget_limit_setter(self, setter: Callable[[float | None], None]) -> None:
-        self._set_budget_limit = setter
 
     async def pause_for_budget(self, agent_id: str) -> None:
         async with self._lock:

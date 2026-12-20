@@ -2,7 +2,7 @@ use super::*;
 use pyo3::types::PyTuple;
 
 pub const VERSION: u8 = 3;
-const CAPABILITIES: [&str; 5] = [
+pub(super) const CAPABILITIES: [&str; 5] = [
     "state-revisions",
     "collection-deltas",
     "structured-command-errors",
@@ -78,7 +78,7 @@ fn decoded<'p>(raw: &Bound<'p, PyBytes>) -> PyResult<Obj<'p>> {
 }
 
 #[pyfunction]
-fn validate_ready(raw: &Bound<'_, PyBytes>) -> PyResult<()> {
+pub(super) fn validate_ready(raw: &Bound<'_, PyBytes>) -> PyResult<()> {
     let message = decoded(raw)?;
     if !message.is_instance_of::<PyDict>() {
         return Err(pyo3::exceptions::PyTypeError::new_err(
@@ -160,7 +160,7 @@ fn ready_requires_ordered_capabilities() -> PyResult<()> {
 // Wire lengths are big-endian. Check the peer's advertised size before
 // allocating a buffer or asking the event loop to read the payload.
 #[pyfunction]
-fn frame_size(header: &[u8], maximum: usize) -> PyResult<usize> {
+pub(super) fn frame_size(header: &[u8], maximum: usize) -> PyResult<usize> {
     use pyo3::exceptions::PyConnectionError;
     let bytes: [u8; 4] = header
         .try_into()

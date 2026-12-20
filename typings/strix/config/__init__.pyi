@@ -2,7 +2,8 @@ from collections.abc import Callable
 from typing import Any, Literal
 
 from agents.model_settings import ModelSettings
-from agents.models.interface import Model
+from agents.models.interface import Model, ModelProvider
+from agents.models.multi_provider import MultiProvider
 from agents.retry import ModelRetrySettings, RetryPolicyContext
 
 from strix.config.loader import (
@@ -112,6 +113,10 @@ _SUBAGENT_BUDGET_RESERVE: float
 def _validate_budget(max_budget_usd: float | None) -> None: ...
 
 class CostBudget:
+    def before_request(self, context: Any) -> None: ...
+    def warn_turns(self, context: Any, items: list[Any]) -> None: ...
+    def warn_cost(self, context: Any, items: list[Any]) -> None: ...
+    def record_usage(self, context: Any, agent: Any, response: Any, model: str) -> None: ...
     def __init__(
         self,
         max_budget_usd: float | None,
@@ -174,3 +179,18 @@ def preflight_providers(model_name: str, settings: Settings) -> dict[str, Any]: 
 def preflight_payload(
     name: str, extra_headers: dict[str, str] | None, extra_body: dict[str, Any] | None, timeout: int
 ) -> dict[str, Any]: ...
+
+class _CredentialedLitellmProvider(ModelProvider):
+    def __init__(self, api_key: str | None, base_url: str | None) -> None: ...
+    def get_model(self, model_name: str | None) -> Model: ...
+
+class StrixProvider(MultiProvider):
+    def __init__(
+        self,
+        *,
+        api_key: str | None = None,
+        base_url: str | None = None,
+        use_responses: bool | None = None,
+        **kwargs: Any,
+    ) -> None: ...
+    def get_model(self, model_name: str | None) -> Model: ...

@@ -53,7 +53,7 @@ set_retry_attempt = diagnostics.set_retry_attempt
 unregister_sink = diagnostics.unregister_sink
 CANCEL_REASON_PREFIX: str
 
-class RequestLoggingModel(diagnostics._LoggingModel, Model):
+class _ResponseMethods(Model):
     async def close(self) -> None: ...
     async def get_response(
         self,
@@ -83,3 +83,9 @@ class RequestLoggingModel(diagnostics._LoggingModel, Model):
         conversation_id: str | None,
         prompt: ResponsePromptParam | None,
     ) -> AsyncIterator[TResponseStreamEvent]: ...
+
+class RequestLoggingModel(diagnostics._LoggingModel, _ResponseMethods): ...
+
+class _NonStreamingModel(_ResponseMethods):
+    _inner: Model
+    def __init__(self, inner: Model) -> None: ...

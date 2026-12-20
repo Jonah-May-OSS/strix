@@ -2,7 +2,6 @@ import ipaddress
 import json
 import logging
 import os
-import re
 import shutil
 import subprocess
 import tempfile
@@ -495,110 +494,17 @@ def read_target_list_file(path_str: str) -> list[str]:
     return targets
 
 
-def sanitize_name(name: str) -> str:
-    sanitized = re.sub(r"[^A-Za-z0-9._-]", "-", name.strip())
-    return sanitized or "target"
-
-
-def derive_repo_base_name(repo_url: str) -> str:
-    if repo_url.endswith("/"):
-        repo_url = repo_url[:-1]
-
-    if ":" in repo_url and repo_url.startswith("git@"):
-        path_part = repo_url.split(":", 1)[1]
-    else:
-        path_part = urlparse(repo_url).path or repo_url
-
-    candidate = path_part.split("/")[-1]
-    if candidate.endswith(".git"):
-        candidate = candidate[:-4]
-
-    return sanitize_name(candidate or "repository")
-
-
-def derive_local_base_name(path_str: str) -> str:
-    try:
-        base = Path(path_str).resolve().name
-    except (OSError, RuntimeError):
-        base = Path(path_str).name
-    return sanitize_name(base or "workspace")
-
-
-def assign_workspace_subdirs(targets_info: list[dict[str, Any]]) -> None:
-    name_counts: dict[str, int] = {}
-
-    for target in targets_info:
-        target_type = target["type"]
-        details = target["details"]
-
-        base_name: str | None = None
-        if target_type == "repository":
-            base_name = derive_repo_base_name(details["target_repo"])
-        elif target_type == "local_code":
-            base_name = derive_local_base_name(details.get("target_path", "local"))
-
-        if base_name is None:
-            continue
-
-        count = name_counts.get(base_name, 0) + 1
-        name_counts[base_name] = count
-
-        workspace_subdir = base_name if count == 1 else f"{base_name}-{count}"
-
-        details["workspace_subdir"] = workspace_subdir
-
-
-def is_whitebox_scan(targets_info: list[dict[str, Any]]) -> bool:
-    """True iff any target is a local source tree (whitebox / source-aware)."""
-    return any(t.get("type") == "local_code" for t in targets_info or [])
-
-
-def collect_local_sources(targets_info: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    local_sources: list[dict[str, Any]] = []
-
-    for target_info in targets_info:
-        details = target_info["details"]
-        workspace_subdir = details.get("workspace_subdir")
-
-        if target_info["type"] == "local_code" and "target_path" in details:
-            local_sources.append(
-                {
-                    "source_path": details["target_path"],
-                    "workspace_subdir": workspace_subdir,
-                    "protect_metadata": True,
-                    "read_only": bool(details.get("read_only")),
-                }
-            )
-
-        elif target_info["type"] == "repository" and "cloned_repo_path" in details:
-            local_sources.append(
-                {
-                    "source_path": details["cloned_repo_path"],
-                    "workspace_subdir": workspace_subdir,
-                    "protect_metadata": False,
-                }
-            )
-
-    return local_sources
+sanitize_name = environment.sanitize_name
+derive_repo_base_name = environment.derive_repo_base_name
+derive_local_base_name = environment.derive_local_base_name
+assign_workspace_subdirs = environment.assign_workspace_subdirs
+is_whitebox_scan = environment.is_whitebox_scan
+collect_local_sources = environment.collect_local_sources
+dedupe_local_targets = environment.dedupe_local_targets
 
 
 _is_within = environment._is_within
 check_mountable_dir = environment.check_mountable_dir
-
-
-def dedupe_local_targets(targets_info: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    result: list[dict[str, Any]] = []
-    seen_paths: set[str] = set()
-    for target in targets_info:
-        details = target.get("details") or {}
-        path = details.get("target_path")
-        if target.get("type") != "local_code" or not path:
-            result.append(target)
-            continue
-        if path not in seen_paths:
-            seen_paths.add(path)
-            result.append(target)
-    return result
 
 
 def _is_localhost_host(host: str) -> bool:

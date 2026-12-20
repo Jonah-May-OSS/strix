@@ -9,6 +9,7 @@ mod history;
 mod model_names;
 mod model_policy;
 mod probes;
+mod providers;
 mod sdk_defaults;
 mod subscription;
 mod validation;
@@ -27,6 +28,11 @@ const FUNCTIONS: [&str; 3] = ["apply_config_override", "load_settings", "persist
 
 #[pyfunction(pass_module)]
 fn __getattr__<'p>(m: &Bound<'p, PyModule>, name: &str) -> PyResult<Bound<'p, PyAny>> {
+    if matches!(name, "StrixProvider" | "_CredentialedLitellmProvider") {
+        let class = providers::provider_class(m, name)?;
+        m.setattr(name, &class)?;
+        return Ok(class);
+    }
     let source = if MODELS.contains(&name) {
         "strix.config.settings"
     } else if FUNCTIONS.contains(&name) {

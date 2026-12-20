@@ -6,6 +6,16 @@ use pyo3::exceptions::{
     PyGeneratorExit, PyRuntimeError, PyStopAsyncIteration, PyStopIteration, PyTypeError,
 };
 
+// A replay uses the same await protocol but leaves accounting to the inner
+// model. Creating a second attempt here would double-charge the request.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Mode {
+    LoggedResponse,
+    LoggedStream,
+    Direct,
+    Replay,
+}
+
 struct Pending {
     model: Object,
     args: Py<PyTuple>,
@@ -16,15 +26,16 @@ struct Stream {
     pending: Option<Pending>,
     attempt: Option<Object>,
     iterator: Option<Object>,
-    streaming: bool,
+    mode: Mode,
     busy: bool,
+    replay_model: Option<Object>,
 }
 
 pub(super) fn request<'p>(
     model: &Obj<'p>,
     args: Bound<'p, PyTuple>,
     kwargs: Bound<'p, PyDict>,
-    streaming: bool,
+    mode: Mode,
 ) -> PyResult<Obj<'p>> {
     let py = model.py();
     let stream = Bound::new(
@@ -37,11 +48,12 @@ pub(super) fn request<'p>(
             }),
             attempt: None,
             iterator: None,
-            streaming,
+            mode,
             busy: false,
+            replay_model: None,
         },
     )?;
-    if streaming {
+    if matches!(mode, Mode::LoggedStream | Mode::Replay) {
         Ok(stream.into_any())
     } else {
         Ok(Step::new(&stream, Action::Next)?.into_any())
@@ -53,6 +65,18 @@ impl Stream {
         let args = pending.args.bind(py);
         let kwargs = pending.kwargs.bind(py);
         let model = pending.model.bind(py);
+        if matches!(self.mode, Mode::Direct | Mode::Replay) {
+            let inner = model.getattr("_inner")?;
+            self.iterator = Some(
+                inner
+                    .call_method("get_response", args, Some(kwargs))?
+                    .unbind(),
+            );
+            if self.mode == Mode::Replay {
+                self.replay_model = Some(inner.unbind());
+            }
+            return Ok(());
+        }
         let fields = PyTuple::new(
             py,
             [
@@ -65,7 +89,7 @@ impl Stream {
             ],
         )?;
         let opts = PyDict::new(py);
-        opts.set_item("streaming", self.streaming)?;
+        opts.set_item("streaming", self.mode == Mode::LoggedStream)?;
         let attempt = py.import("strix.telemetry.diagnostics")?.call_method(
             "_RequestAttempt",
             (model, fields),
@@ -73,7 +97,7 @@ impl Stream {
         )?;
         attempt.call_method0("__enter__")?;
         self.attempt = Some(attempt.unbind());
-        let name = if self.streaming {
+        let name = if self.mode == Mode::LoggedStream {
             "stream_response"
         } else {
             "get_response"
@@ -81,7 +105,7 @@ impl Stream {
         let operation = model
             .getattr("_inner")?
             .call_method(name, args, Some(kwargs))?;
-        let iterator = if self.streaming {
+        let iterator = if self.mode == Mode::LoggedStream {
             py.import("builtins")?.call_method1("aiter", (operation,))?
         } else {
             operation
@@ -97,7 +121,7 @@ impl Stream {
         let Some(iterator) = self.iterator.as_ref() else {
             return Err(PyStopAsyncIteration::new_err(()));
         };
-        let op = if self.streaming {
+        let op = if self.mode == Mode::LoggedStream {
             iterator.bind(py).call_method0("__anext__")?
         } else {
             iterator.bind(py).clone()
@@ -112,6 +136,7 @@ impl Stream {
         error: Option<&PyErr>,
     ) -> PyResult<()> {
         self.pending = None;
+        self.replay_model = None;
         self.iterator = None;
         let Some(attempt) = self.attempt.take() else {
             return Ok(());
@@ -134,7 +159,17 @@ impl Stream {
     fn settled(&mut self, py: Python<'_>, error: &PyErr) -> PyResult<()> {
         if error.is_instance_of::<PyStopIteration>(py) {
             let output = error.value(py).getattr("value")?;
-            if self.streaming {
+            if let Some(inner) = self.replay_model.take() {
+                self.finish(py, None, None)?;
+                let label = py
+                    .import("builtins")?
+                    .call_method1("getattr", (inner, "model", py.None()))?;
+                let event = py
+                    .import("strix.config.models")?
+                    .call_method1("_completed_stream_event", (output, label))?;
+                return Err(PyStopIteration::new_err((event.unbind(),)));
+            }
+            if self.mode == Mode::LoggedStream {
                 if let Some(attempt) = &self.attempt {
                     if let Err(err) = attempt.bind(py).call_method1("observe", (output,)) {
                         self.finish(py, None, Some(&err))?;
@@ -145,7 +180,7 @@ impl Stream {
             }
             return self.finish(py, Some(&output), None);
         }
-        if self.streaming && error.is_instance_of::<PyStopAsyncIteration>(py) {
+        if self.mode == Mode::LoggedStream && error.is_instance_of::<PyStopAsyncIteration>(py) {
             return self.finish(py, None, None);
         }
         self.finish(py, None, Some(error))
@@ -192,11 +227,13 @@ impl Stream {
             visit.call(&p.args)?;
             visit.call(&p.kwargs)?;
         }
+        visit.call(&self.replay_model)?;
         visit.call(&self.iterator)?;
         visit.call(&self.attempt)
     }
     fn __clear__(&mut self) {
         self.pending = None;
+        self.replay_model = None;
         self.iterator = None;
         self.attempt = None;
     }
@@ -356,8 +393,9 @@ mod tests {
                 pending: None,
                 attempt: Some(attempt.clone().unbind()),
                 iterator: Some(operation.unbind()),
-                streaming: false,
+                mode: Mode::LoggedResponse,
                 busy: false,
+                replay_model: None,
             },
         )?;
         let step = Step::new(&stream, Action::Next)?;

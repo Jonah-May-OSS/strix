@@ -2,6 +2,8 @@
 #[path = "../../../shared/api.rs"]
 mod api;
 use api::*;
+#[path = "../../../../await_sdk.rs"]
+mod await_sdk;
 mod display;
 mod frames;
 mod projection;
