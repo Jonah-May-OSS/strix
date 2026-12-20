@@ -206,20 +206,6 @@ class McpRegistry(naming.RegistryView):
     def __init__(self) -> None:
         self._init_registry()
 
-    def register(self, request: McpConnectionRequest) -> McpConnectionEntry:
-        """Register an inert request without opening a network connection."""
-        entry = McpConnectionEntry(
-            name=request.config.name,
-            connection_config=request.config,
-            purpose=request.purpose or request.config.notes,
-            result_transform=request.result_transform,
-            provider=request.provider,
-            refresh_token=request.refresh_token,
-        )
-        entry.set_status_sink(self._status_sink)
-        self._entries[entry.name] = entry
-        return entry
-
     def add(
         self,
         *,
@@ -256,9 +242,7 @@ class McpRegistry(naming.RegistryView):
             refresh_token=refresh_token,
             state="connected",
         )
-        entry.set_status_sink(self._status_sink)
-        self._entries[name] = entry
-        return entry
+        return self._store_entry(entry)
 
     def start_warmup(self, *, max_concurrency: int = 6) -> asyncio.Task[None]:
         """Connect and list every configured entry with a fixed concurrency bound."""

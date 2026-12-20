@@ -1,10 +1,14 @@
 from collections.abc import AsyncIterator
 from typing import Any
 
+from agents.agent_output import AgentOutputSchemaBase
+from agents.handoffs import Handoff
 from agents.items import ModelResponse, TResponseInputItem, TResponseStreamEvent
 from agents.model_settings import ModelSettings
-from agents.models.interface import Model
+from agents.models.interface import Model, ModelTracing
 from agents.retry import ModelRetryAdvice, ModelRetryAdviceRequest
+from agents.tool import Tool
+from openai.types.responses.response_prompt_param import ResponsePromptParam
 
 from strix.config.tool_call_ids import TurnCallIdRewriter
 
@@ -22,6 +26,36 @@ class ResponseGuard:
     def complete(self) -> None: ...
 
 class ResponseLimits:
+    async def close(self) -> None: ...
+    def _prepare_response(self, *args: Any, stream: bool) -> tuple[ResponseGuard, Any]: ...
+    async def get_response(
+        self,
+        system_instructions: str | None,
+        input: str | list[TResponseInputItem],  # noqa: A002
+        model_settings: ModelSettings,
+        tools: list[Tool],
+        output_schema: AgentOutputSchemaBase | None,
+        handoffs: list[Handoff],
+        tracing: ModelTracing,
+        *,
+        previous_response_id: str | None,
+        conversation_id: str | None,
+        prompt: ResponsePromptParam | None,
+    ) -> ModelResponse: ...
+    def stream_response(
+        self,
+        system_instructions: str | None,
+        input: str | list[TResponseInputItem],  # noqa: A002
+        model_settings: ModelSettings,
+        tools: list[Tool],
+        output_schema: AgentOutputSchemaBase | None,
+        handoffs: list[Handoff],
+        tracing: ModelTracing,
+        *,
+        previous_response_id: str | None,
+        conversation_id: str | None,
+        prompt: ResponsePromptParam | None,
+    ) -> AsyncIterator[TResponseStreamEvent]: ...
     def get_retry_advice(self, request: ModelRetryAdviceRequest) -> ModelRetryAdvice | None: ...
     def _guard_history(
         self,

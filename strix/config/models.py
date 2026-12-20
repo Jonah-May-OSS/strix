@@ -5,7 +5,7 @@ from __future__ import annotations
 import contextlib
 import logging
 from collections.abc import AsyncGenerator
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 from agents import (
     set_default_openai_api,  # noqa: F401 - SDK callback used by native route selection
@@ -56,13 +56,8 @@ request_timeout_extra_args = config.request_timeout_extra_args
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
-    from agents.agent_output import AgentOutputSchemaBase
-    from agents.handoffs import Handoff
-    from agents.items import ModelResponse, TResponseInputItem, TResponseStreamEvent
-    from agents.models.interface import ModelTracing
-    from agents.tool import Tool
+    from agents.items import ModelResponse, TResponseStreamEvent
     from openai import AsyncOpenAI
-    from openai.types.responses.response_prompt_param import ResponsePromptParam
 
     from strix.config.settings import ReasoningEffort, Settings
 
@@ -143,70 +138,13 @@ class _TurnGuardModel(ResponseLimits, Model):
     the first event and the whole stream.
     """
 
-    async def close(self) -> None:
-        await self._inner.close()
+    async def _response(self, *args: Any) -> ModelResponse:
+        guard, response = self._prepare_response(*args, stream=False)
+        return guard.finish(await response)
 
-    async def get_response(
-        self,
-        system_instructions: str | None,
-        input: str | list[TResponseInputItem],  # noqa: A002
-        model_settings: ModelSettings,
-        tools: list[Tool],
-        output_schema: AgentOutputSchemaBase | None,
-        handoffs: list[Handoff],
-        tracing: ModelTracing,
-        *,
-        previous_response_id: str | None,
-        conversation_id: str | None,
-        prompt: ResponsePromptParam | None,
-    ) -> ModelResponse:
-        system_instructions, sanitized, guard = self._guard_history(
-            system_instructions, input, model_settings
-        )
-        response = await self._inner.get_response(
-            system_instructions,
-            cast("str | list[TResponseInputItem]", sanitized),
-            model_settings,
-            tools,
-            output_schema,
-            handoffs,
-            tracing,
-            previous_response_id=previous_response_id,
-            conversation_id=conversation_id,
-            prompt=prompt,
-        )
-        return guard.finish(response)
-
-    async def stream_response(
-        self,
-        system_instructions: str | None,
-        input: str | list[TResponseInputItem],  # noqa: A002
-        model_settings: ModelSettings,
-        tools: list[Tool],
-        output_schema: AgentOutputSchemaBase | None,
-        handoffs: list[Handoff],
-        tracing: ModelTracing,
-        *,
-        previous_response_id: str | None,
-        conversation_id: str | None,
-        prompt: ResponsePromptParam | None,
-    ) -> AsyncIterator[TResponseStreamEvent]:
-        system_instructions, sanitized, guard = self._guard_history(
-            system_instructions, input, model_settings
-        )
-        stream = self._inner.stream_response(
-            system_instructions,
-            cast("str | list[TResponseInputItem]", sanitized),
-            model_settings,
-            tools,
-            output_schema,
-            handoffs,
-            tracing,
-            previous_response_id=previous_response_id,
-            conversation_id=conversation_id,
-            prompt=prompt,
-        )
-        async for event in guard.timed(stream):
+    async def _events(self, *args: Any) -> AsyncIterator[TResponseStreamEvent]:
+        guard, stream = self._prepare_response(*args, stream=True)
+        async for event in stream:
             guarded = guard.event(event)
             if guarded is not None:
                 yield guarded

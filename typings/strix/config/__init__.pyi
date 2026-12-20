@@ -56,6 +56,19 @@ __all__ = [
 ]
 
 def reasoning_settings(effort: str, extra_body: dict[str, Any] | None = ...) -> ModelSettings: ...
+def accepts_required_tool_choice(model_name: str | None) -> bool: ...
+def make_model_settings(
+    reasoning_effort: str | None,
+    *,
+    model_name: str,
+    force_required_tool_choice: bool = False,
+    parallel_tool_calls: bool = False,
+    request_timeout: float | None = None,
+    prompt_cache: bool = True,
+    extra_headers: dict[str, str] | None = None,
+    extra_body: dict[str, Any] | None = None,
+    has_tools: bool = True,
+) -> ModelSettings: ...
 def request_settings(
     model_name: str,
     reasoning_effort: str | None,

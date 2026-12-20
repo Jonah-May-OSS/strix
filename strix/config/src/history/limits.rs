@@ -80,8 +80,115 @@ struct ResponseLimits {
     _total_timeout: Option<f64>,
 }
 
+// Both SDK entry points must apply identical history repair and limits.
+// The Python coroutine and async generator keep provider context variables,
+// cancellation and early generator finalization on the consuming task.
 #[pymethods]
 impl ResponseLimits {
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature=(system_instructions,input,model_settings,tools,output_schema,handoffs,tracing,*,previous_response_id,conversation_id,prompt))]
+    fn get_response<'p>(
+        slf: &Bound<'p, Self>,
+        system_instructions: &Item<'p>,
+        input: &Item<'p>,
+        model_settings: &Item<'p>,
+        tools: &Item<'p>,
+        output_schema: &Item<'p>,
+        handoffs: &Item<'p>,
+        tracing: &Item<'p>,
+        previous_response_id: &Item<'p>,
+        conversation_id: &Item<'p>,
+        prompt: &Item<'p>,
+    ) -> PyResult<Item<'p>> {
+        let options = PyDict::new(slf.py());
+        options.set_item("previous_response_id", previous_response_id)?;
+        options.set_item("conversation_id", conversation_id)?;
+        options.set_item("prompt", prompt)?;
+        slf.call_method1(
+            "_response",
+            (
+                system_instructions,
+                input,
+                model_settings,
+                (tools, output_schema, handoffs, tracing),
+                options,
+            ),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature=(system_instructions,input,model_settings,tools,output_schema,handoffs,tracing,*,previous_response_id,conversation_id,prompt))]
+    fn stream_response<'p>(
+        slf: &Bound<'p, Self>,
+        system_instructions: &Item<'p>,
+        input: &Item<'p>,
+        model_settings: &Item<'p>,
+        tools: &Item<'p>,
+        output_schema: &Item<'p>,
+        handoffs: &Item<'p>,
+        tracing: &Item<'p>,
+        previous_response_id: &Item<'p>,
+        conversation_id: &Item<'p>,
+        prompt: &Item<'p>,
+    ) -> PyResult<Item<'p>> {
+        let options = PyDict::new(slf.py());
+        options.set_item("previous_response_id", previous_response_id)?;
+        options.set_item("conversation_id", conversation_id)?;
+        options.set_item("prompt", prompt)?;
+        slf.call_method1(
+            "_events",
+            (
+                system_instructions,
+                input,
+                model_settings,
+                (tools, output_schema, handoffs, tracing),
+                options,
+            ),
+        )
+    }
+    fn close<'p>(&self, py: Python<'p>) -> PyResult<Item<'p>> {
+        self._inner.bind(py).call_method0("close")
+    }
+
+    fn _prepare_response<'p>(
+        slf: &Bound<'p, Self>,
+        system: &Item<'p>,
+        input: &Item<'p>,
+        settings: &Item<'p>,
+        rest: &Bound<'p, pyo3::types::PyTuple>,
+        options: &Bound<'p, PyDict>,
+        stream: bool,
+    ) -> PyResult<(Item<'p>, Item<'p>)> {
+        let py = slf.py();
+        let (system, input, guard) = Self::_guard_history(slf, system, input, settings)?;
+        let args = pyo3::types::PyTuple::new(
+            py,
+            [
+                system,
+                input,
+                settings.clone(),
+                rest.get_item(0)?,
+                rest.get_item(1)?,
+                rest.get_item(2)?,
+                rest.get_item(3)?,
+            ],
+        )?;
+        let method = if stream {
+            "stream_response"
+        } else {
+            "get_response"
+        };
+        let result = slf
+            .getattr("_inner")?
+            .call_method(method, args, Some(options))?;
+        let result = if stream {
+            guard.timed(&result)?
+        } else {
+            result
+        };
+        Ok((Bound::new(py, guard)?.into_any(), result))
+    }
+
     #[new]
     #[pyo3(signature=(inner,*,max_tool_calls_per_turn=None,stream_idle_timeout=None,first_event_timeout=None,total_timeout=None))]
     fn new(

@@ -379,6 +379,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "strix-cli-args"
+version = "0.1.0"
+dependencies = [
+ "pyo3",
+ "pyo3-build-config",
+]
+
+[[package]]
 name = "strix-cloud"
 version = "0.1.0"
 dependencies = [

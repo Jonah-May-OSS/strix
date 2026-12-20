@@ -82,23 +82,7 @@ class GoTuiRuntime(_RuntimeDisplay):
         self._init_runtime(args)
 
     def init_run_state(self) -> None:
-        self.scan_config = {
-            "scan_id": self.args.run_name,
-            "targets": self.args.targets_info,
-            "user_instructions": self.args.instruction or "",
-            "run_name": self.args.run_name,
-            "diff_scope": self.args.diff_scope,
-            "scan_mode": self.args.scan_mode,
-            "non_interactive": False,
-            "local_sources": self.args.local_sources or [],
-            "workspace_files": getattr(self.args, "workspace_files", None) or [],
-            "scope_mode": self.args.scope_mode,
-            "skills": list(getattr(self.args, "skills", None) or []),
-            "diff_base": self.args.diff_base,
-            "resume_instruction": self.args.user_explicit_instruction or "",
-            "workspace_mount": getattr(self.args, "workspace_mount", None) or "",
-            "workspace_subdir": getattr(self.args, "workspace_subdir", None) or "",
-        }
+        self.scan_config = display.report_config(self.args, tui=True)
         self._hydrate_report()
 
     def _start_preparation(self) -> asyncio.Task[None] | None:
