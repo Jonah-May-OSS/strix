@@ -184,12 +184,9 @@ def _execute(
             idempotency_key=idempotency_key,
         )
     except BaseException as exc:
-        source_workflow.handle_request_failure(exc, token=token)
-        if scan_request_started:
-            if isinstance(exc, KeyboardInterrupt):
-                raise _interrupted_scan_launch_error(idempotency_key) from None
-            if isinstance(exc, Exception):
-                raise _ambiguous_scan_launch_error(exc, idempotency_key) from exc
+        source_workflow.handle_request_failure(
+            exc, token=token, request_started=scan_request_started
+        )
         raise
     finally:
         source_workflow.close()
@@ -198,18 +195,9 @@ def _execute(
     try:
         result = _validated_operation_result(http.check(response), cmd)
     except BaseException as exc:
-        source_workflow.handle_response_failure(
-            exc,
-            definitive=_scan_rejection_is_definitive(response),
-            token=token,
+        source_workflow.handle_bad_response(
+            exc, response, token=token, request_started=scan_request_started
         )
-        if (
-            source_workflow.upload_id is None
-            and scan_request_started
-            and not _scan_rejection_is_definitive(response)
-            and isinstance(exc, Exception)
-        ):
-            raise _ambiguous_scan_launch_error(exc, idempotency_key) from exc
         raise
     result = cloud_policy.wait_for_result(
         console, cmd, args, path, result, token=token, as_json=as_json

@@ -1,5 +1,5 @@
 import asyncio
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from logging import Logger
 from typing import Any, Literal
@@ -23,6 +23,18 @@ class FailureInfo:
     request_path: str | None = ...
     @property
     def retryable(self) -> bool: ...
+
+@dataclass
+class _Outcome:
+    value: Any = ...
+    dead: bool = ...
+    call_failure: FailureInfo | None = ...
+
+@dataclass
+class _Request:
+    job: Callable[[MCPServer], Awaitable[Any]]
+    future: asyncio.Future[_Outcome]
+    phase: Literal["connect", "call"]
 
 def classify(exc: BaseException) -> FailureInfo: ...
 

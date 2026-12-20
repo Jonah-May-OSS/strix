@@ -47,7 +47,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import dataclasses
 import logging
 import secrets
 import time
@@ -108,22 +107,8 @@ _call_semaphore = failures.call_semaphore
 McpConnectionUnavailableError = failures.McpConnectionUnavailableError
 
 
-@dataclasses.dataclass
-class _Outcome:
-    """What running one job resolved to: a value, a call failure, or a dead connection."""
-
-    value: Any = None
-    dead: bool = False
-    call_failure: FailureInfo | None = None
-
-
-@dataclasses.dataclass
-class _Request:
-    """One job handed to the supervising task, with the future its result lands in."""
-
-    job: Job
-    future: asyncio.Future[_Outcome]
-    phase: _Phase
+_Outcome = failures._Outcome
+_Request = failures._Request
 
 
 class SupervisedMcpSession(failures.SessionHealth):

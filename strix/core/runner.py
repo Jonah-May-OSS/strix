@@ -63,6 +63,7 @@ from strix.report import state as report_events
 from strix.report.state import get_global_report_state
 from strix.runtime import session_manager
 from strix.runtime import status as runtime_status
+from strix.storage import status_of
 from strix.telemetry import set_scan_phase
 from strix.telemetry.logging import (  # noqa: F401 - native run records
     set_scan_id,
@@ -669,8 +670,7 @@ async def run_strix_scan(
                 len(resume_instruction),
             )
 
-        async with coordinator._lock:
-            root_status = coordinator.statuses.get(root_id)
+        root_status = await status_of(coordinator, root_id)
 
         set_scan_phase("agent_loop")
         result = await run_agent_loop(
@@ -687,11 +687,12 @@ async def run_strix_scan(
             event_sink=event_sink,
             hooks=hooks,
         )
-        if not interactive and result is not None:
-            async with coordinator._lock:
-                root_completed = coordinator.statuses.get(root_id) == "completed"
-            if not root_completed:
-                runtime_status.log_missing_report(logger, scan_id, result)
+        if (
+            not interactive
+            and result is not None
+            and await status_of(coordinator, root_id) != "completed"
+        ):
+            runtime_status.log_missing_report(logger, scan_id, result)
         return result  # noqa: TRY300
     except (BudgetExceededError, RateLimitError) as exc:
         await runtime_status.record_exit(coordinator, root_id, scan_id, exc)

@@ -149,7 +149,7 @@ fn uncertain<'p>(
 }
 
 #[pyfunction(signature=(idempotency_key=None))]
-fn _interrupted_scan_launch_error<'p>(
+pub(super) fn _interrupted_scan_launch_error<'p>(
     py: Python<'p>,
     idempotency_key: Option<&str>,
 ) -> PyResult<Obj<'p>> {
@@ -157,7 +157,7 @@ fn _interrupted_scan_launch_error<'p>(
 }
 
 #[pyfunction(signature=(error,idempotency_key=None))]
-fn _ambiguous_scan_launch_error<'p>(
+pub(super) fn _ambiguous_scan_launch_error<'p>(
     error: &Obj<'p>,
     idempotency_key: Option<&str>,
 ) -> PyResult<Obj<'p>> {

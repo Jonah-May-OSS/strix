@@ -339,6 +339,40 @@ impl ReportHandler {
 
     /// Reject empty fields and bound message size in Unicode code points.
     /// Preserve the original whitespace on accepted values.
+    #[classattr]
+    #[pyo3(name = "server_version")]
+    const SERVER_VERSION: &'static str = "StrixViewer/1.0";
+
+    #[classattr]
+    const _STEER_MESSAGE_MAX: usize = 4000;
+
+    /// Standalone saved reports have no live callback. Validate the body
+    /// first so malformed requests retain the same 400 response.
+    fn _checked_message<'p>(slf: &Bound<'p, Self>) -> PyResult<Option<(Obj<'p>, Obj<'p>)>> {
+        let limit = slf.getattr("_STEER_MESSAGE_MAX")?.extract()?;
+        let fields = Self::_validated_message(slf, limit)?;
+        if fields.is_some()
+            && slf
+                .getattr("_viewer_state")?
+                .getattr("steer_handler")?
+                .is_none()
+        {
+            error(slf, 403, "steering_unavailable")?;
+            return Ok(None);
+        }
+        Ok(fields)
+    }
+
+    fn _delivery_response(slf: &Bound<'_, Self>, delivered: &Obj<'_>) -> PyResult<()> {
+        let reply = PyDict::new(slf.py());
+        let success = delivered.is_truthy()?;
+        reply.set_item("ok", success)?;
+        if !success {
+            reply.set_item("error", "not_delivered")?;
+        }
+        send_json(slf, 200, &reply, None)
+    }
+
     fn _validated_message<'p>(
         slf: &Bound<'p, Self>,
         maximum: usize,

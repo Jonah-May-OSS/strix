@@ -6,19 +6,15 @@ import asyncio
 import webbrowser  # noqa: F401 - native viewer browser callback
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from strix.config import load_settings
 from strix.config.settings import DEFAULT_MAX_TURNS  # noqa: F401 - native display defaults
-from strix.interface.tui.backend import _DisplayState
-from strix.interface.tui.backend.live_view import TuiLiveView
+from strix.interface.tui.backend import _ControllerState
+from strix.interface.tui.backend.live_view import (
+    TuiLiveView,  # noqa: F401 - native display defaults
+)
 from strix.interface.utils import is_subscription_run  # noqa: F401 - native state projection
-
-
-if TYPE_CHECKING:
-    import argparse
-
-    from strix.report.state import ReportState
 
 
 ChangeCallback = Callable[[], None]
@@ -27,30 +23,8 @@ VerifyCallback = Callable[[], Awaitable[None]]
 QuitCallback = Callable[[], Awaitable[None]]
 
 
-class TuiController(_DisplayState):
+class TuiController(_ControllerState):
     """Own setup state and expose serializable scan state to any TUI."""
-
-    def __init__(
-        self,
-        args: argparse.Namespace,
-        *,
-        live_view: TuiLiveView | None = None,
-        coordinator: Any = None,
-        report_state: ReportState | None = None,
-        on_start: StartCallback | None = None,
-        on_verify: VerifyCallback | None = None,
-        on_quit: QuitCallback | None = None,
-        on_change: ChangeCallback | None = None,
-    ) -> None:
-        self.args = args
-        self.live_view = live_view or TuiLiveView()
-        self.coordinator = coordinator
-        self.report_state = report_state
-        self._init_display(args)
-        self._on_start = on_start
-        self._on_verify = on_verify
-        self._on_quit = on_quit
-        self._on_change = on_change
 
     async def handle(self, command: str, payload: dict[str, Any]) -> dict[str, Any]:
         handlers = {
@@ -91,9 +65,7 @@ class TuiController(_DisplayState):
             raise RuntimeError("Scan is already starting or running")
         # Launching with no target mounts the working directory, so it requires
         # the user's explicit confirmation rather than happening silently.
-        mount_working_dir = payload.get("mount_working_dir", False)
-        if not isinstance(mount_working_dir, bool):
-            raise TypeError("mount_working_dir must be a boolean")
+        mount_working_dir = self._mount_requested(payload)
         model = (load_settings().llm.model or "").strip()
         if not model:
             raise ValueError("No model configured. Set STRIX_LLM first.")
@@ -109,10 +81,7 @@ class TuiController(_DisplayState):
             # Mounting the working directory needs the user's confirmation, and
             # that is asked in the live view. Enter it now and prepare nothing
             # until the answer arrives, so declining leaves no run behind.
-            self.pending_workspace_mount = str(Path.cwd())
-            self.setup_mode = False
-            self.scan_started = True
-            self.scan_state = "preparing"
+            self._request_mount_consent(str(Path.cwd()))
             return {"started": True}
         await self._begin_scan()
         return {"started": True}
@@ -145,17 +114,7 @@ class TuiController(_DisplayState):
 
     async def _confirm_mount(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Answer the pending working-directory mount asked for in the live view."""
-        mount = self.pending_workspace_mount
-        if mount is None:
-            raise RuntimeError("No mount confirmation is pending")
-        approved = payload.get("approved")
-        if not isinstance(approved, bool):
-            raise TypeError("approved must be a boolean")
-        self.pending_workspace_mount = None
-        # Declining skips the mount, it does not abandon the scan. The prompt is
-        # the whole of the input either way; the working directory is only an
-        # extra the agent may look at, so the run goes ahead without one.
-        self.workspace_mount = mount if approved else None
+        approved = self._record_mount_consent(payload)
         await self._begin_scan()
         return {"approved": approved}
 

@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from os import stat_result
 from pathlib import Path
 from typing import Any
@@ -123,12 +124,29 @@ def validate_upload_receipt(requested: Any, *, token: str | None) -> tuple[str, 
 class UploadCleanup:
     def show_dry_run(self, console: Any, args: Any, *, as_json: bool) -> bool: ...
     def mark_launch_started(self) -> None: ...
-    def handle_request_failure(self, error: BaseException, *, token: str | None) -> None: ...
+    def handle_request_failure(
+        self, error: BaseException, *, token: str | None, request_started: bool = False
+    ) -> None: ...
+    def handle_bad_response(
+        self,
+        error: BaseException,
+        response: requests.Response,
+        *,
+        token: str | None,
+        request_started: bool,
+    ) -> None: ...
     def handle_response_failure(
         self, error: BaseException, *, definitive: bool, token: str | None
     ) -> None: ...
     def wrap_result(self, result: Any, args: Any) -> Any: ...
     def close(self) -> None: ...
+
+@dataclass
+class UploadRecord(UploadCleanup):
+    bundle: SourceBundle | None = None
+    upload_id: str | None = None
+    idempotency_key: str | None = None
+    _launch_started: bool = False
 
 def _delete_upload(upload_id: str, *, token: str | None) -> None: ...
 def discard_upload(upload_id: str, error: BaseException, *, token: str | None) -> None: ...

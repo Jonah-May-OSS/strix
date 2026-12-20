@@ -27,6 +27,7 @@ mod notes;
 mod preview;
 mod review_lifecycle;
 mod review_paths;
+mod session_records;
 mod sessions;
 mod snapshot;
 mod todos;
@@ -189,6 +190,7 @@ fn storage(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(approval_review::build_execution_facts, m)?)?;
     m.add_function(wrap_pyfunction!(approval_review::approval_state, m)?)?;
     m.add_function(wrap_pyfunction!(approval_review::approval_files, m)?)?;
+    session_records::register(m)?;
     m.add_class::<budget_state::BudgetState>()?;
     m.add_function(wrap_pyfunction!(budget_state::enforce_budget_stop, m)?)?;
     m.add_function(wrap_pyfunction!(approval_judge::judge_approval, m)?)?;

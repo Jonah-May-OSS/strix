@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from strix import storage
@@ -12,13 +11,8 @@ from strix.core.sessions import session_write_lock
 
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
-    from pathlib import Path
-
     from agents.items import TResponseInputItem
-    from agents.memory import Session
 
-    from strix.core.action_approvals import ActionApprovalGuard
 
 logger = logging.getLogger(__name__)
 
@@ -26,134 +20,17 @@ Status = Literal["running", "waiting", "completed", "stopped", "crashed", "faile
 
 BudgetPolicy = Literal["stop", "pause"]
 
-TERMINAL_STATUSES: frozenset[str] = frozenset({"completed", "stopped", "crashed", "failed"})
-
-# Agents that still have work to do or to wake up for. A parked agent is mid-task:
-# a scan is not finished while one exists, and it can be stopped like any other.
-ACTIVE_STATUSES: frozenset[str] = frozenset({"running", "waiting", "budget_paused"})
-
-# Why an agent parked. The user can message any agent, so this - not the agent's
-# position in the tree - decides whether waiting is bounded: only an agent waiting
-# on other agents is re-checked on a timer.
+TERMINAL_STATUSES = storage.TERMINAL_STATUSES
+ACTIVE_STATUSES = storage.ACTIVE_STATUSES
 WaitKind = Literal["user", "agents", "stalled"]
-
-
-@dataclass(slots=True)
-class AgentRuntime:
-    # Effective route for this run; a resumed agent's saved effort model may be gone.
-    model: str | None = None
-    session: Session | None = None
-    task: asyncio.Task[Any] | None = None
-    stream: Any | None = None
-    interrupt_on_message: bool = False
-    # Whether the agent's loop parks after a terminal state and can be woken by a
-    # later message. A non-interactive loop returns instead, so once such an
-    # agent is terminal nothing will ever read its mailbox again.
-    resumable: bool = True
-    wake: asyncio.Event = field(default_factory=asyncio.Event)
-    mailbox: list[dict[str, Any]] = field(default_factory=list)
-    user_wake_required: bool = False
+AgentRuntime = storage.AgentRuntime
 
 
 class AgentCoordinator(storage.BudgetState):
     """Single owner for graph state, SDK runtimes, messages, and resume snapshots."""
 
     def __init__(self) -> None:
-        self.action_approvals: ActionApprovalGuard | None = None
-        self.statuses: dict[str, Status] = {}
-        self.parent_of: dict[str, str | None] = {}
-        self.names: dict[str, str] = {}
-        self.metadata: dict[str, dict[str, Any]] = {}
-        self.pending_counts: dict[str, int] = {}
-        self.errors: dict[str, str] = {}
-        self.recovery_counts: dict[str, int] = {}
-        self.idle_resume_counts: dict[str, int] = {}
-        self.wait_kinds: dict[str, WaitKind] = {}
-        self.runtimes: dict[str, AgentRuntime] = {}
-        self._parent_notified: set[str] = set()
-        self._lock = asyncio.Lock()
-        self._snapshot_path: Path | None = None
-        self.is_shutting_down = False
-        self.root_finish_tool = "finish_scan"
-        self._extend_budget: Callable[[], None] | None = None
-        self._set_budget_limit: Callable[[float | None], None] | None = None
-
-    async def lift_provider_pause(self) -> list[str]:
-        """End the provider pause; agents wake unless the operator paused the scan too."""
-        async with self._lock:
-            if self._pause_reason is None:
-                return []
-            self._pause_reason = None
-            self._pause_detail = None
-            held = self._operator_hold
-        if held:
-            await self._maybe_snapshot()
-            return []
-        return await self.resume_budget()
-
-    async def clear_restored_provider_pause(self) -> bool:
-        """Starting a restored scan is the resume: parked agents go back to their calls."""
-        async with self._lock:
-            if self._pause_reason is None:
-                return False
-            self._pause_reason = None
-            self._pause_detail = None
-            if not self._operator_hold:
-                self._budget_paused = False
-                self._operator_paused = False
-                for aid, status in self.statuses.items():
-                    if status == "budget_paused":
-                        self.statuses[aid] = "running"
-        await self._maybe_snapshot()
-        return True
-
-    async def resume_budget(self, *, max_budget_usd: float | None = None) -> list[str]:
-        """Lift the pause and wake every parked agent; returns the woken agent ids.
-
-        With ``max_budget_usd`` the scan's limit is replaced first (``None`` keeps
-        the current one). Agents continue with the LLM call they parked on; no
-        message is added to any session. An agent that parks again on its next
-        call (the new limit is already spent) is not an error.
-        """
-        if max_budget_usd is not None and self._set_budget_limit is not None:
-            self._set_budget_limit(max_budget_usd)
-        async with self._lock:
-            self._budget_paused = False
-            self._operator_paused = False
-            self._operator_hold = False
-            self._pause_reason = None
-            self._pause_detail = None
-            self._resume_epoch += 1
-            woken = [aid for aid, status in self.statuses.items() if status == "budget_paused"]
-            for aid in woken:
-                self.runtimes.setdefault(aid, AgentRuntime()).wake.set()
-        logger.info("scan resumed; woke %d parked agent(s)", len(woken))
-        await self._maybe_snapshot()
-        return woken
-
-    async def wait_for_budget_resume(self, agent_id: str, *, parked_epoch: int) -> None:
-        """Block until a resume newer than ``parked_epoch``, a scan-wide stop, or
-        the agent itself being stopped while parked.
-
-        ``parked_epoch`` is the ``resume_epoch`` the agent read when it decided to
-        park, so a resume that lands between that decision and this wait is not
-        missed. The switch back to ``running`` happens under the lock, so a stop
-        can never be overwritten by it; on return the agent is ``running`` unless
-        it was stopped.
-        """
-        while True:
-            async with self._lock:
-                runtime = self.runtimes.setdefault(agent_id, AgentRuntime())
-                if self._budget_stopped or self.statuses.get(agent_id) != "budget_paused":
-                    return
-                if self._resume_epoch != parked_epoch:
-                    self._set_status_locked(agent_id, "running")
-                    break
-                wake = runtime.wake
-                wake.clear()
-            await wake.wait()
-        logger.info("agent.status %s=running", agent_id)
-        await self._maybe_snapshot()
+        self._init_records()
 
     async def resume_from_budget_pause(self, *, exclude: str | None = None) -> None:
         """Legacy interactive resume: extend by the original budget and nudge agents."""
@@ -179,56 +56,6 @@ class AgentCoordinator(storage.BudgetState):
                     },
                 )
 
-    async def register(
-        self,
-        agent_id: str,
-        name: str,
-        parent_id: str | None,
-        *,
-        task: str | None = None,
-        skills: list[str] | None = None,
-        model: str | None = None,
-        effort: int | None = None,
-    ) -> None:
-        """``model`` is the effort model a sub-agent runs on, kept so a resume restores it."""
-        async with self._lock:
-            self.statuses[agent_id] = "running"
-            self.parent_of[agent_id] = parent_id
-            self.names[agent_id] = name
-            self.pending_counts.setdefault(agent_id, 0)
-            self.metadata[agent_id] = {
-                "task": task or "",
-                "skills": list(skills or []),
-                **({"model": model} if model else {}),
-                **({"effort": effort} if effort is not None else {}),
-            }
-            self.runtimes.setdefault(agent_id, AgentRuntime())
-        logger.info("agent.register %s (%s) parent=%s", agent_id, name, parent_id or "-")
-        await self._maybe_snapshot()
-
-    async def attach_runtime(
-        self,
-        agent_id: str,
-        *,
-        model: str | None = None,
-        session: Session | None = None,
-        task: asyncio.Task[Any] | None = None,
-        interrupt_on_message: bool | None = None,
-        resumable: bool | None = None,
-    ) -> None:
-        async with self._lock:
-            runtime = self.runtimes.setdefault(agent_id, AgentRuntime())
-            if model is not None:
-                runtime.model = model
-            if session is not None:
-                runtime.session = session
-            if task is not None:
-                runtime.task = task
-            if interrupt_on_message is not None:
-                runtime.interrupt_on_message = interrupt_on_message
-            if resumable is not None:
-                runtime.resumable = resumable
-
     async def mark_running(self, agent_id: str) -> None:
         async with self._lock:
             if agent_id in self.statuses:
@@ -247,79 +74,6 @@ class AgentCoordinator(storage.BudgetState):
             self._set_running_locked(agent_id)
         await self._maybe_snapshot()
         return True
-
-    def _set_running_locked(self, agent_id: str) -> None:
-        self.statuses[agent_id] = "running"
-        if self.action_approvals is not None:
-            self.action_approvals.resume_agent(agent_id)
-        self.errors.pop(agent_id, None)
-        self.wait_kinds.pop(agent_id, None)
-        self.runtimes.setdefault(agent_id, AgentRuntime()).user_wake_required = False
-        self._parent_notified.discard(agent_id)
-
-    async def park_waiting(self, agent_id: str, *, wait_kind: WaitKind) -> None:
-        """Park an agent, recording what it is waiting on so the driver can time it."""
-        async with self._lock:
-            if agent_id in self.statuses:
-                self.wait_kinds[agent_id] = wait_kind
-        await self.set_status(agent_id, "waiting")
-
-    async def set_status(
-        self, agent_id: str, status: Status | str, *, error: str | None = None
-    ) -> None:
-        async with self._lock:
-            if agent_id not in self.statuses:
-                return
-            self._set_status_locked(agent_id, status, error=error)
-        logger.info("agent.status %s=%s", agent_id, status)
-        await self._maybe_snapshot()
-
-    def _set_status_locked(
-        self, agent_id: str, status: Status | str, *, error: str | None = None
-    ) -> None:
-        self.statuses[agent_id] = status  # type: ignore[assignment]
-        if self.action_approvals is not None:
-            if status in TERMINAL_STATUSES:
-                self.action_approvals.block_pending(agent_id)
-            elif status == "running":
-                self.action_approvals.resume_agent(agent_id)
-        if error is not None:
-            self.errors[agent_id] = error
-        elif status == "running":
-            self.errors.pop(agent_id, None)
-        if status == "running":
-            # Running again means a fresh stint that owes its parent its own notice.
-            self._parent_notified.discard(agent_id)
-        runtime = self.runtimes.setdefault(agent_id, AgentRuntime())
-        runtime.user_wake_required = status in {"failed", "crashed"}
-        runtime.wake.set()
-
-    async def claim_parent_notice(self, agent_id: str) -> bool:
-        """Reserve the one notice a child owes its parent when it stops running.
-
-        A completion report and a terminal notice carry the same information, so
-        whichever comes first claims the slot and the other is skipped.
-        """
-        async with self._lock:
-            if agent_id in self._parent_notified:
-                return False
-            self._parent_notified.add(agent_id)
-            return True
-
-    def _unreachable_locked(self, agent_id: str) -> bool:
-        """True when the agent is terminal and no loop will ever read its mailbox."""
-        if self.statuses.get(agent_id) not in TERMINAL_STATUSES:
-            return False
-        runtime = self.runtimes.get(agent_id)
-        return runtime is not None and not runtime.resumable
-
-    async def reachability(self, agent_id: str) -> tuple[bool, Status | None]:
-        """Whether a message to ``agent_id`` can still be acted on, plus its status."""
-        async with self._lock:
-            status = self.statuses.get(agent_id)
-            if status is None:
-                return False, None
-            return not self._unreachable_locked(agent_id), status
 
     async def send(
         self, target_agent_id: str, message: dict[str, Any], *, interrupt: bool = True
@@ -433,24 +187,6 @@ class AgentCoordinator(storage.BudgetState):
         if not include_items:
             return count, []
         return count, items
-
-    async def attach_stream(
-        self,
-        agent_id: str,
-        stream: Any,
-    ) -> None:
-        async with self._lock:
-            self.runtimes.setdefault(agent_id, AgentRuntime()).stream = stream
-
-    async def detach_stream(
-        self,
-        agent_id: str,
-        stream: Any,
-    ) -> None:
-        async with self._lock:
-            runtime = self.runtimes.setdefault(agent_id, AgentRuntime())
-            if runtime.stream is stream:
-                runtime.stream = None
 
     def _message_to_session_item(self, message: dict[str, Any]) -> TResponseInputItem:
         sender = str(message.get("from", "unknown"))
