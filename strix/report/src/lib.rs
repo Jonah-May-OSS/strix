@@ -18,6 +18,7 @@ macro_rules! dict {
     }}
 }
 
+mod completion;
 mod coverage;
 mod dedupe;
 mod measurements;

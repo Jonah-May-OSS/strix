@@ -84,6 +84,84 @@ async fn bound_and_store(text: Object, max_lines: i64, max_bytes: i64) -> PyResu
     Python::attach(|py| render(preview.parts.bind(py), path))
 }
 
+fn context(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
+    py.import("strix.agents.factory")?
+        .call_method0("load_settings")?
+        .getattr("context")
+}
+
+#[pyfunction]
+fn tool_output_limits(py: Python<'_>) -> PyResult<(i64, i64)> {
+    let config = context(py)?;
+    Ok((
+        config.getattr("tool_output_max_lines")?.extract()?,
+        config.getattr("tool_output_max_bytes")?.extract()?,
+    ))
+}
+
+#[pyfunction]
+async fn bound_result(result: Object) -> PyResult<Object> {
+    if !Python::attach(|py| result.bind(py).is_instance_of::<PyString>()) {
+        return Ok(result);
+    }
+    let (lines, bytes) = Python::attach(tool_output_limits)?;
+    bound_and_store(result, lines, bytes).await
+}
+
+#[pyfunction]
+fn format_tool_error<'p>(exc: &Bound<'p, PyAny>) -> PyResult<Bound<'p, PyAny>> {
+    let py = exc.py();
+    let text = exc.str()?;
+    let message = if text.is_truthy()? {
+        text.into_any()
+    } else {
+        exc.get_type().getattr("__name__")?
+    };
+    let (lines, bytes) = tool_output_limits(py)?;
+    let opts = PyDict::new(py);
+    opts.set_item("max_lines", lines)?;
+    opts.set_item("max_bytes", bytes)?;
+    py.import("strix.storage")?
+        .call_method("bound_text", (message,), Some(&opts))
+}
+
+/// Report locations and messages only. Avoid dumping the rejected input.
+#[pyfunction]
+fn format_validation_error(tool_name: &str, exc: &Bound<'_, PyAny>) -> PyResult<String> {
+    let mut parts = Vec::new();
+    for issue in exc.call_method0("errors")?.try_iter()? {
+        let issue = issue?;
+        let mut path = Vec::new();
+        if let Some(loc) = issue.cast::<PyDict>()?.get_item("loc")? {
+            for key in loc.try_iter()? {
+                path.push(key?.str()?.to_string());
+            }
+        }
+        let path = path.join(".");
+        let msg = issue.call_method1("get", ("msg", "invalid"))?;
+        parts.push(if path.is_empty() {
+            msg.to_string()
+        } else {
+            format!("{path}: {msg}")
+        });
+    }
+    Ok(format!(
+        "{tool_name}: invalid arguments — {}",
+        parts.join("; ")
+    ))
+}
+
+#[pyfunction]
+fn apply_output_cap(parsed: &Bound<'_, PyDict>) -> PyResult<()> {
+    let ceiling = context(parsed.py())?.getattr("tool_output_max_tokens")?;
+    if let Some(request) = parsed.get_item("max_output_tokens")? {
+        if request.is_instance_of::<pyo3::types::PyInt>() && request.le(&ceiling)? {
+            return Ok(());
+        }
+    }
+    parsed.set_item("max_output_tokens", ceiling)
+}
+
 #[pymodule(gil_used = true)]
 fn output_store(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
@@ -92,6 +170,11 @@ fn output_store(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("bound_text", storage.getattr("bound_text")?)?;
     m.add("_writer", py.None())?;
     m.add_function(wrap_pyfunction!(configure_spill_writer, m)?)?;
+    m.add_function(wrap_pyfunction!(tool_output_limits, m)?)?;
+    m.add_function(wrap_pyfunction!(bound_result, m)?)?;
+    m.add_function(wrap_pyfunction!(format_tool_error, m)?)?;
+    m.add_function(wrap_pyfunction!(format_validation_error, m)?)?;
+    m.add_function(wrap_pyfunction!(apply_output_cap, m)?)?;
     m.add_function(wrap_pyfunction!(bound_and_store, m)?)
 }
 

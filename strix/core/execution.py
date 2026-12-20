@@ -15,7 +15,6 @@ from typing import TYPE_CHECKING, Any, cast
 
 from agents import ItemHelpers, MessageOutputItem, RunConfig, Runner
 from agents.exceptions import AgentsException, MaxTurnsExceeded, UserError
-from agents.sandbox.errors import ExecTransportError
 from openai import (
     APIConnectionError,
     APIError,
@@ -47,7 +46,7 @@ from strix.core.sessions import (
 from strix.llm import request_log
 from strix.llm.compaction import is_context_overflow, maybe_compact
 from strix.skills import skill_turn_limit
-from strix.telemetry.diagnostics import final_output_preview as _final_output_preview
+from strix.telemetry import diagnostics
 
 
 if TYPE_CHECKING:
@@ -82,34 +81,14 @@ _IMAGE_REJECTION = re.compile(
 _MAX_COMPACTIONS_PER_CYCLE = 2
 
 
-@cache
-def _teardown_sandbox_errors() -> tuple[type[BaseException], ...]:
-    """Sandbox-gone errors, tolerated during shutdown.
-
-    The Docker SDK is imported here rather than at module scope: it is only
-    reachable with the Docker runtime backend, and importing it eagerly puts it
-    on every launch's critical path.
-    """
-    from docker import errors as docker_errors  # type: ignore[import-untyped, unused-ignore]
-
-    return (ExecTransportError, docker_errors.NotFound)
+_teardown_sandbox_errors = cache(diagnostics.teardown_sandbox_errors)
 
 
 class ProviderRefusalError(AgentsException):
     """Raised when a provider returns a structured refusal instead of an exception."""
 
 
-def _structured_provider_refusal(result: Any) -> str | None:
-    for item in getattr(result, "new_items", ()) or ():
-        raw_item = getattr(item, "raw_item", None)
-        for content in getattr(raw_item, "content", ()) or ():
-            if getattr(content, "type", None) != "refusal":
-                continue
-            refusal = getattr(content, "refusal", None)
-            if isinstance(refusal, str) and refusal.strip():
-                return refusal.strip()
-            return "The model provider refused this request."
-    return None
+_structured_provider_refusal = diagnostics.structured_provider_refusal
 
 
 def _run_config_model(run_config: RunConfig) -> str | None:
@@ -175,9 +154,7 @@ _TRANSIENT_MODEL_RETRY_BASE_DELAY_S = 2.0
 _TRANSIENT_MODEL_RETRY_MAX_DELAY_S = 90.0
 
 
-def _model_error_status_code(exc: BaseException) -> int | None:
-    code = getattr(exc, "status_code", None)
-    return code if isinstance(code, int) else None
+_model_error_status_code = diagnostics.model_error_status_code
 
 
 def _is_image_rejection(exc: BaseException) -> bool:
@@ -996,33 +973,7 @@ async def _agent_status(coordinator: AgentCoordinator, agent_id: str) -> Status 
         return coordinator.statuses.get(agent_id)
 
 
-def _log_recovery(
-    agent_id: str,
-    result: RunResultBase | None,
-    attempt: int,
-    limit: int,
-    *,
-    interactive: bool,
-    silent_yield: bool,
-) -> None:
-    if silent_yield:
-        logger.warning(
-            "agent %s called wait_for_user without saying anything to the user; "
-            "sending it back to reply (%d/%d)",
-            agent_id,
-            attempt,
-            limit,
-        )
-        return
-    logger.warning(
-        "agent %s ended a turn without a lifecycle tool call (interactive=%s); "
-        "forcing tool continuation (%d/%d): %s",
-        agent_id,
-        interactive,
-        attempt,
-        limit,
-        _final_output_preview(result),
-    )
+_log_recovery = diagnostics.log_recovery
 
 
 def _said_to_user(result: RunResultBase | None) -> bool:

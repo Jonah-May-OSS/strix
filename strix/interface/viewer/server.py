@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler
-from urllib.parse import urlsplit
+from typing import ClassVar
 
 from strix.interface import viewer
 from strix.interface.viewer import _ReportHandler
@@ -32,39 +32,16 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
         _viewer_state = state
         server_version = "StrixViewer/1.0"
 
-        def do_POST(self) -> None:
-            path = urlsplit(self.path).path
-            try:
-                if self._report_post(path):
-                    return
-                if path == "/api/agents/steer":
-                    self._handle_steer()
-                else:
-                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "unknown endpoint"})
-            except BrokenPipeError:
-                logger.debug("viewer client disconnected during POST %s", path)
-            except Exception:
-                # A bad request must never kill the worker thread.
-                logger.exception("viewer request failed: POST %s", path)
-                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "internal error"})
+        _post_handlers: ClassVar[dict[str, str]] = {"/api/agents/steer": "_handle_steer"}
 
         # Cap on a steering message so a runaway client cannot flood the agent.
         _STEER_MESSAGE_MAX = 4000
 
         def _handle_steer(self) -> None:
-            body = self._read_body()
-            agent_id = body.get("agent_id")
-            message = body.get("message")
-            if not isinstance(agent_id, str) or not agent_id.strip():
-                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid_agent_id"})
+            fields = self._validated_message(self._STEER_MESSAGE_MAX)
+            if fields is None:
                 return
-            if (
-                not isinstance(message, str)
-                or not message.strip()
-                or len(message) > self._STEER_MESSAGE_MAX
-            ):
-                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid_message"})
-                return
+            agent_id, message = fields
             if state.steer_handler is None:
                 # Standalone / finished-run viewing has no live scan to steer.
                 self._send_json(HTTPStatus.FORBIDDEN, {"error": "steering_unavailable"})

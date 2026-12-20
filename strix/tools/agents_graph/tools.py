@@ -7,7 +7,6 @@ import json
 import logging
 import uuid
 from collections import Counter
-from datetime import UTC, datetime
 from typing import Any, Literal, get_args
 
 from agents import RunContextWrapper, function_tool
@@ -16,7 +15,9 @@ from strix.core.agent_processes import KEEP_PROCESSES_KEY
 from strix.core.agents import ACTIVE_STATUSES, Status, coordinator_from_context
 from strix.core.execution import notify_parent_on_terminal, reap_stopped_agents
 from strix.core.hooks import LLM_TURN_KEY
-from strix.report.state import get_global_report_state
+from strix.report.state import filed_reports_by as _filed_reports_by
+from strix.report.state import render_completion_report as _render_completion_report
+from strix.report.state import render_filed_report as _render_filed_report  # noqa: F401
 from strix.skills import validate_requested_skills
 
 
@@ -25,94 +26,6 @@ logger = logging.getLogger(__name__)
 
 def _ctx(ctx: RunContextWrapper) -> dict[str, Any]:
     return ctx.context if isinstance(ctx.context, dict) else {}
-
-
-def _filed_reports_by(agent_id: str) -> list[dict[str, Any]]:
-    """Vulnerability reports the agent actually filed, from report state.
-
-    The narrative ``findings`` an agent hands to ``agent_finish`` is prose; a
-    parent that wants to act on a child's work needs the report ids. Read them
-    from the report state rather than trusting the child's description.
-    """
-    state = get_global_report_state()
-    if state is None:
-        return []
-    filed: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    for report in state.get_existing_vulnerabilities():
-        if report.get("agent_id") != agent_id:
-            continue
-        report_id = str(report.get("id") or "")
-        if not report_id or report_id in seen:
-            continue
-        seen.add(report_id)
-        filed.append(report)
-    return filed
-
-
-def _render_filed_report(report: dict[str, Any]) -> str:
-    line = f"- {report.get('id')}"
-    severity = report.get("severity")
-    if severity:
-        line += f" [{str(severity).upper()}]"
-    title = report.get("title")
-    if title:
-        line += f" {title}"
-    return line
-
-
-def _render_completion_report(
-    *,
-    agent_name: str,
-    agent_id: str,
-    task: str,
-    success: bool,
-    result_summary: str,
-    findings: list[str],
-    recommendations: list[str],
-    open_items: list[str],
-    filed_reports: list[dict[str, Any]] | None = None,
-) -> str:
-    """Render a child's completion report as plain structured text.
-
-    Goes into the parent's SDK session with coordinator-added sender
-    metadata, so this body just carries the contents. No XML — no
-    escaping concerns, no parser ambiguity.
-    """
-    status = "SUCCESS" if success else "FAILED"
-    completion_time = datetime.now(UTC).isoformat()
-
-    lines: list[str] = [
-        f"== Completion report from {agent_name} ({agent_id}) ==",
-        f"Status: {status}",
-        f"Time: {completion_time}",
-    ]
-    if task:
-        lines.append(f"Task: {task}")
-    lines.append("")
-    lines.append("Summary:")
-    lines.append(result_summary or "(none)")
-    if findings:
-        lines.append("")
-        lines.append("Findings:")
-        lines.extend(f"- {f}" for f in findings)
-    lines.append("")
-    lines.append("Vulnerability reports filed by this agent (authoritative; use these ids):")
-    if filed_reports:
-        lines.extend(_render_filed_report(r) for r in filed_reports)
-    else:
-        lines.append("- (none)")
-    lines.append("")
-    lines.append("Open items (unresolved, need follow-up):")
-    if open_items:
-        lines.extend(f"- {o}" for o in open_items)
-    else:
-        lines.append("- (none)")
-    if recommendations:
-        lines.append("")
-        lines.append("Recommendations:")
-        lines.extend(f"- {r}" for r in recommendations)
-    return "\n".join(lines)
 
 
 @function_tool(timeout=30)

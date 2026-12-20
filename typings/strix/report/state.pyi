@@ -145,3 +145,17 @@ def record_openrouter_provider(provider: Any, usage: Any, response_id: Any = Non
 def litellm_cost_callback(
     kwargs: Any, completion_response: Any, _start_time: Any = None, _end_time: Any = None
 ) -> None: ...
+def filed_reports_by(agent_id: str) -> list[dict[str, Any]]: ...
+def render_filed_report(report: dict[str, Any]) -> str: ...
+def render_completion_report(
+    *,
+    agent_name: str,
+    agent_id: str,
+    task: str,
+    success: bool,
+    result_summary: str,
+    findings: list[str],
+    recommendations: list[str],
+    open_items: list[str],
+    filed_reports: list[dict[str, Any]] | None = None,
+) -> str: ...

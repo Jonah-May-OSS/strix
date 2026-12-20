@@ -293,6 +293,74 @@ fn get_request(handler: &Obj<'_>, parts: &Obj<'_>, path: &str) -> PyResult<()> {
 
 #[pymethods]
 impl ReportHandler {
+    /// Keep request errors inside the HTTP worker. Log paths without query strings.
+    #[pyo3(name = "do_POST")]
+    fn do_post(slf: &Bound<'_, Self>) -> PyResult<()> {
+        let py = slf.py();
+        let path = py
+            .import("urllib.parse")?
+            .call_method1("urlsplit", (slf.getattr("path")?,))?
+            .getattr("path")?;
+        let handle = || -> PyResult<()> {
+            if slf.call_method1("_report_post", (&path,))?.is_truthy()? {
+                return Ok(());
+            }
+            // Body limits and session checks have already succeeded. Only
+            // method names from the static handler map are eligible.
+            let routes = slf.getattr("_post_handlers")?;
+            let Some(handler) = routes.cast::<PyDict>()?.get_item(&path)? else {
+                return error(slf, 404, "unknown endpoint");
+            };
+            slf.call_method0(handler.cast::<pyo3::types::PyString>()?)?;
+            Ok(())
+        };
+        let Err(err) = handle() else {
+            return Ok(());
+        };
+        let logger = py
+            .import("strix.interface.viewer.server")?
+            .getattr("logger")?;
+        if err.is_instance_of::<pyo3::exceptions::PyBrokenPipeError>(py) {
+            logger.call_method1("debug", ("viewer client disconnected during POST %s", path))?;
+            return Ok(());
+        }
+        if !err.is_instance_of::<PyException>(py) {
+            return Err(err);
+        }
+        let opts = PyDict::new(py);
+        opts.set_item("exc_info", err.value(py))?;
+        logger.call_method(
+            "exception",
+            ("viewer request failed: POST %s", path),
+            Some(&opts),
+        )?;
+        error(slf, 500, "internal error")
+    }
+
+    /// Reject empty fields and bound message size in Unicode code points.
+    /// Preserve the original whitespace on accepted values.
+    fn _validated_message<'p>(
+        slf: &Bound<'p, Self>,
+        maximum: usize,
+    ) -> PyResult<Option<(Obj<'p>, Obj<'p>)>> {
+        let body = slf.call_method0("_read_body")?;
+        let nonblank = |value: &Obj<'_>| -> PyResult<bool> {
+            Ok(value.is_instance_of::<pyo3::types::PyString>()
+                && value.call_method0("strip")?.is_truthy()?)
+        };
+        let id = body.call_method1("get", ("agent_id",))?;
+        if !nonblank(&id)? {
+            error(slf, 400, "invalid_agent_id")?;
+            return Ok(None);
+        }
+        let message = body.call_method1("get", ("message",))?;
+        if !nonblank(&message)? || message.len()? > maximum {
+            error(slf, 400, "invalid_message")?;
+            return Ok(None);
+        }
+        Ok(Some((id, message)))
+    }
+
     #[pyo3(name = "do_GET")]
     fn do_get(slf: &Bound<'_, Self>) -> PyResult<()> {
         use pyo3::exceptions::{
