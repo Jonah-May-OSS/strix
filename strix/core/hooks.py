@@ -19,8 +19,6 @@ from strix.report.state import (  # noqa: F401 - native usage callbacks
 
 if TYPE_CHECKING:
     from agents import RunContextWrapper
-    from agents.agent import Agent
-    from agents.items import TResponseInputItem
 
 
 logger = logging.getLogger(__name__)
@@ -34,8 +32,6 @@ TURN_LIMIT_KEY = "turn_limit"
 LLM_MODEL_KEY = "llm_model"
 # A sub-agent's finish tool when it is not agent_finish, set on the context it is spawned with.
 FINISH_TOOL_KEY = "finish_tool"
-_TURN_LIMIT_WARN_BEFORE = 10
-_TURN_LIMIT_REPEAT = 5
 
 # ``BudgetPolicy`` decides what happens when the accumulated LLM cost reaches
 # ``max_budget_usd``.
@@ -146,53 +142,3 @@ def _wrapup_directive(context: RunContextWrapper[dict[str, Any]], stage: int) ->
 
 class ReportUsageHooks(config.UsageAccounting, RunHooks[dict[str, Any]]):
     """Persist SDK-native usage and warn/stop as turn and cost budgets are consumed."""
-
-    async def on_llm_start(
-        self,
-        context: RunContextWrapper[dict[str, Any]],
-        agent: Agent[dict[str, Any]],  # noqa: ARG002
-        system_prompt: str | None,  # noqa: ARG002
-        input_items: list[TResponseInputItem],
-    ) -> None:
-        self._budget.before_request(context)
-        try:
-            self._budget.warn_turns(context, input_items)
-            self._maybe_warn_soft_turn_limit(context, input_items)
-            self._budget.warn_cost(context, input_items)
-        except Exception:
-            logger.exception("budget/turn warning injection failed")
-
-    def _maybe_warn_soft_turn_limit(
-        self,
-        context: RunContextWrapper[dict[str, Any]],
-        input_items: list[TResponseInputItem],
-    ) -> None:
-        """A soft limit, never a stop: warn 10 turns before it, then every few turns past it."""
-        limit = context.context.get(TURN_LIMIT_KEY)
-        requests = getattr(getattr(context, "usage", None), "requests", None)
-        if not isinstance(limit, int) or not isinstance(requests, int):
-            return
-        turns_used = requests + 1
-        finish_tool = subagent_finish_tool(context.context)
-        if turns_used == limit - _TURN_LIMIT_WARN_BEFORE:
-            content = (
-                f"[NOTICE] You have used {turns_used} of your {limit}-turn limit. Start "
-                "wrapping up: take only the steps you still need to answer your task, then "
-                f"call {finish_tool}. You may go past the limit only while you are still "
-                "making real progress."
-            )
-        elif turns_used >= limit and (turns_used - limit) % _TURN_LIMIT_REPEAT == 0:
-            content = (
-                f"[NOTICE] You have used {turns_used} turns, past your {limit}-turn limit. "
-                f"Call {finish_tool} now with what you have, listing anything unresolved in "
-                "open_items, unless your next steps are clearly making progress on your task."
-            )
-        else:
-            return
-        logger.info(
-            "Turn-limit notice for agent %s: turn %d, limit %d",
-            context.context.get("agent_id"),
-            turns_used,
-            limit,
-        )
-        input_items.append({"role": "user", "content": content})

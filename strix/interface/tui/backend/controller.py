@@ -22,8 +22,6 @@ if TYPE_CHECKING:
     from strix.report.state import ReportState
 
 
-_STOPPABLE_AGENT_STATUSES = frozenset({"running", "waiting", "budget_paused"})
-
 ChangeCallback = Callable[[], None]
 StartCallback = Callable[[], Awaitable[None]]
 VerifyCallback = Callable[[], Awaitable[None]]
@@ -189,27 +187,6 @@ class TuiController(_DisplayState):
         self.live_view.upsert_agent(agent_id, status="waiting", error_message=None)
         return {"sent": True}
 
-    async def _stop_agent(self, payload: dict[str, Any]) -> dict[str, Any]:
-        agent_id = self._required_string(payload, "agent_id")
-        agent = self.live_view.agents.get(agent_id)
-        if agent is None:
-            raise ValueError(f"Unknown agent: {agent_id}")
-        status = str(agent.get("status", ""))
-        if status not in _STOPPABLE_AGENT_STATUSES:
-            raise RuntimeError(f"Agent '{agent_id}' cannot be stopped while {status or 'unknown'}")
-        if self.coordinator is None or self.scan_loop is None or self.scan_loop.is_closed():
-            raise RuntimeError("Scan loop is not ready")
-        if self.scan_loop is asyncio.get_running_loop():
-            accepted = await self.coordinator.cancel_descendants_graceful(agent_id)
-        else:
-            future = asyncio.run_coroutine_threadsafe(
-                self.coordinator.cancel_descendants_graceful(agent_id), self.scan_loop
-            )
-            accepted = await asyncio.wrap_future(future)
-        if not accepted:
-            raise RuntimeError(f"Agent '{agent_id}' is no longer active")
-        return {"stopped": True}
-
     async def _open_viewer(self, _payload: dict[str, Any]) -> dict[str, Any]:
         if self.viewer_url:
             with contextlib.suppress(Exception):
@@ -256,10 +233,3 @@ class TuiController(_DisplayState):
             return {"status": self.viewer_status, "error": "Viewer failed to start"}
         else:
             return {"status": self.viewer_status, "url": self.viewer_url}
-
-    async def _quit(self, _payload: dict[str, Any]) -> dict[str, Any]:
-        self.close_viewer()
-        if self._on_quit is not None:
-            await self._on_quit()
-        self.scan_state = "stopped"
-        return {"quitting": True}

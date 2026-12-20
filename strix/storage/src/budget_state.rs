@@ -26,6 +26,34 @@ pub(super) struct BudgetState {
     _budget_policy: String,
 }
 
+/// Preserve sibling insertion order and stop leaves before their parents.
+/// A corrupt cyclic snapshot must not trap the operator in an infinite loop.
+fn stop_order(parents: &Bound<'_, PyDict>, root: &str) -> PyResult<Vec<String>> {
+    use std::collections::{HashMap, HashSet};
+    let mut children: HashMap<String, Vec<String>> = HashMap::new();
+    for (child, parent) in parents.iter() {
+        if !parent.is_none() {
+            children
+                .entry(parent.extract()?)
+                .or_default()
+                .push(child.extract()?);
+        }
+    }
+    let mut stack = vec![root.to_owned()];
+    let mut seen = HashSet::new();
+    let mut order = Vec::new();
+    while let Some(id) = stack.pop() {
+        if seen.insert(id.clone()) {
+            if let Some(descendants) = children.remove(&id) {
+                stack.extend(descendants);
+            }
+            order.push(id);
+        }
+    }
+    order.reverse();
+    Ok(order)
+}
+
 async fn snapshot_lock(owner: &Py<BudgetState>) -> PyResult<async_lock::WriteLock> {
     let lock = Python::attach(|py| owner.getattr(py, "_lock"))?;
     async_lock::acquire(lock).await
@@ -57,60 +85,196 @@ impl BudgetState {
         Ok(())
     }
 
-    // These transitions run inside the caller's asyncio critical section.
-    // Release the mutable borrow before waking tasks or invoking a callback.
-    fn _stop_budget_locked(slf: &Bound<'_, Self>) -> PyResult<()> {
-        slf.borrow_mut()._budget_stopped = true;
-        wake_stopped(slf)
-    }
-    fn _reserve_locked(slf: &Bound<'_, Self>) -> PyResult<Option<String>> {
-        if slf.borrow()._reserve_stopped {
-            return Ok(None);
-        }
-        slf.borrow_mut()._reserve_stopped = true;
-        wake_stopped(slf)?;
-        for (id, parent) in slf.getattr("parent_of")?.cast::<PyDict>()?.iter() {
-            if parent.is_none() {
-                return Ok(Some(id.extract()?));
-            }
-        }
-        Ok(None)
-    }
-    fn _hold_budget_locked(&mut self) {
-        self._budget_paused = true;
-        self._operator_paused = true;
-        self._operator_hold = true;
-    }
-    fn _park_budget_locked(slf: &Bound<'_, Self>, agent_id: &str) -> PyResult<bool> {
-        if !slf
-            .getattr("statuses")?
-            .call_method1("get", (agent_id,))?
-            .eq("running")?
-        {
-            return Ok(false);
-        }
-        slf.call_method1("_set_status_locked", (agent_id, "budget_paused"))?;
-        Ok(true)
-    }
-    fn _hold_provider_locked(
-        slf: &Bound<'_, Self>,
-        agent_id: &str,
-        reason: String,
-        detail: String,
-    ) -> PyResult<(bool, u64)> {
-        let (first, epoch) = {
-            let mut state = slf.borrow_mut();
-            let first = state._pause_reason.is_none();
-            state._budget_paused = true;
-            state._operator_paused = true;
-            state._pause_reason = Some(reason);
-            state._pause_detail = Some(detail);
-            (first, state._resume_epoch)
+    /// Revoke approvals and wake parked waiters before cancelling the stream.
+    async fn request_stop(slf: Py<Self>, agent_id: String) -> PyResult<()> {
+        let stream = {
+            let _lock = snapshot_lock(&slf).await?;
+            Python::attach(|py| -> PyResult<_> {
+                let owner = slf.bind(py);
+                let statuses = owner.getattr("statuses")?;
+                if !statuses.contains(&agent_id)? {
+                    return Ok(None);
+                }
+                statuses.set_item(&agent_id, "stopped")?;
+                let approvals = owner.getattr("action_approvals")?;
+                if !approvals.is_none() {
+                    approvals.call_method1("block_pending", (&agent_id,))?;
+                }
+                let default = py
+                    .import("strix.core.agents")?
+                    .call_method0("AgentRuntime")?;
+                let runtime = owner
+                    .getattr("runtimes")?
+                    .call_method1("setdefault", (&agent_id, default))?;
+                runtime.getattr("wake")?.call_method0("set")?;
+                Ok(Some(runtime.getattr("stream")?.unbind()))
+            })?
         };
-        Self::_park_budget_locked(slf, agent_id)?;
-        Ok((first, epoch))
+        let Some(stream) = stream else {
+            return Ok(());
+        };
+        Python::attach(|py| -> PyResult<()> {
+            if !stream.is_none(py) {
+                let opts = PyDict::new(py);
+                opts.set_item("mode", "after_turn")?;
+                stream.bind(py).call_method("cancel", (), Some(&opts))?;
+            }
+            Ok(())
+        })?;
+        Self::_maybe_snapshot(slf).await
     }
 
+    async fn cancel_descendants(slf: Py<Self>, agent_id: String) -> PyResult<()> {
+        let tasks = {
+            let _lock = snapshot_lock(&slf).await?;
+            Python::attach(|py| -> PyResult<_> {
+                let owner = slf.bind(py);
+                let runtimes = owner.getattr("runtimes")?;
+                let mut tasks = Vec::new();
+                for id in stop_order(owner.getattr("parent_of")?.cast()?, &agent_id)? {
+                    let Some(runtime) = runtimes.cast::<PyDict>()?.get_item(id)? else {
+                        continue;
+                    };
+                    let task = runtime.getattr("task")?;
+                    if !task.is_none() && !task.call_method0("done")?.is_truthy()? {
+                        tasks.push(task.unbind());
+                    }
+                }
+                Ok(tasks)
+            })?
+        };
+        if tasks.is_empty() {
+            return Ok(());
+        }
+        let join = Python::attach(|py| -> PyResult<_> {
+            for task in &tasks {
+                task.call_method0(py, "cancel")?;
+            }
+            let opts = PyDict::new(py);
+            opts.set_item("return_exceptions", true)?;
+            Ok(py
+                .import("asyncio")?
+                .call_method("gather", pyo3::types::PyTuple::new(py, tasks)?, Some(&opts))?
+                .unbind())
+        })?;
+        await_sdk::wait(join).await?;
+        Ok(())
+    }
+
+    /// Stop a subtree leaves-first and report which entries were stopped.
+    async fn cancel_descendants_graceful(slf: Py<Self>, agent_id: String) -> PyResult<Vec<String>> {
+        let order = {
+            let _lock = snapshot_lock(&slf).await?;
+            Python::attach(|py| stop_order(slf.bind(py).getattr("parent_of")?.cast()?, &agent_id))?
+        };
+        for id in &order {
+            await_sdk::wait(Python::attach(|py| {
+                slf.call_method1(py, "request_stop", (id,))
+            })?)
+            .await?;
+        }
+        Self::_maybe_snapshot(slf).await?;
+        Ok(order)
+    }
+
+    async fn active_agents_except(slf: Py<Self>, agent_id: String) -> PyResult<Vec<Py<PyDict>>> {
+        let _lock = snapshot_lock(&slf).await?;
+        Python::attach(|py| {
+            let active = py.import("strix.core.agents")?.getattr("ACTIVE_STATUSES")?;
+            Ok(snapshot::status_rows(slf.bind(py), &agent_id, &active)?
+                .into_iter()
+                .map(Bound::unbind)
+                .collect())
+        })
+    }
+
+    /// Signal a budget stop and wake all parked waiters.
+    async fn trigger_budget_stop(slf: Py<Self>) -> PyResult<()> {
+        let _lock = snapshot_lock(&slf).await?;
+        Python::attach(|py| Self::_stop_budget_locked(slf.bind(py)))
+    }
+
+    async fn claim_reserve_notification(slf: Py<Self>) -> PyResult<Option<String>> {
+        let _lock = snapshot_lock(&slf).await?;
+        Python::attach(|py| Self::_reserve_locked(slf.bind(py)))
+    }
+
+    async fn pause_for_budget(slf: Py<Self>, agent_id: String) -> PyResult<()> {
+        {
+            let _lock = snapshot_lock(&slf).await?;
+            Python::attach(|py| slf.borrow_mut(py)._budget_paused = true);
+        }
+        await_sdk::wait(Python::attach(|py| {
+            slf.call_method1(py, "set_status", (agent_id, "budget_paused"))
+        })?)
+        .await?;
+        Ok(())
+    }
+
+    /// Never overwrite a stop that raced with the budget check.
+    async fn park_for_budget(slf: Py<Self>, agent_id: String) -> PyResult<bool> {
+        {
+            let _lock = snapshot_lock(&slf).await?;
+            if !Python::attach(|py| Self::_park_budget_locked(slf.bind(py), &agent_id))? {
+                return Ok(false);
+            }
+        }
+        Python::attach(|py| {
+            py.import("strix.core.agents")?
+                .getattr("logger")?
+                .call_method1("info", ("agent.status %s=budget_paused", agent_id))
+                .map(|_| ())
+        })?;
+        Self::_maybe_snapshot(slf).await?;
+        Ok(true)
+    }
+
+    /// Remember the provider hold independently of the operator's hold.
+    async fn pause_for_provider(
+        slf: Py<Self>,
+        agent_id: String,
+        reason: String,
+        detail: String,
+    ) -> PyResult<u64> {
+        let (first, epoch) = {
+            let _lock = snapshot_lock(&slf).await?;
+            Python::attach(|py| {
+                Self::_hold_provider_locked(slf.bind(py), &agent_id, reason.clone(), detail.clone())
+            })?
+        };
+        if first {
+            Python::attach(|py| {
+                py.import("strix.core.agents")?
+                    .getattr("logger")?
+                    .call_method1(
+                        "warning",
+                        (
+                            "scan paused: the LLM provider rejected a call (%s): %s",
+                            reason,
+                            detail,
+                        ),
+                    )
+                    .map(|_| ())
+            })?;
+        }
+        Self::_maybe_snapshot(slf).await?;
+        Ok(epoch)
+    }
+
+    /// Hold further spending without cancelling a call in progress.
+    async fn pause_budget(slf: Py<Self>) -> PyResult<()> {
+        {
+            let _lock = snapshot_lock(&slf).await?;
+            Python::attach(|py| slf.borrow_mut(py)._hold_budget_locked());
+        }
+        Python::attach(|py| {
+            py.import("strix.core.agents")?
+                .getattr("logger")?
+                .call_method1("info", ("scan paused by the operator",))
+                .map(|_| ())
+        })?;
+        Self::_maybe_snapshot(slf).await
+    }
     async fn graph_snapshot(slf: Py<Self>) -> PyResult<Py<pyo3::types::PyTuple>> {
         let _guard = snapshot_lock(&slf).await?;
         Python::attach(|py| snapshot::graph_snapshot(slf.bind(py)).map(Bound::unbind))
@@ -218,6 +382,81 @@ fn operator_hold_is_distinct_from_provider_pause() -> PyResult<()> {
         state.setattr("_pause_reason", py.None())?;
         assert!(state.getattr("operator_hold")?.is_truthy()?);
         assert!(state.setattr("budget_paused", false).is_err());
+        Ok(())
+    })
+}
+
+impl BudgetState {
+    // These transitions run inside the caller's asyncio critical section.
+    // Release the mutable borrow before waking tasks or invoking a callback.
+    fn _stop_budget_locked(slf: &Bound<'_, Self>) -> PyResult<()> {
+        slf.borrow_mut()._budget_stopped = true;
+        wake_stopped(slf)
+    }
+    fn _reserve_locked(slf: &Bound<'_, Self>) -> PyResult<Option<String>> {
+        if slf.borrow()._reserve_stopped {
+            return Ok(None);
+        }
+        slf.borrow_mut()._reserve_stopped = true;
+        wake_stopped(slf)?;
+        for (id, parent) in slf.getattr("parent_of")?.cast::<PyDict>()?.iter() {
+            if parent.is_none() {
+                return Ok(Some(id.extract()?));
+            }
+        }
+        Ok(None)
+    }
+    fn _hold_budget_locked(&mut self) {
+        self._budget_paused = true;
+        self._operator_paused = true;
+        self._operator_hold = true;
+    }
+    fn _park_budget_locked(slf: &Bound<'_, Self>, agent_id: &str) -> PyResult<bool> {
+        if !slf
+            .getattr("statuses")?
+            .call_method1("get", (agent_id,))?
+            .eq("running")?
+        {
+            return Ok(false);
+        }
+        slf.call_method1("_set_status_locked", (agent_id, "budget_paused"))?;
+        Ok(true)
+    }
+    fn _hold_provider_locked(
+        slf: &Bound<'_, Self>,
+        agent_id: &str,
+        reason: String,
+        detail: String,
+    ) -> PyResult<(bool, u64)> {
+        let (first, epoch) = {
+            let mut state = slf.borrow_mut();
+            let first = state._pause_reason.is_none();
+            state._budget_paused = true;
+            state._operator_paused = true;
+            state._pause_reason = Some(reason);
+            state._pause_detail = Some(detail);
+            (first, state._resume_epoch)
+        };
+        Self::_park_budget_locked(slf, agent_id)?;
+        Ok((first, epoch))
+    }
+}
+
+#[test]
+fn stop_order_is_stable_and_a_corrupt_cycle_terminates() -> PyResult<()> {
+    Python::attach(|py| {
+        let parents = PyDict::new(py);
+        for (id, parent) in [
+            ("a", "root"),
+            ("b", "root"),
+            ("child", "a"),
+            ("other", "outside"),
+        ] {
+            parents.set_item(id, parent)?;
+        }
+        assert_eq!(stop_order(&parents, "root")?, ["child", "a", "b", "root"]);
+        parents.set_item("root", "child")?;
+        assert_eq!(stop_order(&parents, "root")?, ["child", "a", "b", "root"]);
         Ok(())
     })
 }

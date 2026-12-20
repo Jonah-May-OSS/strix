@@ -96,7 +96,7 @@ fn agent_rows<'p>(owner: &Obj<'p>) -> PyResult<Obj<'p>> {
 )]
 pub(super) struct DisplayState;
 
-fn review_loop<'p>(owner: &Bound<'p, DisplayState>) -> PyResult<Option<Obj<'p>>> {
+fn client_loop<'p>(owner: &Bound<'p, DisplayState>) -> PyResult<Option<Obj<'p>>> {
     let target = owner.getattr("scan_loop")?;
     if target.is_none() || target.call_method0("is_closed")?.is_truthy()? {
         return Ok(None);
@@ -130,6 +130,72 @@ fn viewer_result<'p>(target: &Obj<'p>, op: &Obj<'p>) -> PyResult<Obj<'p>> {
 
 #[pymethods]
 impl DisplayState {
+    async fn _quit(slf: Py<Self>, _payload: Py<PyAny>) -> PyResult<Py<PyDict>> {
+        let op = Python::attach(|py| -> PyResult<_> {
+            let owner = slf.bind(py);
+            owner.call_method0("close_viewer")?;
+            let cb = owner.getattr("_on_quit")?;
+            if cb.is_none() {
+                return Ok(None);
+            }
+            Ok(Some(cb.call0()?.unbind()))
+        })?;
+        if let Some(op) = op {
+            await_sdk::wait(op).await?;
+        }
+        Python::attach(|py| {
+            slf.setattr(py, "scan_state", "stopped")?;
+            Ok(kw!(py,"quitting"=>true).unbind())
+        })
+    }
+
+    /// Report success only when the owning loop accepts the operator's stop.
+    async fn _stop_agent(slf: Py<Self>, payload: Py<PyAny>) -> PyResult<Py<PyDict>> {
+        use pyo3::exceptions::PyRuntimeError;
+        let (id, op) = Python::attach(|py| -> PyResult<_> {
+            let owner = slf.bind(py);
+            let id = Self::_required_string(payload.bind(py), "agent_id")?.extract::<String>()?;
+            let row = get(&owner.getattr("live_view")?.getattr("agents")?, &id)?;
+            if row.is_none() {
+                return Err(PyValueError::new_err(format!("Unknown agent: {id}")));
+            }
+            let status = row.call_method1("get", ("status", ""))?.str()?.to_string();
+            if !matches!(status.as_str(), "running" | "waiting" | "budget_paused") {
+                let label = if status.is_empty() {
+                    "unknown"
+                } else {
+                    &status
+                };
+                return Err(PyRuntimeError::new_err(format!(
+                    "Agent '{id}' cannot be stopped while {label}"
+                )));
+            }
+            let coordinator = owner.getattr("coordinator")?;
+            let target = client_loop(owner)?
+                .filter(|_| !coordinator.is_none())
+                .ok_or_else(|| PyRuntimeError::new_err("Scan loop is not ready"))?;
+            let aio = py.import("asyncio")?;
+            let local = target.is(&aio.call_method0("get_running_loop")?);
+            let op = coordinator.call_method1("cancel_descendants_graceful", (&id,))?;
+            let op = if local {
+                op
+            } else {
+                let future = aio.call_method1("run_coroutine_threadsafe", (op, target))?;
+                aio.call_method1("wrap_future", (future,))?
+            };
+            Ok((id, op.unbind()))
+        })?;
+        let accepted = await_sdk::wait(op).await?;
+        Python::attach(|py| {
+            if !accepted.bind(py).is_truthy()? {
+                return Err(PyRuntimeError::new_err(format!(
+                    "Agent '{id}' is no longer active"
+                )));
+            }
+            Ok(kw!(py,"stopped"=>true).unbind())
+        })
+    }
+
     /// Resolve at most once and only on the event loop owning the approval queue.
     async fn _decide_approval(slf: Py<Self>, payload: Py<PyAny>) -> PyResult<Py<PyDict>> {
         let (answer, remote) = Python::attach(|py| -> PyResult<_> {
@@ -142,7 +208,7 @@ impl DisplayState {
                     "approved must be a boolean",
                 ));
             }
-            let target = review_loop(owner)?.ok_or_else(|| {
+            let target = client_loop(owner)?.ok_or_else(|| {
                 pyo3::exceptions::PyRuntimeError::new_err("Scan loop is not ready")
             })?;
             let aio = py.import("asyncio")?;
@@ -193,7 +259,7 @@ impl DisplayState {
     /// Synchronous callbacks for the viewer's HTTP worker threads.
     fn _viewer_approval_state<'p>(slf: &Bound<'p, Self>) -> PyResult<Obj<'p>> {
         let py = slf.py();
-        let Some(target) = review_loop(slf)? else {
+        let Some(target) = client_loop(slf)? else {
             return Ok(kw!(py,"pending"=>PyList::empty(py),"can_decide"=>false).into_any());
         };
         viewer_result(&target, &slf.call_method0("_review_snapshot")?)
@@ -204,7 +270,7 @@ impl DisplayState {
         approval_id: &str,
         approved: bool,
     ) -> PyResult<bool> {
-        let Some(target) = review_loop(slf)? else {
+        let Some(target) = client_loop(slf)? else {
             return Ok(false);
         };
         let py = slf.py();

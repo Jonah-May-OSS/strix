@@ -142,6 +142,24 @@ impl DisplayFrames {
         protocol::envelope(py, "command_result", &body, Some(id.extract()?)).map(Some)
     }
 
+    async fn _read_loop(slf: Py<Self>) -> PyResult<()> {
+        let result = read_updates(&slf).await;
+        match result {
+            Err(err)
+                if Python::attach(|py| {
+                    err.is_instance_of::<PyEOFError>(py) || err.is_instance_of::<PyOSError>(py)
+                }) =>
+            {
+                Python::attach(|py| Self::_close_socket(slf.bind(py)))
+            }
+            other => other,
+        }
+    }
+
+    async fn _handle_message(slf: Py<Self>, raw: Py<PyBytes>) -> PyResult<Reply> {
+        handle_message(&slf, raw).await
+    }
+
     async fn _read_frame(slf: Py<Self>, maximum: usize) -> PyResult<Py<PyBytes>> {
         read_frame(&slf, maximum).await
     }
@@ -599,6 +617,98 @@ fn request_window_evicts_only_the_oldest_entry() {
         assert!(state._remember_request("0".into()).is_ok());
         assert_eq!(state.seen.len(), 10_000);
     });
+}
+
+type Reply = (Option<Py<PyDict>>, Option<String>);
+
+async fn read_updates(owner: &Py<DisplayFrames>) -> PyResult<()> {
+    loop {
+        let op = Python::attach(|py| {
+            owner.call_method1(
+                py,
+                "_read_frame",
+                (server(py)?.getattr("MAX_COMMAND_BYTES")?,),
+            )
+        })?;
+        let raw = wait(op).await?;
+        let reply = wait(Python::attach(|py| {
+            owner.call_method1(py, "_handle_message", (raw,))
+        })?)
+        .await?;
+        let (response, resync) = Python::attach(|py| reply.extract::<Reply>(py))?;
+        if let Some(response) = response {
+            wait(Python::attach(|py| {
+                owner.call_method1(py, "_send_command_response", (response,))
+            })?)
+            .await?;
+        }
+        if let Some(name) = resync {
+            wait(Python::attach(|py| {
+                owner.call_method1(py, "_resync_collection", (name,))
+            })?)
+            .await?;
+        }
+    }
+}
+
+enum Incoming {
+    Resync(Reply),
+    Pending(Py<PyAny>),
+}
+
+// Correlate errors even when decoding fails before an ID becomes available.
+// No frame state is borrowed while the application callback runs.
+async fn handle_message(owner: &Py<DisplayFrames>, raw: Py<PyBytes>) -> PyResult<Reply> {
+    let mut request = None;
+    let mut command = String::new();
+    let outcome = async {
+        let incoming = Python::attach(|py| -> PyResult<Incoming> {
+            let server = owner.bind(py);
+            let (id, name, payload) = server
+                .call_method1("_decode_message", (&raw,))?
+                .extract::<(String, String, Py<PyAny>)>()?;
+            request = Some(id.clone());
+            command = name;
+            server.call_method1("_remember_request", (&id,))?;
+            if command == "collection.resync" {
+                return Ok(Incoming::Resync(
+                    server
+                        .call_method1("_resync_response", (id, payload))?
+                        .extract()?,
+                ));
+            }
+            Ok(Incoming::Pending(
+                server
+                    .getattr("controller")?
+                    .call_method1("handle", (&command, payload))?
+                    .unbind(),
+            ))
+        })?;
+        let op = match incoming {
+            Incoming::Resync(reply) => return Ok(reply),
+            Incoming::Pending(op) => op,
+        };
+        let result = wait(op).await?;
+        Python::attach(|py| -> PyResult<Reply> {
+            let message = owner
+                .bind(py)
+                .call_method1("_command_result", (&request, &command, result))?;
+            Ok((Some(message.cast_into::<PyDict>()?.unbind()), None))
+        })
+    }
+    .await;
+    match outcome {
+        Err(err) => Python::attach(|py| {
+            if !err.is_instance_of::<PyException>(py) {
+                return Err(err);
+            }
+            let failure = owner
+                .bind(py)
+                .call_method1("_command_failure", (raw, request, command, err.value(py)))?;
+            Ok((failure.extract()?, None))
+        }),
+        reply => reply,
+    }
 }
 
 async fn read_exactly(owner: &Py<DisplayFrames>, size: usize) -> PyResult<Vec<u8>> {

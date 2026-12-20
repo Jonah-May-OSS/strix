@@ -78,42 +78,6 @@ class AgentCoordinator(storage.BudgetState):
         self._extend_budget: Callable[[], None] | None = None
         self._set_budget_limit: Callable[[float | None], None] | None = None
 
-    async def trigger_budget_stop(self) -> None:
-        """Signal a scan-wide budget stop and wake every parked agent so it exits."""
-        async with self._lock:
-            self._stop_budget_locked()
-
-    async def pause_for_budget(self, agent_id: str) -> None:
-        async with self._lock:
-            self._budget_paused = True
-        await self.set_status(agent_id, "budget_paused")
-
-    async def park_for_budget(self, agent_id: str) -> bool:
-        """Park ``agent_id`` before an LLM call (pause policy).
-
-        Only a ``running`` agent parks; returns False when it was stopped in the
-        meantime, so the stop is not overwritten.
-        """
-        async with self._lock:
-            if not self._park_budget_locked(agent_id):
-                return False
-        logger.info("agent.status %s=budget_paused", agent_id)
-        await self._maybe_snapshot()
-        return True
-
-    async def pause_for_provider(self, agent_id: str, reason: str, detail: str) -> int:
-        """Pause the whole scan because the LLM provider account is out of budget.
-
-        ``agent_id`` parks now with its failed call still pending; every other
-        agent parks before its next call. Returns the ``resume_epoch`` to wait on.
-        """
-        async with self._lock:
-            first, epoch = self._hold_provider_locked(agent_id, reason, detail)
-        if first:
-            logger.warning("scan paused: the LLM provider rejected a call (%s): %s", reason, detail)
-        await self._maybe_snapshot()
-        return epoch
-
     async def lift_provider_pause(self) -> list[str]:
         """End the provider pause; agents wake unless the operator paused the scan too."""
         async with self._lock:
@@ -142,17 +106,6 @@ class AgentCoordinator(storage.BudgetState):
                         self.statuses[aid] = "running"
         await self._maybe_snapshot()
         return True
-
-    async def pause_budget(self) -> None:
-        """Operator pause: every agent parks before its next LLM call.
-
-        Agents mid-call or mid-tool finish that step first, so their spend still
-        lands; nothing is cancelled.
-        """
-        async with self._lock:
-            self._hold_budget_locked()
-        logger.info("scan paused by the operator")
-        await self._maybe_snapshot()
 
     async def resume_budget(self, *, max_budget_usd: float | None = None) -> list[str]:
         """Lift the pause and wake every parked agent; returns the woken agent ids.
@@ -242,10 +195,6 @@ class AgentCoordinator(storage.BudgetState):
                     if status == "budget_paused":
                         self.statuses[aid] = "waiting"
         await self._maybe_snapshot()
-
-    async def claim_reserve_notification(self) -> str | None:
-        async with self._lock:
-            return self._reserve_locked()
 
     async def register(
         self,
@@ -543,42 +492,6 @@ class AgentCoordinator(storage.BudgetState):
             return count, []
         return count, items
 
-    async def request_stop(self, agent_id: str) -> None:
-        async with self._lock:
-            if agent_id not in self.statuses:
-                return
-            self.statuses[agent_id] = "stopped"
-            if self.action_approvals is not None:
-                self.action_approvals.block_pending(agent_id)
-            runtime = self.runtimes.setdefault(agent_id, AgentRuntime())
-            runtime.wake.set()
-            stream = runtime.stream
-        if stream is not None:
-            stream.cancel(mode="after_turn")
-        await self._maybe_snapshot()
-
-    async def cancel_descendants(self, agent_id: str) -> None:
-        tasks = []
-        async with self._lock:
-            for aid in reversed(self._subtree_order_locked(agent_id)):
-                task = self.runtimes.get(aid, AgentRuntime()).task
-                if task is not None and not task.done():
-                    tasks.append(task)
-        for task in tasks:
-            task.cancel()
-        if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
-
-    async def cancel_descendants_graceful(self, agent_id: str) -> list[str]:
-        """Stop a subtree leaves-first and report which agents were stopped."""
-        async with self._lock:
-            order = self._subtree_order_locked(agent_id)
-        stopped = list(reversed(order))
-        for aid in stopped:
-            await self.request_stop(aid)
-        await self._maybe_snapshot()
-        return stopped
-
     async def attach_stream(
         self,
         agent_id: str,
@@ -596,10 +509,6 @@ class AgentCoordinator(storage.BudgetState):
             runtime = self.runtimes.setdefault(agent_id, AgentRuntime())
             if runtime.stream is stream:
                 runtime.stream = None
-
-    async def active_agents_except(self, agent_id: str) -> list[dict[str, Any]]:
-        async with self._lock:
-            return storage.status_rows(self, agent_id, ACTIVE_STATUSES)
 
     def _message_to_session_item(self, message: dict[str, Any]) -> TResponseInputItem:
         sender = str(message.get("from", "unknown"))
@@ -619,15 +528,6 @@ class AgentCoordinator(storage.BudgetState):
                 ),
             },
         )
-
-    def _subtree_order_locked(self, agent_id: str) -> list[str]:
-        queue = [agent_id]
-        order: list[str] = []
-        while queue:
-            aid = queue.pop()
-            order.append(aid)
-            queue.extend(child for child, parent in self.parent_of.items() if parent == aid)
-        return order
 
     async def restore(self, snap: dict[str, Any]) -> None:
         async with self._lock:

@@ -26,7 +26,7 @@ import asyncio
 import contextlib
 import dataclasses
 import time
-from typing import TYPE_CHECKING, Any, Literal, NamedTuple
+from typing import TYPE_CHECKING, Any, Literal
 
 from strix.tools.mcp import naming
 from strix.tools.mcp.session import McpConnectionUnavailableError, SupervisedMcpSession
@@ -289,17 +289,11 @@ class McpConnectionRequest:
     )
 
 
-class McpCallInfo(NamedTuple):
-    """What one MCP dispatch call resolved to: the connection name, the
-    underlying tool (empty for ``describe_mcp``), and the connection's provider
-    label (``None`` when unknown or untagged)."""
-
-    connection: str
-    tool: str
-    provider: str | None
+McpCallInfo = naming.McpCallInfo
+resolve_mcp_call = naming.resolve_mcp_call
 
 
-class McpRegistry:
+class McpRegistry(naming.RegistryView):
     """Connection name -> live MCP connection, built per run and shared by every
     agent in the run.
 
@@ -374,29 +368,10 @@ class McpRegistry:
         """The registered connection names, in insertion order."""
         return list(self._entries)
 
-    def summaries(self) -> list[McpConnectionSummary]:
-        """One inventory summary per connection, in insertion order."""
-        return naming.connection_views(self._entries, McpConnectionSummary, status=False)
-
-    def statuses(self) -> list[McpConnectionStatus]:
-        """One live status per connection, in insertion order.
-
-        Reads each connection's ``dead`` flag off its session at call time, so the
-        interfaces (the TUI panel via the Python backend projection, and the
-        roster signal the app consumes) get the current health each time they
-        rebuild. Non-secret: name, provider, tool_count, dead only."""
-        return naming.connection_views(self._entries, McpConnectionStatus, status=True)
-
     def clear(self) -> None:
         """Drop every connection (the sessions themselves are closed by the
         runner)."""
         self._entries.clear()
-
-    def set_status_sink(self, sink: Callable[[], None] | None) -> None:
-        """Receive a callback after any connection lifecycle transition."""
-        self._status_sink = sink
-        for entry in self._entries.values():
-            entry.set_status_sink(sink)
 
     def start_warmup(self, *, max_concurrency: int = 6) -> asyncio.Task[None]:
         """Connect and list every configured entry with a fixed concurrency bound."""
@@ -415,58 +390,3 @@ class McpRegistry:
 
         self._warmup_task = asyncio.create_task(warm(), name="mcp-warmup")
         return self._warmup_task
-
-    async def close(self) -> None:
-        """Stop warm-up and close only sessions this registry opened."""
-        if self._warmup_task is not None:
-            self._warmup_task.cancel()
-            with contextlib.suppress(BaseException):
-                await self._warmup_task
-            self._warmup_task = None
-        await asyncio.gather(
-            *(entry.close() for entry in self._entries.values()),
-            return_exceptions=True,
-        )
-
-    def __len__(self) -> int:
-        return len(self._entries)
-
-    def __bool__(self) -> bool:
-        return bool(self._entries)
-
-
-def resolve_mcp_call(
-    tool_name: str,
-    args: dict[str, Any],
-    registry: McpRegistry | None = None,
-) -> McpCallInfo | None:
-    """Resolve one tool call to the MCP connection/tool/provider it went out to.
-
-    The single resolver both the OSS viewer and strix-pro's tracer read a
-    dispatch call through, so a call is attributed the same way everywhere. Every
-    MCP call an agent makes goes through ``call_mcp`` or ``describe_mcp``, and the
-    connection (and, for ``call_mcp``, the server's own tool name) ride in the
-    call's ``args`` rather than the tool name, so they are read from there.
-
-    Returns ``None`` when ``tool_name`` is not one of the two dispatch tools, when
-    the call carries no connection name, or when a ``registry`` is supplied and
-    has no connection under that name. ``tool`` is the underlying tool for
-    ``call_mcp`` and empty for ``describe_mcp`` (which inspects the connection
-    itself). ``provider`` comes from the registry entry; it is ``None`` when no
-    ``registry`` is supplied (the viewer projects calls without one) or when the
-    connection carries no provider label.
-    """
-    if tool_name not in MCP_DISPATCH_TOOLS:
-        return None
-    connection = args.get("connection")
-    if not isinstance(connection, str) or not connection:
-        return None
-    provider: str | None = None
-    if registry is not None:
-        entry = registry.get(connection)
-        if entry is None:
-            return None
-        provider = entry.provider
-    raw_tool = args.get("tool") if tool_name in {CALL_MCP_TOOL, GET_MCP_TOOL_SCHEMA_TOOL} else ""
-    tool = raw_tool if isinstance(raw_tool, str) else ""
-    return McpCallInfo(connection=connection, tool=tool, provider=provider)

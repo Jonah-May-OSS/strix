@@ -1,5 +1,4 @@
-//! Evidence collection and human review. The Python boundary owns task
-//! cancellation. No mutable queue borrow crosses a callback or an await.
+//! Evidence collection and human review. No mutable queue borrow crosses a callback or an await.
 use super::*;
 use crate::approval_queue::ApprovalQueue;
 
@@ -111,6 +110,85 @@ pub(super) fn start<'p>(
         .call_method1("create_task", (operation,))?;
     owner.getattr("_checks")?.set_item(&task, &agent)?;
     Ok(Some((task, agent)))
+}
+
+// Drop also runs when asyncio cancels the Python-facing coroutine. The
+// SDK bridge cancels the review task and Pending revokes unanswered votes.
+struct ActiveCheck {
+    owner: Py<ApprovalQueue>,
+    task: Py<PyAny>,
+}
+impl Drop for ActiveCheck {
+    fn drop(&mut self) {
+        Python::attach(|py| {
+            let owner = self.owner.bind(py);
+            if let Err(err) = owner
+                .getattr("_checks")
+                .and_then(|checks| checks.call_method1("pop", (&self.task, py.None())))
+            {
+                err.write_unraisable(py, Some(owner.as_any()));
+            }
+        });
+    }
+}
+
+pub(super) async fn review(
+    owner: Py<ApprovalQueue>,
+    ctx: Py<PyAny>,
+    tool: String,
+    args: Py<PyDict>,
+) -> PyResult<Option<String>> {
+    let started = Python::attach(|py| -> PyResult<_> {
+        Ok(start(owner.bind(py), ctx.bind(py), &tool, args.bind(py))?
+            .map(|(task, agent)| (task.unbind(), agent)))
+    })?;
+    let Some((task, agent)) = started else {
+        return Ok(None);
+    };
+    let blocked = |py: Python<'_>, queue: &Py<ApprovalQueue>| {
+        queue
+            .call_method1(py, "_blocked", ("the agent or scan stopped",))?
+            .extract::<Option<String>>(py)
+    };
+    if Python::attach(|py| task.is_none(py)) {
+        return Python::attach(|py| blocked(py, &owner));
+    }
+    let active = ActiveCheck { owner, task };
+    let result = await_sdk::wait(Python::attach(|py| active.task.clone_ref(py))).await;
+    Python::attach(|py| match result {
+        Ok(value) => value.extract(py),
+        Err(err) => {
+            let queue = active.owner.bind(py);
+            if err.is_instance(py, &py.import("asyncio")?.getattr("CancelledError")?)
+                && (queue.getattr("_closed")?.is_truthy()?
+                    || queue.getattr("_stopped_agents")?.contains(agent)?)
+            {
+                return blocked(py, &active.owner);
+            }
+            Err(err)
+        }
+    })
+}
+
+#[pyfunction]
+pub(super) async fn check_action(
+    ctx: Py<PyAny>,
+    tool_name: String,
+    args: Py<PyDict>,
+) -> PyResult<Option<String>> {
+    let guard = Python::attach(|py| -> PyResult<_> {
+        let coordinator = review_context(ctx.bind(py))?.call_method1("get", ("coordinator",))?;
+        Ok(py
+            .import("builtins")?
+            .call_method1("getattr", (coordinator, "action_approvals", py.None()))?
+            .unbind())
+    })?;
+    if Python::attach(|py| guard.is_none(py)) {
+        return Ok(None);
+    }
+    let op = Python::attach(|py| guard.call_method1(py, "check", (ctx, tool_name, args)))?;
+    let value = await_sdk::wait(op).await?;
+    Python::attach(|py| value.extract(py))
 }
 
 async fn evidence(context: &Py<PyDict>, tool: &str, args: &Py<PyDict>) -> PyResult<Py<PyDict>> {

@@ -8,7 +8,7 @@ sandbox, not a boundary that contains a hostile agent.
 
 from __future__ import annotations
 
-import asyncio
+import asyncio  # noqa: F401 - native approval retry scheduling
 import logging
 from collections.abc import Callable
 from dataclasses import fields
@@ -96,35 +96,8 @@ class ActionApprovalGuard(storage.ApprovalQueue):
     ) -> None:
         self._configure_review(settings, event_sink, default_model)
 
-    async def check(self, ctx: Any, tool_name: str, args: dict[str, Any]) -> str | None:
-        """Return None to execute, or a short tool result explaining why not."""
-        review = self._start_review(ctx, tool_name, args)
-        if review is None:
-            return None
-        task, agent_id = review
-        if task is None:
-            return self._blocked("the agent or scan stopped")
-        try:
-            return await task
-        except asyncio.CancelledError:
-            if self._closed or agent_id in self._stopped_agents:
-                return self._blocked("the agent or scan stopped")
-            raise
-        finally:
-            self._checks.pop(task, None)
 
-    async def _evaluate(self, state: dict[str, Any]) -> tuple[bool, str, str | None] | None:
-        return await storage.evaluate_approval(self, state)
-
-
-async def check_action(ctx: Any, tool_name: str, args: dict[str, Any]) -> str | None:
-    """Tool-side entry point; contexts without a scan guard remain unchanged."""
-    guard: ActionApprovalGuard | None = getattr(
-        _context(ctx).get("coordinator"), "action_approvals", None
-    )
-    if guard is None:
-        return None
-    return await guard.check(ctx, tool_name, args)
+check_action = storage.check_action
 
 
 def separate_tool_timeout(tool: FunctionTool) -> Callable[[Any, str], Awaitable[Any]]:

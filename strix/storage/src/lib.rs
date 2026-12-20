@@ -194,6 +194,7 @@ fn storage(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(approval_judge::evaluate_approval, m)?)?;
     m.add_function(wrap_pyfunction!(documents::validate_document, m)?)?;
     m.add_function(wrap_pyfunction!(review_lifecycle::review_context, m)?)?;
+    m.add_function(wrap_pyfunction!(review_lifecycle::check_action, m)?)?;
     m.add_function(wrap_pyfunction!(review_lifecycle::review_arguments, m)?)?;
     m.add_class::<approval_queue::ApprovalQueue>()?;
     m.add_class::<review_paths::ReviewFiles>()?;

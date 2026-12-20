@@ -6,10 +6,10 @@ import asyncio
 import logging
 import sys
 from copy import deepcopy
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from strix.config import load_settings, persist_current
-from strix.core.agents import AgentCoordinator
+from strix.core.agents import AgentCoordinator  # noqa: F401 - native terminal lifecycle
 from strix.core.hooks import BudgetExceededError
 from strix.core.runner import run_strix_scan
 from strix.interface import display
@@ -22,23 +22,29 @@ from strix.interface.scan_setup import (
 from strix.interface.tui.approval_history import (
     record_approval_history,  # noqa: F401 - native history display
 )
-from strix.interface.tui.backend import TuiBackendServer, TuiController, _RuntimeDisplay
-from strix.interface.tui.backend.live_view import TuiLiveView
+from strix.interface.tui.backend import (  # noqa: F401 - native terminal lifecycle
+    TuiBackendServer,
+    TuiController,
+    _RuntimeDisplay,
+)
+from strix.interface.tui.backend.live_view import (
+    TuiLiveView,  # noqa: F401 - native terminal lifecycle
+)
 from strix.interface.tui.sidecar import (
     binary_command,
-    check_return_code,
+    check_return_code,  # noqa: F401 - native terminal lifecycle
     child_environment,  # noqa: F401 - native sidecar configuration
     launch_options,
     launch_tui_process,
     package_version,  # noqa: F401 - native sidecar configuration
     terminal_output,
-    terminate_process,
+    terminate_process,  # noqa: F401 - native terminal lifecycle
     tui_executable,  # noqa: F401 - native sidecar configuration
     tui_source_dir,  # noqa: F401 - native sidecar configuration
-    wait_process,
+    wait_process,  # noqa: F401 - native terminal lifecycle
 )
 from strix.interface.utils import read_workspace_files
-from strix.report.state import (  # noqa: F401, TC001 - native report setup
+from strix.report.state import (  # noqa: F401 - native report setup
     ReportState,
     set_global_report_state,
 )
@@ -73,27 +79,7 @@ _open_output_sink = display._open_output_sink
 
 class GoTuiRuntime(_RuntimeDisplay):
     def __init__(self, args: argparse.Namespace) -> None:
-        self.args = args
-        self.live_view = TuiLiveView()
-        self.coordinator = AgentCoordinator()
-        self.report_state: ReportState | None = None
-        self.scan_config: dict[str, Any] = {}
-        self.scan_task: asyncio.Task[None] | None = None
-        self.scan_error: BaseException | None = None
-        self._last_sync_fingerprint = ""
-        self._error_noted_agents: set[str] = set()
-        self._output_syncs: set[asyncio.Task[None]] = set()
-        self.model_verified = False
-        self._setup_preflight: asyncio.Task[None] | None = None
-        self.controller = TuiController(
-            args,
-            live_view=self.live_view,
-            coordinator=self.coordinator,
-            on_start=self.start_from_setup,
-            on_verify=self.ensure_model_verified,
-            on_quit=self.quit,
-        )
-        self.server = TuiBackendServer(self.controller)
+        self._init_runtime(args)
 
     def init_run_state(self) -> None:
         self.scan_config = {
@@ -210,22 +196,12 @@ class GoTuiRuntime(_RuntimeDisplay):
                 await self.server.start(backend_socket, handshake_timeout=startup_timeout)
                 prepare_task = self._start_preparation()
                 sync_task = asyncio.create_task(self.sync_state())
-                return_code = await wait_process(process)
-                check_return_code(return_code)
-            except Exception as exc:
-                await terminate_process(process)
-                if not self.server.activated:
-                    raise GoTuiPreActivationError(str(exc)) from exc
-                raise
-            except BaseException:
-                await terminate_process(process)
+                await self._wait_terminal(process)
+            except BaseException as exc:
+                await self._terminal_failed(process, exc)
                 raise
             finally:
-                if backend_socket is not None:
-                    backend_socket.close()
-                await self._cancel_tasks(prepare_task, sync_task)
-                await self.quit()
-                await self.server.close()
+                await self._close_terminal(backend_socket, prepare_task, sync_task)
         # Mirror run_tui: surface the captured scan failure once the app has
         # exited cleanly so the CLI reports it instead of exiting 0.
         if self.scan_error is not None:

@@ -199,6 +199,102 @@ impl RuntimeDisplay {
 
 #[pymethods]
 impl RuntimeDisplay {
+    /// Keep callbacks and task references in the GC-visible instance dictionary.
+    fn _init_runtime(slf: &Bound<'_, Self>, args: &Obj<'_>) -> PyResult<()> {
+        let py = slf.py();
+        let m = runtime(py)?;
+        slf.setattr("args", args)?;
+        slf.setattr("live_view", m.call_method0("TuiLiveView")?)?;
+        slf.setattr("coordinator", m.call_method0("AgentCoordinator")?)?;
+        for field in [
+            "report_state",
+            "scan_task",
+            "scan_error",
+            "_setup_preflight",
+        ] {
+            slf.setattr(field, py.None())?;
+        }
+        slf.setattr("scan_config", PyDict::new(py))?;
+        slf.setattr("_last_sync_fingerprint", "")?;
+        for field in ["_error_noted_agents", "_output_syncs"] {
+            slf.setattr(field, pyo3::types::PySet::empty(py)?)?;
+        }
+        slf.setattr("model_verified", false)?;
+        let options = kw!(py,
+            "live_view"=>slf.getattr("live_view")?,
+            "coordinator"=>slf.getattr("coordinator")?,
+            "on_start"=>slf.getattr("start_from_setup")?,
+            "on_verify"=>slf.getattr("ensure_model_verified")?,
+            "on_quit"=>slf.getattr("quit")?);
+        let controller = m.call_method("TuiController", (args,), Some(&options))?;
+        slf.setattr("controller", &controller)?;
+        slf.setattr("server", m.call_method1("TuiBackendServer", (controller,))?)
+    }
+
+    #[staticmethod]
+    async fn _wait_terminal(process: Py<PyAny>) -> PyResult<()> {
+        let op = Python::attach(|py| {
+            runtime(py)?
+                .call_method1("wait_process", (process,))
+                .map(Bound::unbind)
+        })?;
+        let code = await_sdk::wait(op).await?;
+        Python::attach(|py| {
+            runtime(py)?
+                .call_method1("check_return_code", (code,))
+                .map(|_| ())
+        })
+    }
+
+    /// The caller's bare raise preserves cancellation and post-activation errors.
+    async fn _terminal_failed(slf: Py<Self>, process: Py<PyAny>, exc: Py<PyAny>) -> PyResult<()> {
+        let op = Python::attach(|py| {
+            runtime(py)?
+                .call_method1("terminate_process", (process,))
+                .map(Bound::unbind)
+        })?;
+        await_sdk::wait(op).await?;
+        Python::attach(|py| {
+            let err = PyErr::from_value(exc.into_bound(py));
+            if err.is_instance_of::<PyException>(py)
+                && !slf
+                    .bind(py)
+                    .getattr("server")?
+                    .getattr("activated")?
+                    .is_truthy()?
+            {
+                let failure = PyErr::from_value(
+                    runtime(py)?
+                        .call_method1("GoTuiPreActivationError", (err.value(py).str()?,))?,
+                );
+                failure.set_cause(py, Some(err));
+                return Err(failure);
+            }
+            Ok(())
+        })
+    }
+
+    async fn _close_terminal(
+        slf: Py<Self>,
+        connection: Py<PyAny>,
+        prepare: Py<PyAny>,
+        sync: Py<PyAny>,
+    ) -> PyResult<()> {
+        let cancel = Python::attach(|py| {
+            if !connection.is_none(py) {
+                connection.call_method0(py, "close")?;
+            }
+            slf.call_method1(py, "_cancel_tasks", (prepare, sync))
+        })?;
+        await_sdk::wait(cancel).await?;
+        await_sdk::wait(Python::attach(|py| slf.call_method0(py, "quit"))?).await?;
+        await_sdk::wait(Python::attach(|py| {
+            slf.getattr(py, "server")?.call_method0(py, "close")
+        })?)
+        .await?;
+        Ok(())
+    }
+
     fn _display_finished(slf: &Bound<'_, Self>) -> PyResult<()> {
         let ui = slf.getattr("controller")?;
         if ui.getattr("scan_state")?.eq("running")? {
