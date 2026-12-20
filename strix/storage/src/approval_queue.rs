@@ -5,6 +5,76 @@ use pyo3::types::PyTuple;
 #[pyclass(subclass, module = "strix.storage")]
 pub(super) struct ApprovalQueue;
 
+#[pyfunction(signature=(owner,settings,*,event_sink=None,default_model=None))]
+fn init_guard(
+    owner: &Bound<'_, ApprovalQueue>,
+    settings: &Obj<'_>,
+    event_sink: Option<&Obj<'_>>,
+    default_model: Option<&str>,
+) -> PyResult<()> {
+    review_lifecycle::configure(owner, settings, event_sink, default_model)
+}
+
+#[pyfunction(signature=(owner,settings,*,default_model=None))]
+fn init_policy(owner: &Obj<'_>, settings: &Obj<'_>, default_model: Option<&str>) -> PyResult<()> {
+    owner.setattr("settings", settings)?;
+    owner.setattr("default_model", default_model)
+}
+
+#[pyfunction]
+fn init_failure(owner: &Obj<'_>, error: &Obj<'_>, model: &Obj<'_>) -> PyResult<()> {
+    owner
+        .py()
+        .get_type::<pyo3::exceptions::PyException>()
+        .call_method1("__init__", (owner,))?;
+    owner.setattr("error", error)?;
+    owner.setattr("model", model)
+}
+
+/// Ordinary subclasses retain GC tracking for callbacks, pending tasks and
+/// exception cycles. Loading storage never imports the provider SDK.
+pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    let py = m.py();
+    m.add_class::<ApprovalQueue>()?;
+    let partial = py.import("functools")?.getattr("partialmethod")?;
+    for (name, base, initializer, doc) in [
+        (
+            "ActionApprovalGuard",
+            py.get_type::<ApprovalQueue>(),
+            wrap_pyfunction!(init_guard, m)?,
+            "One run's pending approvals and synchronous event sink.",
+        ),
+        (
+            "ReviewPolicy",
+            py.import("builtins")?
+                .getattr("object")?
+                .cast_into::<pyo3::types::PyType>()?,
+            wrap_pyfunction!(init_policy, m)?,
+            "Settings and default model for the approval judge.",
+        ),
+        (
+            "_JudgeModelError",
+            py.get_type::<pyo3::exceptions::PyException>(),
+            wrap_pyfunction!(init_failure, m)?,
+            "Review failure with the original exception and model.",
+        ),
+    ] {
+        let attrs = PyDict::new(py);
+        attrs.set_item(
+            "__module__",
+            if name == "ReviewPolicy" {
+                "strix.storage"
+            } else {
+                "strix.core.action_approvals"
+            },
+        )?;
+        attrs.set_item("__doc__", doc)?;
+        attrs.set_item("__init__", partial.call1((initializer,))?)?;
+        m.add(name, base.get_type().call1((name, (&base,), attrs))?)?;
+    }
+    Ok(())
+}
+
 fn clock(py: Python<'_>) -> PyResult<Obj<'_>> {
     let dt = py.import("datetime")?;
     dt.getattr("datetime")?
@@ -288,15 +358,6 @@ impl ApprovalQueue {
         Ok(())
     }
 
-    #[pyo3(signature=(settings,event_sink,default_model))]
-    fn _configure_review(
-        slf: &Bound<'_, Self>,
-        settings: &Obj<'_>,
-        event_sink: Option<&Obj<'_>>,
-        default_model: Option<&str>,
-    ) -> PyResult<()> {
-        review_lifecycle::configure(slf, settings, event_sink, default_model)
-    }
     async fn check(
         slf: Py<Self>,
         ctx: Py<PyAny>,

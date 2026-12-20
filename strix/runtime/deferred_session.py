@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -10,6 +9,8 @@ from agents.sandbox.session.manager import Instrumentation
 from agents.sandbox.session.sandbox_session import SandboxSession
 from agents.sandbox.session.sandbox_session_state import SandboxSessionState
 from agents.sandbox.snapshot import NoopSnapshot
+
+from strix.runtime.status import DeferredResources
 
 
 if TYPE_CHECKING:
@@ -30,7 +31,7 @@ class _PendingSessionState(SandboxSessionState):
     type: str = "pending"
 
 
-class DeferredSandboxSession(SandboxSession):
+class DeferredSandboxSession(DeferredResources, SandboxSession):
     def __init__(
         self,
         bring_up: asyncio.Task[tuple[Any, BaseSandboxSession]],
@@ -50,14 +51,6 @@ class DeferredSandboxSession(SandboxSession):
         self._client: Any = None
         self._instrumentation: Instrumentation = Instrumentation()
         self._seq = 0
-
-    @property
-    def pending(self) -> bool:
-        return self._resolved is None
-
-    @property
-    def bring_up(self) -> asyncio.Task[tuple[Any, BaseSandboxSession]]:
-        return self._bring_up
 
     async def resolve(self) -> BaseSandboxSession:
         if self._resolved is not None:
@@ -81,35 +74,6 @@ class DeferredSandboxSession(SandboxSession):
                 update={"manifest": self._pending_state.manifest}
             )
 
-    @property
-    def client(self) -> Any:
-        return self._client
-
-    @property
-    def state(self) -> SandboxSessionState:
-        if self._resolved is None:
-            return self._pending_state
-        return self._resolved.state
-
-    @state.setter
-    def state(self, value: SandboxSessionState) -> None:
-        if self._resolved is None:
-            self._pending_state = value
-        else:
-            self._resolved.state = value
-
-    def _set_concurrency_limits(self, limits: Any) -> None:
-        if self._resolved is None:
-            self._pending_limits = limits
-        else:
-            self._resolved._set_concurrency_limits(limits)
-
-    def _set_archive_limits(self, limits: Any) -> None:
-        if self._resolved is None:
-            self._pending_archive_limits = limits
-        else:
-            self._resolved._set_archive_limits(limits)
-
     def _manifest_base_dir(self) -> Path:
         if self._resolved is None:
             return Path.cwd()
@@ -128,32 +92,10 @@ class DeferredSandboxSession(SandboxSession):
     def supports_pty(self) -> bool:
         return self._resolved.supports_pty() if self._resolved is not None else False
 
-    async def running(self) -> bool:
-        if self._resolved is None:
-            if not self._bring_up.done():
-                return True
-            return not self._bring_up.cancelled() and self._bring_up.exception() is None
-        return await self._resolved.running()
-
     async def start(self) -> None:
         if self._resolved is None:
             return
         await self._resolved.start()
-
-    async def stop(self) -> None:
-        if self._resolved is None:
-            return
-        await self._resolved.stop()
-
-    async def shutdown(self) -> None:
-        if self._resolved is None:
-            return
-        await self._resolved.shutdown()
-
-    async def aclose(self) -> None:
-        if self._resolved is None:
-            return
-        await self._resolved.aclose()
 
     async def _validate_manifest_application(self, *, only_ephemeral: bool = False) -> None:
         session = await self.resolve()
@@ -225,16 +167,6 @@ class DeferredSandboxSession(SandboxSession):
     async def hydrate_workspace(self, data: io.IOBase) -> None:
         await self.resolve()
         await super().hydrate_workspace(data)
-
-    async def teardown(self) -> None:
-        if self._resolved is None:
-            self._bring_up.cancel()
-            with contextlib.suppress(BaseException):
-                client, session = await self._bring_up
-                self._adopt(client, session)
-        if self._resolved is None:
-            return
-        await self._client.delete(self._resolved)
 
 
 class DeferredSandboxClient:

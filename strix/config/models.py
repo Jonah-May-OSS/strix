@@ -16,13 +16,16 @@ from agents.models.multi_provider import MultiProvider  # noqa: F401 - SDK provi
 from agents.models.openai_responses import OpenAIResponsesModel
 
 from strix import config
-from strix.agents.prompt import CACHE_POINT
+from strix.agents.prompt import CACHE_POINT  # noqa: F401 - native history boundary
 from strix.config import codex
 from strix.config.loader import load_settings  # noqa: F401 - native provider settings
-from strix.config.tool_call_arguments import repair_input
-from strix.config.tool_call_ids import TurnCallIdRewriter, dedupe_input
-from strix.config.tool_call_limits import ResponseLimits, guard_event
-from strix.llm import context_budget, request_log
+from strix.config.tool_call_limits import (
+    ResponseLimits,
+    guard_event,
+    sanitize_input,
+    split_model_prefix,
+)
+from strix.llm import request_log
 from strix.llm.provider_errors import classify_provider_failure  # noqa: F401 - native quota policy
 from strix.telemetry import diagnostics
 
@@ -57,7 +60,6 @@ if TYPE_CHECKING:
     from agents.handoffs import Handoff
     from agents.items import ModelResponse, TResponseInputItem, TResponseStreamEvent
     from agents.models.interface import ModelTracing
-    from agents.retry import ModelRetryAdvice, ModelRetryAdviceRequest
     from agents.tool import Tool
     from openai import AsyncOpenAI
     from openai.types.responses.response_prompt_param import ResponsePromptParam
@@ -144,9 +146,6 @@ class _TurnGuardModel(ResponseLimits, Model):
     async def close(self) -> None:
         await self._inner.close()
 
-    def get_retry_advice(self, request: ModelRetryAdviceRequest) -> ModelRetryAdvice | None:
-        return self._inner.get_retry_advice(request)
-
     async def get_response(
         self,
         system_instructions: str | None,
@@ -161,10 +160,8 @@ class _TurnGuardModel(ResponseLimits, Model):
         conversation_id: str | None,
         prompt: ResponsePromptParam | None,
     ) -> ModelResponse:
-        sanitized = _sanitize_input(input)
-        rewriter = TurnCallIdRewriter(sanitized)
-        system_instructions, sanitized = _split_cached_prefix(
-            system_instructions, sanitized, model_settings
+        system_instructions, sanitized, guard = self._guard_history(
+            system_instructions, input, model_settings
         )
         response = await self._inner.get_response(
             system_instructions,
@@ -178,10 +175,7 @@ class _TurnGuardModel(ResponseLimits, Model):
             conversation_id=conversation_id,
             prompt=prompt,
         )
-        limiter = self._limiter()
-        response.output = limiter.filter_items(rewriter.rewrite_items(list(response.output)))
-        self._log_dropped(limiter)
-        return response
+        return guard.finish(response)
 
     async def stream_response(
         self,
@@ -197,12 +191,9 @@ class _TurnGuardModel(ResponseLimits, Model):
         conversation_id: str | None,
         prompt: ResponsePromptParam | None,
     ) -> AsyncIterator[TResponseStreamEvent]:
-        sanitized = _sanitize_input(input)
-        rewriter = TurnCallIdRewriter(sanitized)
-        system_instructions, sanitized = _split_cached_prefix(
-            system_instructions, sanitized, model_settings
+        system_instructions, sanitized, guard = self._guard_history(
+            system_instructions, input, model_settings
         )
-        limiter = self._limiter()
         stream = self._inner.stream_response(
             system_instructions,
             cast("str | list[TResponseInputItem]", sanitized),
@@ -215,30 +206,15 @@ class _TurnGuardModel(ResponseLimits, Model):
             conversation_id=conversation_id,
             prompt=prompt,
         )
-        async for event in _with_timeouts(
-            stream,
-            idle=self._stream_idle_timeout,
-            first_event=self._first_event_timeout,
-            total=self._total_timeout,
-        ):
-            guarded = _guard_event(event, rewriter, limiter)
+        async for event in guard.timed(stream):
+            guarded = guard.event(event)
             if guarded is not None:
                 yield guarded
-        self._log_dropped(limiter)
+        guard.complete()
 
 
-def _sanitize_input(model_input: str | list[TResponseInputItem]) -> str | list[Any]:
-    return repair_input(dedupe_input(model_input))
-
-
-def _split_cached_prefix(
-    system_instructions: str | None,
-    model_input: str | list[Any],
-    model_settings: ModelSettings,
-) -> tuple[str | None, str | list[Any]]:
-    return context_budget.split_cached_prefix(
-        system_instructions, model_input, model_settings, CACHE_POINT
-    )
+_sanitize_input = sanitize_input
+_split_cached_prefix = split_model_prefix
 
 
 async def _aclose(stream: AsyncIterator[TResponseStreamEvent]) -> None:

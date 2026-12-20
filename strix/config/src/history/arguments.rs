@@ -94,7 +94,7 @@ fn repair_history_arguments<'p>(items: &Item<'p>) -> PyResult<History<'p>> {
 }
 
 #[pyfunction]
-fn repair_input<'p>(model_input: &Item<'p>) -> PyResult<Item<'p>> {
+pub(super) fn repair_input<'p>(model_input: &Item<'p>) -> PyResult<Item<'p>> {
     transform(model_input, repair_history_arguments)
 }
 

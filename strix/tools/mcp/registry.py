@@ -78,7 +78,7 @@ _RETRY_DELAY_SECONDS = 5.0
 
 
 @dataclasses.dataclass
-class McpConnectionEntry:
+class McpConnectionEntry(naming.ConnectionView):
     """One configured MCP connection a scan may reach, keyed by ``name``.
 
     Registration is inert. The first warm-up, search, schema lookup, or call
@@ -112,46 +112,6 @@ class McpConnectionEntry:
     )
     _retry_after: float = dataclasses.field(default=0.0, repr=False)
     _status_sink: Callable[[], None] | None = dataclasses.field(default=None, repr=False)
-
-    @property
-    def server(self) -> MCPServer | None:
-        """The current live server behind the session (swapped on reconnect).
-
-        Kept so existing callers that read ``entry.server`` keep working; new code
-        should call through ``entry.session`` so reconnect and containment apply.
-        """
-        return self.session.server if self.session is not None else None
-
-    @property
-    def config(self) -> McpConnectionConfig | None:
-        """The reconnect config. Carries the bearer token; never log it."""
-        if self.connection_config is not None:
-            return self.connection_config
-        return self.session.config if self.session is not None else None
-
-    @property
-    def active_tools(self) -> frozenset[str]:
-        config = self.config
-        return frozenset(config.active_tools if config is not None else ())
-
-    def set_status_sink(self, sink: Callable[[], None] | None) -> None:
-        self._status_sink = sink
-        if self.session is not None:
-            self.session.set_on_dead(self._on_dead)
-
-    def _set_state(self, state: McpConnectionState) -> None:
-        if self.state == state:
-            return
-        self.state = state
-        if self._status_sink is not None:
-            self._status_sink()
-
-    def _on_dead(self) -> None:
-        self.session = None
-        self._catalog = None
-        self._catalog_task = None
-        self._retry_after = time.monotonic() + _RETRY_DELAY_SECONDS
-        self._set_state("unavailable")
 
     async def ensure_connected(self) -> SupervisedMcpSession:
         """Return this entry's live session, connecting it once when needed."""
@@ -245,14 +205,8 @@ class McpConnectionEntry:
 
     async def close(self) -> None:
         """Cancel pending initialization and close an opened session."""
-        tasks = [task for task in (self._catalog_task, self._connect_task) if task is not None]
-        for task in tasks:
-            task.cancel()
-        for task in tasks:
-            with contextlib.suppress(BaseException):
-                await task
-        self._catalog_task = None
-        self._connect_task = None
+        await self._cancel_initialization()
+        # An adopted session must unwind its transport on this same task.
         if self.session is not None:
             with contextlib.suppress(BaseException):
                 await self.session.aclose()

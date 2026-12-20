@@ -179,23 +179,6 @@ class AgentCoordinator(storage.BudgetState):
                     },
                 )
 
-    async def reset_budget_stops(
-        self,
-        *,
-        budget_stopped: bool,
-        reserve_stopped: bool,
-        budget_paused: bool = False,
-    ) -> None:
-        async with self._lock:
-            self._budget_stopped = budget_stopped
-            self._reserve_stopped = reserve_stopped
-            if not budget_paused:
-                self._budget_paused = self._operator_paused
-                for aid, status in self.statuses.items():
-                    if status == "budget_paused":
-                        self.statuses[aid] = "waiting"
-        await self._maybe_snapshot()
-
     async def register(
         self,
         agent_id: str,
@@ -280,47 +263,6 @@ class AgentCoordinator(storage.BudgetState):
             if agent_id in self.statuses:
                 self.wait_kinds[agent_id] = wait_kind
         await self.set_status(agent_id, "waiting")
-
-    async def wait_kind_of(self, agent_id: str) -> WaitKind | None:
-        async with self._lock:
-            return self.wait_kinds.get(agent_id)
-
-    async def record_recovery(self, agent_id: str) -> int:
-        """Count a turn that ended without a lifecycle tool call; return the new total.
-
-        Persisted so a resumed agent cannot earn a fresh nudge budget on every
-        auto-resume and loop forever.
-        """
-        async with self._lock:
-            count = self.recovery_counts.get(agent_id, 0) + 1
-            self.recovery_counts[agent_id] = count
-        await self._maybe_snapshot()
-        return count
-
-    async def reset_recovery(self, agent_id: str) -> None:
-        """Clear the nudge budget after real progress (new message or a lifecycle tool)."""
-        async with self._lock:
-            if self.recovery_counts.pop(agent_id, None) is None:
-                return
-        await self._maybe_snapshot()
-
-    async def record_idle_resume(self, agent_id: str) -> int:
-        """Count an auto-resume that no message triggered; return the new total.
-
-        An agent that parks again after every auto-resume would otherwise burn a
-        model turn per timeout for the rest of the scan.
-        """
-        async with self._lock:
-            count = self.idle_resume_counts.get(agent_id, 0) + 1
-            self.idle_resume_counts[agent_id] = count
-        await self._maybe_snapshot()
-        return count
-
-    async def reset_idle_resumes(self, agent_id: str) -> None:
-        async with self._lock:
-            if self.idle_resume_counts.pop(agent_id, None) is None:
-                return
-        await self._maybe_snapshot()
 
     async def set_status(
         self, agent_id: str, status: Status | str, *, error: str | None = None
@@ -528,14 +470,6 @@ class AgentCoordinator(storage.BudgetState):
                 ),
             },
         )
-
-    async def restore(self, snap: dict[str, Any]) -> None:
-        async with self._lock:
-            mailboxes = storage.restore_snapshot(self, snap)
-            for aid, messages in mailboxes.items():
-                self.runtimes.setdefault(aid, AgentRuntime()).mailbox = messages
-            for aid in self.statuses:
-                self.runtimes.setdefault(aid, AgentRuntime())
 
 
 def coordinator_from_context(ctx: dict[str, Any]) -> AgentCoordinator | None:

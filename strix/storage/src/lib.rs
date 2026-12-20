@@ -190,13 +190,14 @@ fn storage(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(approval_review::approval_state, m)?)?;
     m.add_function(wrap_pyfunction!(approval_review::approval_files, m)?)?;
     m.add_class::<budget_state::BudgetState>()?;
+    m.add_function(wrap_pyfunction!(budget_state::enforce_budget_stop, m)?)?;
     m.add_function(wrap_pyfunction!(approval_judge::judge_approval, m)?)?;
     m.add_function(wrap_pyfunction!(approval_judge::evaluate_approval, m)?)?;
     m.add_function(wrap_pyfunction!(documents::validate_document, m)?)?;
     m.add_function(wrap_pyfunction!(review_lifecycle::review_context, m)?)?;
     m.add_function(wrap_pyfunction!(review_lifecycle::check_action, m)?)?;
     m.add_function(wrap_pyfunction!(review_lifecycle::review_arguments, m)?)?;
-    m.add_class::<approval_queue::ApprovalQueue>()?;
+    approval_queue::register(m)?;
     m.add_class::<review_paths::ReviewFiles>()?;
     m.add_function(wrap_pyfunction!(review_paths::script_paths, m)?)?;
     m.add_function(wrap_pyfunction!(snapshot::run_snapshot, m)?)?;

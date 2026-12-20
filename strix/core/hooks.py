@@ -58,27 +58,9 @@ __all__ = [
 ]
 
 
-class BudgetExceededError(RuntimeError):
-    """Raised when the accumulated LLM cost reaches the configured budget."""
-
-
-class SubagentBudgetReservedError(RuntimeError):
-    """Raised to stop a single sub-agent once the reserve threshold is crossed."""
-
-
-class BudgetPausedError(RuntimeError):
-    """Raised to park one agent until the scan budget is raised or the pause lifted.
-
-    ``resume_epoch`` is the coordinator's ``resume_epoch`` at the moment the agent
-    decided to park; the agent waits for a resume newer than that.
-    """
-
-    def __init__(
-        self, message: str, *, resume_epoch: int = 0, operator_pause: bool = False
-    ) -> None:
-        super().__init__(message)
-        self.resume_epoch = resume_epoch
-        self.operator_pause = operator_pause
+BudgetExceededError = config.BudgetExceededError
+SubagentBudgetReservedError = config.SubagentBudgetReservedError
+BudgetPausedError = config.BudgetPausedError
 
 
 _validate_budget = config._validate_budget

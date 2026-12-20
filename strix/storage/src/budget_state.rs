@@ -59,6 +59,42 @@ async fn snapshot_lock(owner: &Py<BudgetState>) -> PyResult<async_lock::WriteLoc
     async_lock::acquire(lock).await
 }
 
+// Release the state lock before taking a fresh snapshot. Use Python's integer
+// addition so even a large persisted count cannot wrap back to zero.
+async fn increment_counter(
+    owner: Py<BudgetState>,
+    name: &str,
+    agent_id: String,
+) -> PyResult<Py<PyAny>> {
+    let count = {
+        let _lock = snapshot_lock(&owner).await?;
+        Python::attach(|py| -> PyResult<_> {
+            let map = owner.bind(py).getattr(name)?;
+            let count = map.call_method1("get", (&agent_id, 0))?.add(1)?;
+            map.set_item(agent_id, &count)?;
+            Ok(count.unbind())
+        })?
+    };
+    BudgetState::_maybe_snapshot(owner).await?;
+    Ok(count)
+}
+async fn reset_counter(owner: Py<BudgetState>, name: &str, agent_id: String) -> PyResult<()> {
+    let changed = {
+        let _lock = snapshot_lock(&owner).await?;
+        Python::attach(|py| -> PyResult<bool> {
+            Ok(!owner
+                .bind(py)
+                .getattr(name)?
+                .call_method1("pop", (agent_id, py.None()))?
+                .is_none())
+        })?
+    };
+    if changed {
+        BudgetState::_maybe_snapshot(owner).await?;
+    }
+    Ok(())
+}
+
 fn wake_stopped(owner: &Bound<'_, BudgetState>) -> PyResult<()> {
     for runtime in owner
         .getattr("runtimes")?
@@ -275,6 +311,85 @@ impl BudgetState {
         })?;
         Self::_maybe_snapshot(slf).await
     }
+    /// Reconcile a restored spending limit without dropping an operator hold.
+    #[pyo3(signature=(*,budget_stopped,reserve_stopped,budget_paused=false))]
+    async fn reset_budget_stops(
+        slf: Py<Self>,
+        budget_stopped: bool,
+        reserve_stopped: bool,
+        budget_paused: bool,
+    ) -> PyResult<()> {
+        {
+            let _lock = snapshot_lock(&slf).await?;
+            Python::attach(|py| -> PyResult<()> {
+                {
+                    let mut state = slf.borrow_mut(py);
+                    state._budget_stopped = budget_stopped;
+                    state._reserve_stopped = reserve_stopped;
+                    if budget_paused {
+                        return Ok(());
+                    }
+                    state._budget_paused = state._operator_paused;
+                }
+                let statuses = slf.bind(py).getattr("statuses")?;
+                for (id, status) in statuses.cast::<PyDict>()?.iter() {
+                    if status.eq("budget_paused")? {
+                        statuses.set_item(id, "waiting")?;
+                    }
+                }
+                Ok(())
+            })?;
+        }
+        Self::_maybe_snapshot(slf).await
+    }
+
+    /// Read the wait annotation from the same snapshot as the status map.
+    async fn wait_kind_of(slf: Py<Self>, agent_id: String) -> PyResult<Py<PyAny>> {
+        let _lock = snapshot_lock(&slf).await?;
+        Python::attach(|py| {
+            slf.getattr(py, "wait_kinds")?
+                .call_method1(py, "get", (agent_id,))
+        })
+    }
+
+    /// The recovery allowance persists across restarts to prevent unbounded spend.
+    async fn record_recovery(slf: Py<Self>, agent_id: String) -> PyResult<Py<PyAny>> {
+        increment_counter(slf, "recovery_counts", agent_id).await
+    }
+    async fn reset_recovery(slf: Py<Self>, agent_id: String) -> PyResult<()> {
+        reset_counter(slf, "recovery_counts", agent_id).await
+    }
+    /// Account for idle wakeups separately from ordinary recovery attempts.
+    async fn record_idle_resume(slf: Py<Self>, agent_id: String) -> PyResult<Py<PyAny>> {
+        increment_counter(slf, "idle_resume_counts", agent_id).await
+    }
+    async fn reset_idle_resumes(slf: Py<Self>, agent_id: String) -> PyResult<()> {
+        reset_counter(slf, "idle_resume_counts", agent_id).await
+    }
+
+    /// Restore persisted metadata under the same lock used by snapshot readers.
+    async fn restore(slf: Py<Self>, snap: Py<PyDict>) -> PyResult<()> {
+        let _lock = snapshot_lock(&slf).await?;
+        Python::attach(|py| {
+            let owner = slf.bind(py);
+            let mailboxes = snapshot::restore_snapshot(owner, snap.bind(py))?;
+            let runtimes = owner.getattr("runtimes")?;
+            let runtime = py.import("strix.core.agents")?.getattr("AgentRuntime")?;
+            for (id, messages) in mailboxes.iter() {
+                runtimes
+                    .call_method1("setdefault", (id, runtime.call0()?))?
+                    .setattr("mailbox", messages)?;
+            }
+            for id in owner.getattr("statuses")?.try_iter()? {
+                let id = id?;
+                if !runtimes.contains(&id)? {
+                    runtimes.set_item(id, runtime.call0()?)?;
+                }
+            }
+            Ok(())
+        })
+    }
+
     async fn graph_snapshot(slf: Py<Self>) -> PyResult<Py<pyo3::types::PyTuple>> {
         let _guard = snapshot_lock(&slf).await?;
         Python::attach(|py| snapshot::graph_snapshot(slf.bind(py)).map(Bound::unbind))
@@ -458,5 +573,57 @@ fn stop_order_is_stable_and_a_corrupt_cycle_terminates() -> PyResult<()> {
         parents.set_item("root", "child")?;
         assert_eq!(stop_order(&parents, "root")?, ["child", "a", "b", "root"]);
         Ok(())
+    })
+}
+
+/// A hard spending cap takes precedence over reserved funds. Publish the
+/// stopped status before propagating the matching policy exception.
+#[pyfunction]
+pub(super) async fn enforce_budget_stop(
+    coordinator: Py<PyAny>,
+    agent_id: String,
+    context: Py<PyDict>,
+) -> PyResult<bool> {
+    let hard_stop = Python::attach(|py| -> PyResult<Option<bool>> {
+        let owner = coordinator.bind(py);
+        if owner.getattr("budget_stopped")?.is_truthy()? {
+            return Ok(Some(true));
+        }
+        if !owner.getattr("reserve_stopped")?.is_truthy()? {
+            return Ok(None);
+        }
+        Ok(Some(false))
+    })?;
+    let Some(hard_stop) = hard_stop else {
+        return Ok(false);
+    };
+    if !hard_stop
+        && Python::attach(|py| -> PyResult<bool> {
+            Ok(context
+                .bind(py)
+                .call_method1("get", ("parent_id",))?
+                .is_none())
+        })?
+    {
+        return Ok(true);
+    }
+    await_sdk::wait(Python::attach(|py| {
+        coordinator.call_method1(py, "set_status", (agent_id, "stopped"))
+    })?)
+    .await?;
+    let (kind, message) = if hard_stop {
+        ("BudgetExceededError", "scan budget reached")
+    } else {
+        (
+            "SubagentBudgetReservedError",
+            "scan reached the sub-agent budget reserve",
+        )
+    };
+    Python::attach(|py| {
+        Err(PyErr::from_value(
+            py.import("strix.core.hooks")?
+                .getattr(kind)?
+                .call1((message,))?,
+        ))
     })
 }

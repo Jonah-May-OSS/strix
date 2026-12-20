@@ -39,9 +39,6 @@ from strix.tools.test_objects.tools import (
 if TYPE_CHECKING:
     from collections.abc import Awaitable
 
-    from agents.models.interface import Model
-
-    from strix.config.settings import ActionApprovalSettings
 
 logger = logging.getLogger(__name__)
 ApprovalEventSink = Callable[[dict[str, Any]], None]
@@ -57,46 +54,18 @@ PREFILTER_INSTRUCTIONS = storage.PREFILTER_INSTRUCTIONS
 build_execution_facts = storage.build_execution_facts
 
 
-class _JudgeModelError(Exception):
-    def __init__(self, error: Exception, model: Model) -> None:
-        super().__init__()
-        self.error = error
-        self.model = model
+_JudgeModelError = storage._JudgeModelError
 
 
-class LlmJudge:
-    """SDK-native approval judge using the same provider routing as deduplication."""
-
-    def __init__(
-        self, settings: ActionApprovalSettings, *, default_model: str | None = None
-    ) -> None:
-        self.settings = settings
-        self.default_model = default_model
+class LlmJudge(storage.ReviewPolicy):
+    """Keep the asynchronous SDK method available for Python overrides."""
 
     async def evaluate(self, state: dict[str, Any]) -> tuple[bool, str, str | None]:
         return await storage.judge_approval(self, state)
 
 
 _context = storage.review_context
-
-
-class ActionApprovalGuard(storage.ApprovalQueue):
-    """One scan's judge and pending approvals. Sink callbacks run synchronously."""
-
-    settings: ActionApprovalSettings
-    judge: LlmJudge
-    event_sink: ApprovalEventSink | None
-
-    def __init__(
-        self,
-        settings: ActionApprovalSettings,
-        *,
-        event_sink: ApprovalEventSink | None = None,
-        default_model: str | None = None,
-    ) -> None:
-        self._configure_review(settings, event_sink, default_model)
-
-
+ActionApprovalGuard = storage.ActionApprovalGuard
 check_action = storage.check_action
 
 

@@ -391,6 +391,8 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(sdk::_completed_stream_event, m)?)?;
     m.add_function(wrap_pyfunction!(attempt::_completed_metadata, m)?)?;
     cost::register(m)?;
+    m.add_function(wrap_pyfunction!(errors::search_configuration_error, m)?)?;
+    m.add_function(wrap_pyfunction!(errors::provider_error_result, m)?)?;
     m.add_function(wrap_pyfunction!(
         openrouter::install_openrouter_stream_cost_capture,
         m

@@ -1,5 +1,4 @@
 import atexit  # noqa: F401 - native report callbacks
-import contextlib
 import logging
 import signal  # noqa: F401 - native report callbacks
 from typing import Any
@@ -15,6 +14,8 @@ from strix.interface.display import (
     _LiveStatus,
     display_finding,  # noqa: F401 - native report callback
     display_startup,
+    finish_refresh,
+    log_run_start,
     open_report,
     print_summary,
     summary_panel,  # noqa: F401 - native report callback
@@ -23,7 +24,7 @@ from strix.report.state import (  # noqa: F401 - native report callbacks
     ReportState,
     set_global_report_state,
 )
-from strix.runtime import session_manager
+from strix.runtime import session_manager  # noqa: F401 - native refresh cleanup
 
 from .utils import read_workspace_files
 
@@ -72,12 +73,7 @@ async def run_cli(args: Any) -> None:
         with status.live(console, coordinator, report_state) as live:
             updates = status.start_refresh(coordinator, report_state, console, live)
             try:
-                logger.info(
-                    "CLI launching scan: run_name=%s targets=%d interactive=%s",
-                    args.run_name,
-                    len(scan_config.get("targets") or []),
-                    bool(getattr(args, "interactive", False)),
-                )
+                log_run_start(args, scan_config)
                 await run_strix_scan(
                     scan_config=scan_config,
                     scan_id=args.run_name,
@@ -91,9 +87,7 @@ async def run_cli(args: Any) -> None:
                     coordinator=coordinator,
                 )
             finally:
-                updates.stop()
-                with contextlib.suppress(Exception):
-                    await session_manager.cleanup(args.run_name)
+                await finish_refresh(updates, args.run_name)
 
     except Exception as e:
         console.print(f"[bold red]Error during penetration test:[/] {e}")

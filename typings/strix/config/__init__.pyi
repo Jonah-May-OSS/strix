@@ -123,6 +123,16 @@ _SUBAGENT_BUDGET_RESERVE: float
 
 def _validate_budget(max_budget_usd: float | None) -> None: ...
 
+class BudgetExceededError(RuntimeError): ...
+class SubagentBudgetReservedError(RuntimeError): ...
+
+class BudgetPausedError(RuntimeError):
+    resume_epoch: int
+    operator_pause: bool
+    def __init__(
+        self, message: str, *, resume_epoch: int = 0, operator_pause: bool = False
+    ) -> None: ...
+
 class UsageAccounting:
     _budget: CostBudget
     def __init__(

@@ -182,3 +182,58 @@ fn json_errors_respect_explicit_bodies_and_typed_metadata() -> PyResult<()> {
         Ok(())
     })
 }
+
+fn failed<'p>(py: Python<'p>, message: &str) -> PyResult<Dict<'p>> {
+    let result = PyDict::new(py);
+    result.set_item("success", false)?;
+    result.set_item("error", message)?;
+    Ok(result)
+}
+
+#[pyfunction]
+pub(super) fn search_configuration_error<'p>(py: Python<'p>, missing: &str) -> PyResult<Dict<'p>> {
+    py.import("strix.tools.web_search.tool")?
+        .getattr("logger")?
+        .call_method1(
+            "warning",
+            ("web_search invoked without %s configured", missing),
+        )?;
+    failed(py,&format!("Web search is not configured for this scan (operator needs to set {missing}). Proceed without it"))
+}
+
+/// Neither the response body nor the exception text belongs in a user-facing
+/// failure. Keep the original exception in the caller's logging context.
+#[pyfunction]
+pub(super) fn provider_error_result<'p>(
+    logger: &Obj<'p>,
+    tool: &str,
+    rejected_hint: &str,
+    exc: &Obj<'p>,
+) -> PyResult<Dict<'p>> {
+    let py = exc.py();
+    let errors = py.import("requests.exceptions")?;
+    let message = if exc.is_instance(&errors.getattr("Timeout")?)? {
+        logger.call_method1("warning", ("%s timed out", tool))?;
+        format!("{tool} timed out. Try again or narrow the request")
+    } else if exc.is_instance(&errors.getattr("HTTPError")?)? {
+        let status = optional(&optional(exc, "response")?, "status_code")?;
+        logger.call_method1("exception", ("%s HTTP error status=%s", tool, &status))?;
+        if status.is_instance_of::<PyInt>() && status.ge(400)? && status.lt(500)? {
+            return failed(py, rejected_hint);
+        }
+        format!("{tool} service is unavailable. Try again later")
+    } else if exc.is_instance(&errors.getattr("RequestException")?)? {
+        logger.call_method1("exception", ("%s network error", tool))?;
+        format!("{tool} network error. Try again later")
+    } else if exc.is_instance_of::<pyo3::exceptions::PyKeyError>()
+        || exc.is_instance_of::<pyo3::exceptions::PyIndexError>()
+        || exc.is_instance_of::<PyValueError>()
+    {
+        logger.call_method1("exception", ("%s response shape unexpected", tool))?;
+        format!("{tool} returned an unexpected response. Try again")
+    } else {
+        logger.call_method1("exception", ("%s failed", tool))?;
+        format!("{tool} failed unexpectedly")
+    };
+    failed(py, &message)
+}

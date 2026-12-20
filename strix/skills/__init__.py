@@ -1,5 +1,4 @@
 import logging
-from collections.abc import Mapping
 from pathlib import Path
 
 from jinja2 import Environment, StrictUndefined
@@ -51,17 +50,7 @@ def _candidate_skill_files(skill_name: str) -> list[Path]:
     return documents.document_matches(skill_search_dirs(), _INTERNAL_SKILL_CATEGORIES, skill_name)
 
 
-def skill_turn_limit(skill_names: list[str], turn_limits: Mapping[str, int]) -> int | None:
-    """Largest of ``turn_limits`` (keyed by skill name) among these skills, if any."""
-    files = {path for name in skill_names for path in _candidate_skill_files(name)}
-    return max(
-        (
-            limit
-            for name, limit in turn_limits.items()
-            if files.intersection(_candidate_skill_files(name))
-        ),
-        default=None,
-    )
+skill_turn_limit = documents.skill_turn_limit
 
 
 def load_skills(
