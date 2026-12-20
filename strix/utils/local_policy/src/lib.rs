@@ -2,6 +2,7 @@
 #[path = "../../../interface/shared/api.rs"]
 mod api;
 use api::*;
+mod documents;
 mod settings;
 
 #[pyfunction(name="local_policy",pass_module,signature=(operation,**fields))]
@@ -137,6 +138,7 @@ fn local_policy(m: &Module<'_>) -> PyResult<()> {
     py.import("atexit")?
         .call_method1("register", (pipe.getattr("close")?,))?;
     m.add("_display", pipe)?;
+    documents::register(m)?;
     export!(m, request, profile, process_environment)
 }
 

@@ -8,7 +8,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
-from strix.config import load_settings
+from strix.config import load_settings  # noqa: F401 - native setup validation
 from strix.config.settings import DEFAULT_MAX_TURNS  # noqa: F401 - native display defaults
 from strix.interface.tui.backend import _ControllerState
 from strix.interface.tui.backend.live_view import (
@@ -45,34 +45,8 @@ class TuiController(_ControllerState):
         self.notify_changed()
         return result
 
-    async def _add_target(self, payload: dict[str, Any]) -> dict[str, Any]:
-        self._require_setup_mutable()
-        target = self._required_string(payload, "target")
-        if target not in self.targets:
-            self.targets.append(target)
-        return {"target": target, "total": len(self.targets)}
-
-    async def _set_instruction(self, payload: dict[str, Any]) -> dict[str, Any]:
-        self._require_setup_mutable()
-        instruction = payload.get("instruction", "")
-        if not isinstance(instruction, str):
-            raise TypeError("instruction must be a string")
-        self.instruction = instruction.strip()
-        return {"instruction": self.instruction}
-
     async def _start(self, payload: dict[str, Any]) -> dict[str, Any]:
-        if self.scan_started or self._start_in_progress:
-            raise RuntimeError("Scan is already starting or running")
-        # Launching with no target mounts the working directory, so it requires
-        # the user's explicit confirmation rather than happening silently.
-        mount_working_dir = self._mount_requested(payload)
-        model = (load_settings().llm.model or "").strip()
-        if not model:
-            raise ValueError("No model configured. Set STRIX_LLM first.")
-        if self._on_start is None:
-            raise RuntimeError("Scan start is unavailable")
-        if not self.targets and not mount_working_dir:
-            raise ValueError("No target set. Add a target first.")
+        self._validate_setup(payload)
         # The model check runs while still on the start screen, for a bare
         # prompt as much as for a named target, so a failure lands in the setup
         # log where the user can fix it and retry rather than in a dead run.
@@ -89,28 +63,14 @@ class TuiController(_ControllerState):
     async def _verify_model(self) -> None:
         if self._on_verify is None:
             return
-        self._start_in_progress = True
-        try:
+        with self._setup_activity(verification=True):
             await self._on_verify()
-        finally:
-            self._start_in_progress = False
 
     async def _begin_scan(self) -> None:
         if self._on_start is None:
             raise RuntimeError("Scan start is unavailable")
-        self._start_in_progress = True
-        try:
+        with self._setup_activity():
             await self._on_start()
-        except Exception as exc:
-            if not self.setup_mode:
-                # The live view is already up, so the failure has to show there.
-                self.fail_preparation(str(exc))
-            raise
-        finally:
-            self._start_in_progress = False
-        self.setup_mode = False
-        self.scan_started = True
-        self.scan_state = "running"
 
     async def _confirm_mount(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Answer the pending working-directory mount asked for in the live view."""

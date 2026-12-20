@@ -13,90 +13,28 @@ enters the sandbox.
 
 from __future__ import annotations
 
-import json
 import logging
 import re
-from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
 import requests
-import yaml
+
+from strix.utils import local_policy
 
 
 logger = logging.getLogger(__name__)
 
 
-SPEC_EXTENSIONS = frozenset({".json", ".yaml", ".yml"})
+SPEC_EXTENSIONS = local_policy.SPEC_EXTENSIONS
+SpecParseError = local_policy.SpecParseError
+load_spec = local_policy.load_spec
+classify_spec = local_policy.classify_spec
+detect_spec_format = local_policy.detect_spec_format
+spec_title = local_policy.spec_title
 
 #: Guard against pathological Postman folder nesting.
 _MAX_POSTMAN_DEPTH = 25
-
-
-class SpecParseError(ValueError):
-    """Raised when a spec cannot be read, recognized, or fetched."""
-
-
-def load_spec(path: str | Path) -> dict[str, Any]:
-    """Load an API spec file as a mapping.
-
-    Raises :class:`SpecParseError` if the file cannot be read or is not a
-    JSON/YAML mapping.
-    """
-    p = Path(path)
-    try:
-        text = p.read_text(encoding="utf-8")
-    except OSError as exc:
-        raise SpecParseError(f"Cannot read spec {p}: {exc}") from exc
-    # JSON is a subset of YAML, so safe_load parses both; try JSON first for a
-    # clearer error and to keep the fast path fast.
-    try:
-        data: Any = json.loads(text)
-    except json.JSONDecodeError:
-        try:
-            data = yaml.safe_load(text)
-        except yaml.YAMLError as exc:
-            raise SpecParseError(f"{p} is not valid JSON or YAML: {exc}") from exc
-    if not isinstance(data, dict):
-        raise SpecParseError(f"{p} does not contain a mapping at the top level")
-    return data
-
-
-def classify_spec(raw: dict[str, Any]) -> str | None:
-    """Return ``openapi`` / ``swagger`` / ``postman``, or ``None`` if unrecognized."""
-    if isinstance(raw.get("openapi"), str):
-        return "openapi"
-    if str(raw.get("swagger", "")).startswith("2"):
-        return "swagger"
-    info = raw.get("info")
-    if isinstance(info, dict) and ("_postman_id" in info or "item" in raw):
-        return "postman"
-    return None
-
-
-def detect_spec_format(path: Path) -> str | None:
-    """Return the spec format of *path*, or ``None`` if it is not a spec.
-
-    Only files whose extension is in :data:`SPEC_EXTENSIONS` are inspected; the
-    contents are then loaded to confirm, so an arbitrary ``.json`` config is not
-    mistaken for a spec.
-    """
-    if path.suffix.lower() not in SPEC_EXTENSIONS:
-        return None
-    try:
-        raw = load_spec(path)
-    except SpecParseError:
-        return None
-    return classify_spec(raw)
-
-
-def spec_title(raw: dict[str, Any]) -> str:
-    """Return the spec's declared name, for display in the task and run record."""
-    info = raw.get("info")
-    if not isinstance(info, dict):
-        return "API"
-    name = info.get("title") or info.get("name") or "API"
-    return str(name).strip() or "API"
 
 
 def _absolute_urls(candidates: list[str]) -> list[str]:

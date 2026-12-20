@@ -142,6 +142,8 @@ hiddenimports = [
     'strix.config.codex',
     'strix.core',
     'strix.core.agents',
+    'strix.core.hooks',
+    'agents.lifecycle',
     'strix.core.execution',
     'strix.core.inputs',
     'strix.core.paths',

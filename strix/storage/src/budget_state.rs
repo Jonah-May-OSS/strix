@@ -233,6 +233,81 @@ impl BudgetState {
         Self::publish_status(slf, agent_id, "waiting".into(), None, Some(wait_kind)).await
     }
 
+    /// Claim the legacy extension once. The callback may inspect state or
+    /// raise, so release the lock before invoking it, even for an empty roster.
+    async fn _claim_budget_extension(slf: Py<Self>) -> PyResult<Vec<String>> {
+        let ids = {
+            let _guard = snapshot_lock(&slf).await?;
+            Python::attach(|py| -> PyResult<_> {
+                let owner = slf.bind(py);
+                if !owner.borrow()._budget_paused {
+                    return Ok(None);
+                }
+                let mut ids = Vec::<String>::new();
+                for (id, status) in owner.getattr("statuses")?.cast::<PyDict>()?.iter() {
+                    if status.eq("budget_paused")? {
+                        ids.push(id.extract()?);
+                    }
+                }
+                owner.borrow_mut()._budget_paused = false;
+                Ok(Some(ids))
+            })?
+        };
+        let Some(ids) = ids else {
+            return Ok(Vec::new());
+        };
+        Python::attach(|py| -> PyResult<()> {
+            let extend = slf.bind(py).getattr("_extend_budget")?;
+            if !extend.is_none() {
+                extend.call0()?;
+            }
+            Ok(())
+        })?;
+        Ok(ids)
+    }
+
+    async fn mark_running(slf: Py<Self>, agent_id: String) -> PyResult<()> {
+        {
+            let _guard = snapshot_lock(&slf).await?;
+            Python::attach(|py| -> PyResult<()> {
+                let owner = slf.bind(py);
+                if owner.getattr("statuses")?.contains(&agent_id)? {
+                    Self::_set_running_locked(owner, &agent_id)?;
+                }
+                Ok(())
+            })?;
+        }
+        Self::_maybe_snapshot(slf).await
+    }
+
+    /// A stop or a change of wait reason wins over a stale UI wake-up.
+    async fn resume_silent_user_wait(slf: Py<Self>, agent_id: String) -> PyResult<bool> {
+        {
+            let _guard = snapshot_lock(&slf).await?;
+            let changed = Python::attach(|py| -> PyResult<bool> {
+                let owner = slf.bind(py);
+                if !owner
+                    .getattr("statuses")?
+                    .call_method1("get", (&agent_id,))?
+                    .eq("waiting")?
+                    || !owner
+                        .getattr("wait_kinds")?
+                        .call_method1("get", (&agent_id,))?
+                        .eq("user")?
+                {
+                    return Ok(false);
+                }
+                Self::_set_running_locked(owner, &agent_id)?;
+                Ok(true)
+            })?;
+            if !changed {
+                return Ok(false);
+            }
+        }
+        Self::_maybe_snapshot(slf).await?;
+        Ok(true)
+    }
+
     fn _set_running_locked(slf: &Bound<'_, Self>, agent_id: &str) -> PyResult<()> {
         session_records::record_status(slf, agent_id, "running", None, false)
     }
