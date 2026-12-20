@@ -21,6 +21,7 @@ mod ledger;
 mod mirror;
 mod notes;
 mod preview;
+mod review_lifecycle;
 mod review_paths;
 mod sessions;
 mod snapshot;
@@ -187,6 +188,8 @@ fn storage(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<budget_state::BudgetState>()?;
     m.add_function(wrap_pyfunction!(approval_judge::judge_approval, m)?)?;
     m.add_function(wrap_pyfunction!(approval_judge::evaluate_approval, m)?)?;
+    m.add_function(wrap_pyfunction!(review_lifecycle::review_context, m)?)?;
+    m.add_function(wrap_pyfunction!(review_lifecycle::review_arguments, m)?)?;
     m.add_class::<approval_queue::ApprovalQueue>()?;
     m.add_class::<review_paths::ReviewFiles>()?;
     m.add_function(wrap_pyfunction!(review_paths::script_paths, m)?)?;

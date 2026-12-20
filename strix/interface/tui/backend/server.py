@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
 from typing import TYPE_CHECKING, Any
 
@@ -18,8 +17,6 @@ from strix.interface.tui.backend.protocol import (
 
 
 if TYPE_CHECKING:
-    import socket
-
     from strix.interface.tui.backend.controller import TuiController
 
 logger = logging.getLogger(__name__)
@@ -37,30 +34,6 @@ class TuiBackendServer(_DisplayFrames):
 
     def __init__(self, controller: TuiController) -> None:
         self._init_frames(controller)
-
-    async def start(
-        self, connection: socket.socket, handshake_timeout: float | None = None
-    ) -> None:
-        """Negotiate protocol v3 before activating command or state traffic."""
-        timeout = _HANDSHAKE_TIMEOUT if handshake_timeout is None else handshake_timeout
-        await self._handshake(connection, timeout)
-        self.activated = True
-        self._reader_task = asyncio.create_task(self._read_loop())
-        self._broadcast_task = asyncio.create_task(self._broadcast_loop())
-        self.notify_changed()
-
-    async def close(self) -> None:
-        tasks = [task for task in (self._reader_task, self._broadcast_task) if task is not None]
-        for task in tasks:
-            task.cancel()
-        for task in tasks:
-            if task is asyncio.current_task():
-                continue
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
-        self._reader_task = None
-        self._broadcast_task = None
-        self._close_socket()
 
     async def _read_loop(self) -> None:
         try:

@@ -18,12 +18,9 @@ from strix.report.state import (  # noqa: F401 - native usage callbacks
 
 
 if TYPE_CHECKING:
-    from datetime import datetime
-
     from agents import RunContextWrapper
     from agents.agent import Agent
-    from agents.items import ModelResponse, TResponseInputItem
-    from agents.tool import Tool
+    from agents.items import TResponseInputItem
 
 
 logger = logging.getLogger(__name__)
@@ -147,38 +144,8 @@ def _wrapup_directive(context: RunContextWrapper[dict[str, Any]], stage: int) ->
     return directives[stage].format(finish_tool=finish_tool_name(context.context))
 
 
-class ReportUsageHooks(RunHooks[dict[str, Any]]):
+class ReportUsageHooks(config.UsageAccounting, RunHooks[dict[str, Any]]):
     """Persist SDK-native usage and warn/stop as turn and cost budgets are consumed."""
-
-    def __init__(
-        self,
-        *,
-        model: str,
-        max_budget_usd: float | None = None,
-        max_turns: int | None = None,
-        interactive: bool = False,
-        budget_policy: BudgetPolicy = "stop",
-        record_tool_timings: bool = False,
-    ) -> None:
-        self._budget = config.CostBudget(max_budget_usd, max_turns, interactive, budget_policy)
-        self._model = model
-        self._record_tool_timings = record_tool_timings
-        self._tool_starts: dict[str, tuple[datetime, float]] = {}
-
-    @property
-    def max_budget_usd(self) -> float | None:
-        return self._budget.limit
-
-    @property
-    def budget_policy(self) -> BudgetPolicy:
-        return self._budget.policy
-
-    def set_max_budget_usd(self, max_budget_usd: float | None) -> None:
-        """Replace the scan's cost limit; ``None`` removes it."""
-        self._budget.replace(max_budget_usd)
-
-    def extend_budget(self) -> None:
-        self._budget.extend()
 
     async def on_llm_start(
         self,
@@ -229,29 +196,3 @@ class ReportUsageHooks(RunHooks[dict[str, Any]]):
             limit,
         )
         input_items.append({"role": "user", "content": content})
-
-    async def on_tool_start(
-        self,
-        context: RunContextWrapper[dict[str, Any]],
-        agent: Agent[dict[str, Any]],  # noqa: ARG002
-        tool: Tool,  # noqa: ARG002
-    ) -> None:
-        if self._record_tool_timings:
-            begin_timing(self._tool_starts, context)
-
-    async def on_tool_end(
-        self,
-        context: RunContextWrapper[dict[str, Any]],
-        agent: Agent[dict[str, Any]],  # noqa: ARG002
-        tool: Tool,
-        result: object,  # noqa: ARG002
-    ) -> None:
-        finish_timing(self._tool_starts, context, tool)
-
-    async def on_llm_end(
-        self,
-        context: RunContextWrapper[dict[str, Any]],
-        agent: Agent[dict[str, Any]],
-        response: ModelResponse,
-    ) -> None:
-        self._budget.record_usage(context, agent, response, self._model)

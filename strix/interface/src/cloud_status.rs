@@ -113,8 +113,64 @@ fn _poll<'p>(
     }
 }
 
+/// On a local failure preserve the original receipt, including its operation
+/// ID. A stopped wait says nothing about the remote outcome.
+#[pyfunction(signature=(console,cmd,args,path,result,*,token,as_json))]
+fn wait_for_result<'p>(
+    console: &Obj<'p>,
+    cmd: &Obj<'p>,
+    args: &Obj<'p>,
+    path: &Obj<'p>,
+    result: &Obj<'p>,
+    token: &Obj<'p>,
+    as_json: bool,
+) -> PyResult<Obj<'p>> {
+    if !attr(args, "wait")?.is_truthy()? {
+        return Ok(result.clone());
+    }
+    let py = console.py();
+    let runner = py.import("strix.interface.cloud.runner")?;
+    let timeout = py
+        .import("builtins")?
+        .call_method1(
+            "getattr",
+            (
+                args,
+                "wait_timeout",
+                runner.getattr("_DEFAULT_WAIT_TIMEOUT_S")?,
+            ),
+        )?
+        .extract::<f64>()?;
+    let response = if cmd.getattr("wait_self")?.is_truthy()? {
+        _poll(console, path, token, as_json, timeout)
+    } else {
+        _wait(console, cmd, result, token, as_json, timeout)
+    };
+    match response {
+        Err(e) if e.is_instance_of::<PyKeyboardInterrupt>(py) => Err(PyErr::from_value(
+            super::cloud_errors::_wait_status_error(result, None, true)?,
+        )),
+        Err(e) if e.is_instance(py, &http(py)?.getattr("CloudError")?) => {
+            let error = PyErr::from_value(super::cloud_errors::_wait_status_error(
+                result,
+                Some(e.value(py)),
+                false,
+            )?);
+            error.set_cause(py, Some(e));
+            Err(error)
+        }
+        other => other,
+    }
+}
+
 pub(super) fn register(m: &Module<'_>) -> PyResult<()> {
-    export!(m, _validated_operation_result, _wait, _poll)
+    export!(
+        m,
+        wait_for_result,
+        _validated_operation_result,
+        _wait,
+        _poll
+    )
 }
 
 #[test]

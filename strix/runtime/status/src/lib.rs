@@ -1,4 +1,7 @@
-//! Type contract for startup phase reporting.
+//! Runtime diagnostics and resource cleanup.
+#[path = "../../../await_sdk.rs"]
+mod await_sdk;
+mod cleanup;
 use pyo3::{
     prelude::*,
     types::{PyList, PyString},
@@ -7,6 +10,9 @@ use pyo3::{
 #[pymodule(gil_used = true)]
 fn status(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
+    m.add_function(wrap_pyfunction!(cleanup::cleanup, m)?)?;
+    m.add_function(wrap_pyfunction!(cleanup::discard_session, m)?)?;
+    m.add_function(wrap_pyfunction!(cleanup::discard_when_created, m)?)?;
     m.add_function(wrap_pyfunction!(root_cause, m)?)?;
     m.add_function(wrap_pyfunction!(error_detail, m)?)?;
     let args = PyList::new(py, [py.get_type::<PyString>()])?;

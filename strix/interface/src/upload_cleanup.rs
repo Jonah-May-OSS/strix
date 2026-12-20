@@ -10,6 +10,48 @@ fn owner(py: Python<'_>) -> PyResult<Module<'_>> {
     py.import("strix.interface.cloud.source_scan")
 }
 
+// Validate before opening an archive. Retain enough information to
+// discard an orphan receipt, without including credentials in diagnostics.
+#[pyfunction(signature=(requested,*,token))]
+fn validate_upload_receipt(
+    requested: &Obj<'_>,
+    token: Option<&str>,
+) -> PyResult<(String, String, String)> {
+    let py = requested.py();
+    let error = |message: &str| {
+        owner(py)?
+            .getattr("http")?
+            .call_method1("CloudError", (message,))
+    };
+    if !requested.is_instance_of::<PyDict>() {
+        return Err(PyErr::from_value(error(
+            "the platform returned an invalid source upload response.",
+        )?));
+    }
+    let field = |name: &str| -> PyResult<Option<String>> {
+        let value = get(requested, name)?;
+        if value.is_instance_of::<PyString>() && value.is_truthy()? {
+            Ok(Some(value.extract()?))
+        } else {
+            Ok(None)
+        }
+    };
+    let id = field("upload_id")?;
+    if let (Some(id), Some(url), Some(key)) = (&id, field("signed_url")?, field("token")?) {
+        return Ok((id.clone(), url, key));
+    }
+    let err = error("the platform did not return complete source upload credentials.")?;
+    if let Some(id) = id {
+        discard_upload(&id, &err, token)?;
+    }
+    Err(PyErr::from_value(err))
+}
+
+fn summary<'p>(bundle: &Obj<'p>, args: &Obj<'p>) -> PyResult<Obj<'p>> {
+    let opts = kw!(args.py(),"show_files"=>attr(args,"show_files")?.is_truthy()?);
+    bundle.call_method("summary", (), Some(&opts))
+}
+
 #[pyfunction(signature=(completed,*,expected_id))]
 fn _validate_completed_upload(completed: &Obj<'_>, expected_id: &str) -> PyResult<()> {
     if completed.is_instance_of::<PyDict>() && get(completed, "id")?.eq(expected_id)? {
@@ -123,6 +165,23 @@ impl UploadCleanup {
         Self
     }
 
+    #[pyo3(signature=(console,args,*,as_json))]
+    fn show_dry_run(
+        slf: &Bound<'_, Self>,
+        console: &Obj<'_>,
+        args: &Obj<'_>,
+        as_json: bool,
+    ) -> PyResult<bool> {
+        if !attr(args, "dry_run")?.is_truthy()? {
+            return Ok(false);
+        }
+        let py = slf.py();
+        let result = kw!(py,"source"=>summary(&slf.getattr("bundle")?,args)?);
+        let opts = kw!(py,"as_json"=>as_json,"view"=>"source_manifest");
+        owner(py)?.call_method("emit", (console, result), Some(&opts))?;
+        Ok(true)
+    }
+
     fn mark_launch_started(slf: &Bound<'_, Self>) -> PyResult<()> {
         slf.setattr("_launch_started", !slf.getattr("upload_id")?.is_none())
     }
@@ -162,8 +221,7 @@ impl UploadCleanup {
         if bundle.is_none() {
             return Ok(result.clone());
         }
-        let kwargs = kw!(py,"show_files"=>attr(args,"show_files")?.is_truthy()?);
-        let manifest = bundle.call_method("summary", (), Some(&kwargs))?;
+        let manifest = summary(&bundle, args)?;
         Ok(
             kw!(py,"source"=>manifest,"upload_id"=>slf.getattr("upload_id")?,"scan"=>result)
                 .into_any(),
@@ -184,6 +242,7 @@ pub(super) fn register(m: &Module<'_>) -> PyResult<()> {
     export!(
         m,
         discard_upload,
+        validate_upload_receipt,
         _delete_upload,
         _validate_completed_upload
     )

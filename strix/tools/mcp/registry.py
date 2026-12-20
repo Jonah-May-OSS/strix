@@ -28,7 +28,7 @@ import dataclasses
 import time
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
-from strix.tools.mcp.naming import connection_views
+from strix.tools.mcp import naming
 from strix.tools.mcp.session import McpConnectionUnavailableError, SupervisedMcpSession
 
 
@@ -259,35 +259,9 @@ class McpConnectionEntry:
         self.session = None
 
 
-@dataclasses.dataclass(frozen=True)
-class McpConnectionSummary:
-    """One connection summary ``list_mcps`` returns: what an agent needs to decide
-    whether to ``describe_mcp`` a connection, with no tool schemas."""
-
-    name: str
-    purpose: str | None
-    tool_count: int
-    provider: str | None = None
-    state: McpConnectionState = "configured"
-
-
-@dataclasses.dataclass(frozen=True)
-class McpConnectionStatus:
-    """One connection's live status for the interfaces (the TUI panel, the app
-    strip, and the roster signal the app consumes).
-
-    Non-secret by construction: only the connection ``name``, its ``provider``
-    label, its ``tool_count``, and whether its live session is currently ``dead``
-    (its reconnect-retry gave up). No config, token, url, or purpose rides here.
-    ``dead`` is read live off the connection's session at the moment this is
-    built, so a fresh :meth:`McpRegistry.statuses` reflects the current health.
-    """
-
-    name: str
-    provider: str | None
-    tool_count: int
-    dead: bool
-    state: McpConnectionState
+# Keep the public, non-secret roster schema beside its native projection.
+McpConnectionSummary = naming.McpConnectionSummary
+McpConnectionStatus = naming.McpConnectionStatus
 
 
 @dataclasses.dataclass(frozen=True)
@@ -402,7 +376,7 @@ class McpRegistry:
 
     def summaries(self) -> list[McpConnectionSummary]:
         """One inventory summary per connection, in insertion order."""
-        return connection_views(self._entries, McpConnectionSummary, status=False)
+        return naming.connection_views(self._entries, McpConnectionSummary, status=False)
 
     def statuses(self) -> list[McpConnectionStatus]:
         """One live status per connection, in insertion order.
@@ -411,7 +385,7 @@ class McpRegistry:
         interfaces (the TUI panel via the Python backend projection, and the
         roster signal the app consumes) get the current health each time they
         rebuild. Non-secret: name, provider, tool_count, dead only."""
-        return connection_views(self._entries, McpConnectionStatus, status=True)
+        return naming.connection_views(self._entries, McpConnectionStatus, status=True)
 
     def clear(self) -> None:
         """Drop every connection (the sessions themselves are closed by the

@@ -199,6 +199,82 @@ impl RuntimeDisplay {
 
 #[pymethods]
 impl RuntimeDisplay {
+    fn _display_finished(slf: &Bound<'_, Self>) -> PyResult<()> {
+        let ui = slf.getattr("controller")?;
+        if ui.getattr("scan_state")?.eq("running")? {
+            ui.setattr("scan_state", "stopped")?;
+        }
+        Ok(())
+    }
+
+    fn _display_interrupted(slf: &Bound<'_, Self>) -> PyResult<()> {
+        let report = slf.getattr("report_state")?;
+        let completed = !report.is_none()
+            && report
+                .getattr("run_record")?
+                .call_method1("get", ("status",))?
+                .eq("completed")?;
+        slf.getattr("controller")?.setattr(
+            "scan_state",
+            if completed { "completed" } else { "stopped" },
+        )
+    }
+
+    fn _display_failure(slf: &Bound<'_, Self>, exc: &Obj<'_>) -> PyResult<()> {
+        let m = runtime(slf.py())?;
+        m.getattr("logger")?
+            .call_method1("exception", ("Go TUI scan failed",))?;
+        m.call_method1("report_error", ("unhandled_exception", exc))?;
+        let report = slf.getattr("report_state")?;
+        if !report.is_none() && report.getattr("scan_ended_exit_reason")?.is_none() {
+            report.setattr("scan_ended_exit_reason", "error")?;
+        }
+        slf.setattr("scan_error", exc)?;
+        let ui = slf.getattr("controller")?;
+        ui.setattr("error", exc.str()?)?;
+        ui.setattr("scan_state", "failed")
+    }
+
+    async fn quit(slf: Py<Self>) -> PyResult<()> {
+        let task = Python::attach(|py| -> PyResult<_> {
+            let owner = slf.bind(py);
+            owner.getattr("controller")?.call_method0("close_viewer")?;
+            owner
+                .getattr("coordinator")?
+                .call_method0("mark_shutting_down")?;
+            let task = owner.getattr("scan_task")?;
+            if task.is_none() {
+                return Ok(None);
+            }
+            if !task.call_method0("done")?.is_truthy()? {
+                task.call_method0("cancel")?;
+            }
+            Ok(Some(task.unbind()))
+        })?;
+        if let Some(task) = task {
+            frames::join_cancelled(task).await?;
+        }
+        Ok(())
+    }
+
+    #[staticmethod]
+    #[pyo3(signature=(*tasks))]
+    async fn _cancel_tasks(tasks: Py<PyTuple>) -> PyResult<()> {
+        let tasks = Python::attach(|py| {
+            tasks
+                .bind(py)
+                .iter()
+                .filter(|v| !v.is_none())
+                .map(Bound::unbind)
+                .collect::<Vec<_>>()
+        });
+        for task in tasks {
+            Python::attach(|py| task.call_method0(py, "cancel"))?;
+            frames::join_cancelled(task).await?;
+        }
+        Ok(())
+    }
+
     /// The background check reports failures in the setup log. A foreground
     /// check joins it without propagating cancellation to the background task.
     async fn check_setup_model(slf: Py<Self>) -> PyResult<()> {

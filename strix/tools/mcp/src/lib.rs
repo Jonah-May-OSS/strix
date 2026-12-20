@@ -1,5 +1,8 @@
 //! Public metadata and package exports. Resolve SDK modules on first access.
 use pyo3::{exceptions::PyAttributeError, prelude::*};
+mod auth;
+#[path = "../../../await_sdk.rs"]
+mod await_sdk;
 mod config;
 mod failures;
 mod loader;
@@ -79,15 +82,17 @@ fn namespaced_tool_name(connection: &str, tool: &str) -> String {
 fn mcp(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
     let modules = py.import("sys")?.getattr("modules")?;
-    for name in ["naming", "config", "failures", "loader"] {
+    for name in ["naming", "config", "failures", "loader", "auth"] {
         let full = format!("strix.tools.mcp.{name}");
         let child = PyModule::new(py, &full)?;
         child.setattr("__package__", "strix.tools.mcp")?;
         match name {
+            "auth" => auth::register(&child)?,
             "config" => config::register(&child)?,
             "failures" => failures::register(&child)?,
             "loader" => loader::register(&child, m.getattr("config")?.cast::<PyModule>()?)?,
             _ => {
+                views::records(&child)?;
                 child.add_function(wrap_pyfunction!(views::connection_views, &child)?)?;
                 child.add_function(wrap_pyfunction!(namespaced_tool_name, &child)?)?;
             }

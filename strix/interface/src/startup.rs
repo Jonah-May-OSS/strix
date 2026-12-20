@@ -158,6 +158,7 @@ pub(super) fn register(m: &Module<'_>) -> PyResult<()> {
         _pick_run_to_resume,
         check_updates,
         add_config_option,
+        add_connection_options,
         add_resume_option,
         wants_resume_picker,
         parse_startup,
@@ -174,6 +175,21 @@ fn add_config_option(parser: &Obj<'_>) -> PyResult<()> {
     let py = parser.py();
     let opts = kw!(py,"type"=>py.get_type::<PyString>(),"help"=>"Path to a custom config file (JSON) to use instead of ~/.strix/cli-config.json");
     parser.call_method("add_argument", ("--config",), Some(&opts))?;
+    Ok(())
+}
+
+#[pyfunction]
+fn add_connection_options(parser: &Obj<'_>) -> PyResult<()> {
+    let py = parser.py();
+    let opts = kw!(py,"type"=>py.get_type::<PyString>(),"metavar"=>"PATH","help"=>"Path to an MCP servers JSON file to use instead of ~/.strix/mcp-servers.json.");
+    parser.call_method("add_argument", ("--mcp-config",), Some(&opts))?;
+    for (flag, help) in [
+        ("--mcp-server","Use only this MCP connection for the run, by its config name (repeatable). Every other configured connection is skipped."),
+        ("--mcp-exclude","Skip this MCP connection for the run, by its config name (repeatable).")
+    ] {
+        let opts = kw!(py,"action"=>"append","metavar"=>"NAME","help"=>help);
+        parser.call_method("add_argument",(flag,),Some(&opts))?;
+    }
     Ok(())
 }
 
@@ -242,6 +258,19 @@ fn parse_startup<'p>(parser: &Obj<'p>) -> PyResult<Obj<'p>> {
         let cli = py.import("strix.interface.cli_args")?;
         let path = cli.call_method1("validate_config_file", (config,))?;
         cli.call_method1("apply_config_override", (path,))?;
+    }
+    let custom = attr(&args, "mcp_config")?;
+    if custom.is_truthy()? {
+        let file = py
+            .import("pathlib")?
+            .call_method1("Path", (&custom,))?
+            .call_method0("expanduser")?;
+        if !file.call_method0("is_file")?.is_truthy()? {
+            parser.call_method1("error", (format!("--mcp-config file not found: {custom}"),))?;
+        }
+        py.import("os")?
+            .getattr("environ")?
+            .set_item("STRIX_MCP_CONFIG", file.str()?)?;
     }
     Ok(args)
 }

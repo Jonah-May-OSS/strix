@@ -9,12 +9,10 @@ sandbox, not a boundary that contains a hostile agent.
 from __future__ import annotations
 
 import asyncio
-import copy
-import json
 import logging
 from collections.abc import Callable
 from dataclasses import fields
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 from agents.retry import ModelRetryAdviceRequest  # noqa: F401 - native review retry policy
 from agents.run_internal.model_retry import (
@@ -30,10 +28,12 @@ from strix.config.models import (  # noqa: F401 - native safety reviewer
     StrixProvider,
     configure_sdk_model_defaults,
 )
-from strix.core.action_approval_files import command_files
+from strix.core.action_approval_files import command_files  # noqa: F401 - native review evidence
 from strix.core.inputs import make_model_settings  # noqa: F401 - native safety reviewer
 from strix.storage import approval_summary as _summary  # noqa: F401 - public review formatter
-from strix.tools.test_objects.tools import matching_test_objects
+from strix.tools.test_objects.tools import (
+    matching_test_objects,  # noqa: F401 - native review evidence
+)
 
 
 if TYPE_CHECKING:
@@ -77,13 +77,15 @@ class LlmJudge:
         return await storage.judge_approval(self, state)
 
 
-def _context(ctx: Any) -> dict[str, Any]:
-    inner = getattr(ctx, "context", ctx)
-    return cast("dict[str, Any]", inner) if isinstance(inner, dict) else {}
+_context = storage.review_context
 
 
 class ActionApprovalGuard(storage.ApprovalQueue):
     """One scan's judge and pending approvals. Sink callbacks run synchronously."""
+
+    settings: ActionApprovalSettings
+    judge: LlmJudge
+    event_sink: ApprovalEventSink | None
 
     def __init__(
         self,
@@ -92,24 +94,16 @@ class ActionApprovalGuard(storage.ApprovalQueue):
         event_sink: ApprovalEventSink | None = None,
         default_model: str | None = None,
     ) -> None:
-        self.settings = settings
-        self.judge = LlmJudge(settings, default_model=default_model)
-        self.event_sink = event_sink
-        self._pending: dict[str, Any] = {}
-        self._checks: dict[asyncio.Task[str | None], str] = {}
-        self._stopped_agents: set[str] = set()
-        self._closed = False
+        self._configure_review(settings, event_sink, default_model)
 
     async def check(self, ctx: Any, tool_name: str, args: dict[str, Any]) -> str | None:
         """Return None to execute, or a short tool result explaining why not."""
-        if not self.settings.enabled or tool_name not in ACTION_APPROVAL_TOOLS:
+        review = self._start_review(ctx, tool_name, args)
+        if review is None:
             return None
-        context = _context(ctx)
-        agent_id = str(context.get("agent_id", ""))
-        if self._closed or agent_id in self._stopped_agents:
+        task, agent_id = review
+        if task is None:
             return self._blocked("the agent or scan stopped")
-        task = asyncio.create_task(self._check(context, tool_name, copy.deepcopy(args)))
-        self._checks[task] = agent_id
         try:
             return await task
         except asyncio.CancelledError:
@@ -121,33 +115,6 @@ class ActionApprovalGuard(storage.ApprovalQueue):
 
     async def _evaluate(self, state: dict[str, Any]) -> tuple[bool, str, str | None] | None:
         return await storage.evaluate_approval(self, state)
-
-    async def _check(self, context: dict[str, Any], tool: str, args: dict[str, Any]) -> str | None:
-        state = storage.approval_state(context, tool, args)
-        complete_files: dict[str, str] | None = None
-        if tool == "exec_command":
-            files, truncated = await command_files(context.get("sandbox_session"), args)
-            complete_files = storage.approval_files(state, files, truncated)
-        if owned := matching_test_objects(json.dumps([args, complete_files], default=str)):
-            state["registered_test_objects"] = owned
-        verdict = None if args.get("body_truncated") else await self._evaluate(state)
-        event, reason, result = self._review_event(context, state, verdict)
-        if reason is not None:
-            return await self._ask(event, reason)
-        return result
-
-    async def _ask(self, event: dict[str, Any], reason: str) -> str | None:
-        approval_id, future = self._request(event)
-        try:
-            try:
-                async with asyncio.timeout(self.settings.timeout_seconds):
-                    decision = await asyncio.shield(future)
-            except TimeoutError:
-                self._settle(approval_id, "timed_out", None)
-                decision = future.result()
-            return self._decision_message(decision, event, reason)
-        finally:
-            self._settle(approval_id, "blocked", None)
 
 
 async def check_action(ctx: Any, tool_name: str, args: dict[str, Any]) -> str | None:
@@ -180,17 +147,7 @@ def guard_function_tool(tool: FunctionTool) -> FunctionTool:
     invoke_tool = separate_tool_timeout(tool)
 
     async def invoke(ctx: Any, raw_input: str) -> Any:
-        try:
-            decoded = json.loads(raw_input)
-            args = cast("dict[str, Any]", decoded) if isinstance(decoded, dict) else None
-            if tool.name == "call_mcp" and args is not None:
-                nested = args.get("arguments")
-                if isinstance(nested, str):
-                    args["arguments"] = json.loads(nested.strip() or "{}")
-                elif nested is None:
-                    args["arguments"] = {}
-        except (ValueError, TypeError):
-            args = None
+        args = storage.review_arguments(tool.name, raw_input)
         if args is not None:
             blocked = await check_action(ctx, tool.name, args)
             if blocked is not None:

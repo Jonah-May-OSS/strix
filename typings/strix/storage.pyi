@@ -270,8 +270,26 @@ async def judge_approval(judge: object, state: dict[str, Any]) -> tuple[bool, st
 async def evaluate_approval(
     guard: object, state: dict[str, Any]
 ) -> tuple[bool, str, str | None] | None: ...
+def review_arguments(tool: str, raw_input: str) -> dict[str, Any] | None: ...
+def review_context(ctx: object) -> dict[str, Any]: ...
 
 class ApprovalQueue:
+    settings: Any
+    judge: Any
+    event_sink: Any
+    _pending: dict[str, Any]
+    _checks: dict[asyncio.Task[str | None], str]
+    _stopped_agents: set[str]
+    _closed: bool
+    def _configure_review(
+        self, settings: Any, event_sink: Any, default_model: str | None
+    ) -> None: ...
+    def _start_review(
+        self, ctx: Any, tool: str, args: dict[str, Any]
+    ) -> tuple[asyncio.Task[str | None] | None, str] | None: ...
+    async def _check(
+        self, context: dict[str, Any], tool: str, args: dict[str, Any]
+    ) -> str | None: ...
     @staticmethod
     def _blocked(reason: str) -> str: ...
     def _review_event(

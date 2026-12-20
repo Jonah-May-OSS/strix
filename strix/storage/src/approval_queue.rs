@@ -1,5 +1,4 @@
-//! Synchronous human-review decisions. Python owns the asyncio tasks and
-//! awaits each future. No borrow of the queue spans a sink callback.
+//! Synchronous human-review decisions. Review lifetimes live in review_lifecycle. No borrow of the queue spans a sink callback.
 use super::*;
 use pyo3::types::PyTuple;
 
@@ -287,6 +286,32 @@ impl ApprovalQueue {
             }
         }
         Ok(())
+    }
+
+    #[pyo3(signature=(settings,event_sink,default_model))]
+    fn _configure_review(
+        slf: &Bound<'_, Self>,
+        settings: &Obj<'_>,
+        event_sink: Option<&Obj<'_>>,
+        default_model: Option<&str>,
+    ) -> PyResult<()> {
+        review_lifecycle::configure(slf, settings, event_sink, default_model)
+    }
+    fn _start_review<'p>(
+        slf: &Bound<'p, Self>,
+        ctx: &Obj<'p>,
+        tool: &str,
+        args: &Dict<'p>,
+    ) -> PyResult<Option<(Obj<'p>, String)>> {
+        review_lifecycle::start(slf, ctx, tool, args)
+    }
+    async fn _check(
+        slf: Py<Self>,
+        context: Py<PyDict>,
+        tool: String,
+        args: Py<PyDict>,
+    ) -> PyResult<Option<String>> {
+        review_lifecycle::check(slf, context, tool, args).await
     }
 
     fn _request<'p>(slf: &Bound<'p, Self>, event: &Dict<'p>) -> PyResult<(String, Obj<'p>)> {

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
 import sys
 from copy import deepcopy
@@ -184,46 +183,15 @@ class GoTuiRuntime(_RuntimeDisplay):
                 approval_event_sink=self.capture_approval,
             )
             await self._sync_agent_state()
-            if self.controller.scan_state == "running":
-                self.controller.scan_state = "stopped"
+            self._display_finished()
         except (asyncio.CancelledError, BudgetExceededError):
-            report_status = (
-                self.report_state.run_record.get("status")
-                if self.report_state is not None
-                else None
-            )
-            self.controller.scan_state = "completed" if report_status == "completed" else "stopped"
-        except Exception as exc:
-            logger.exception("Go TUI scan failed")
-            report_error("unhandled_exception", exc)
-            if self.report_state is not None and self.report_state.scan_ended_exit_reason is None:
-                self.report_state.scan_ended_exit_reason = "error"
-            self.scan_error = exc
-            self.controller.error = str(exc)
-            self.controller.scan_state = "failed"
+            self._display_interrupted()
+        except Exception as exc:  # noqa: BLE001 - surface after terminal teardown
+            self._display_failure(exc)
         finally:
             await self._sync_and_notify()
 
-    async def quit(self) -> None:
-        self.controller.close_viewer()
-        self.coordinator.mark_shutting_down()
-        scan_task = self.scan_task
-        if scan_task is not None:
-            if not scan_task.done():
-                scan_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await scan_task
-
     binary_command = staticmethod(binary_command)
-
-    @staticmethod
-    async def _cancel_tasks(*tasks: asyncio.Task[None] | None) -> None:
-        for task in tasks:
-            if task is None:
-                continue
-            task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
 
     async def run(self) -> None:
         original_stdout = sys.stdout

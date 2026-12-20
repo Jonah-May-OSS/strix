@@ -26,12 +26,12 @@ from strix.interface.environment import (
     validate_environment,
 )
 from strix.interface.interactive import (
-    InteractiveInterfaceExitedError,
-    InteractiveSetupUnavailableError,
+    InteractiveInterfaceExitedError,  # noqa: F401 - native interface diagnostics
+    InteractiveSetupUnavailableError,  # noqa: F401 - native interface diagnostics
     run_tui,
 )
 from strix.interface.scan_setup import (
-    ModelConnectionError,
+    ModelConnectionError,  # noqa: F401 - native interface diagnostics
     preflight_model_connection,  # noqa: F401 - native model check
     preflight_request,  # noqa: F401 - native model check
     prepare_run,
@@ -83,13 +83,7 @@ def _bootstrap_scan(args: argparse.Namespace) -> None:
     Start-screen launches skip this: they verify the model and prepare the
     run once the user has entered a target.
     """
-    set_scan_phase("preflight")
-    try:
-        asyncio.run(warm_up_llm())
-    except ModelConnectionError as exc:
-        report_error("model_connection_failed", exc)
-        _print_model_connection_error(exc)
-        sys.exit(1)
+    display.check_model_startup(sys.modules[__name__])
     persist_current()
     try:
         prepare_run(args)
@@ -122,35 +116,13 @@ def main() -> None:
     if args.non_interactive or not args.needs_setup:
         _bootstrap_scan(args)
 
-    exit_reason = "user_exit"
-    try:
+    with display.ReportLifetime(sys.modules[__name__], args.non_interactive):
         if args.non_interactive:
             from strix.interface.cli import run_cli
 
             asyncio.run(run_cli(args))
-            # Headless runs have no user to quit: the agent either finished
-            # (already beaconed as finished_by_tool) or stopped on its own.
-            exit_reason = "agent_stopped"
         else:
             asyncio.run(run_tui(args))
-    except InteractiveSetupUnavailableError as exc:
-        exit_reason = "error"
-        report_error("interactive_setup_unavailable", exc)
-        _print_error_panel("INTERACTIVE SETUP UNAVAILABLE", str(exc))
-        sys.exit(1)
-    except InteractiveInterfaceExitedError as exc:
-        exit_reason = "error"
-        report_error("interactive_interface_exited", exc)
-        _print_error_panel("INTERACTIVE INTERFACE STOPPED", f"{exc}.\n{HEADLESS_HINT}")
-        sys.exit(1)
-    except KeyboardInterrupt:
-        exit_reason = "interrupted"
-    except Exception as exc:
-        exit_reason = "error"
-        report_error("unhandled_exception", exc)
-        raise
-    finally:
-        display.finish_report(exit_reason)
 
     display.show_results(args)
 

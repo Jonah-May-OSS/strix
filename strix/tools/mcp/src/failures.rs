@@ -253,6 +253,102 @@ impl HttpStatusRecorder {
     }
 }
 
+// Only the public name and classified failure are available to the
+// formatter. Never pass a live session or transport to the logger.
+#[pyfunction]
+fn session_label(name: &Obj<'_>, dead: &Obj<'_>) -> PyResult<String> {
+    Ok(format!(
+        "SupervisedMcpSession(name={}, dead={dead})",
+        name.repr()?
+    ))
+}
+
+#[pyfunction(signature=(name,failure,until,clock))]
+fn unavailable_message(
+    name: &Obj<'_>,
+    failure: &Obj<'_>,
+    until: Option<f64>,
+    clock: &Obj<'_>,
+) -> PyResult<String> {
+    let name = name.repr()?;
+    let detail = format!(
+        "kind={}, status={}, reason={}",
+        failure.getattr("kind")?,
+        failure.getattr("status")?,
+        failure.getattr("reason")?
+    );
+    Ok(if let Some(deadline) = until {
+        let remaining = (deadline - clock.call0()?.extract::<f64>()?).max(0.);
+        format!("MCP connection {name} is temporarily unavailable ({detail}); retrying in about {remaining:.0} seconds.")
+    } else {
+        format!("MCP connection {name} is unavailable ({detail}); it will not be retried.")
+    })
+}
+
+#[pyfunction(signature=(logger,name,failure,event,attempt,delay=0.0))]
+fn log_status(
+    logger: &Obj<'_>,
+    name: &str,
+    failure: &Obj<'_>,
+    event: &str,
+    attempt: usize,
+    delay: f64,
+) -> PyResult<()> {
+    let kind = failure.getattr("kind")?;
+    let status = failure.getattr("status")?;
+    match event {
+        "skipped" => {
+            let opts = PyDict::new(logger.py());
+            opts.set_item("exc_info", true)?;
+            logger.call_method(
+                "warning",
+                (
+                    "Skipping MCP connection %r kind=%s status=%s attempt=1 delay=0",
+                    name,
+                    kind,
+                    status,
+                ),
+                Some(&opts),
+            )?;
+        }
+        "reviving" => {
+            logger.call_method1(
+                "info",
+                (
+                    "MCP connection %r revive started kind=%s status=%s attempt=1",
+                    name,
+                    kind,
+                    status,
+                ),
+            )?;
+        }
+        "offline" => {
+            logger.call_method1("error",("MCP connection %r permanently unavailable kind=%s status=%s reason=%s attempt=%d delay=0",name,kind,status,failure.getattr("reason")?,attempt))?;
+        }
+        "retry" | "quarantine" => {
+            let message = if event == "retry" {
+                "MCP connection %r retryable failure kind=%s status=%s reason=%s attempt=%d delay=%.2f"
+            } else {
+                "MCP connection %r quarantined kind=%s status=%s reason=%s attempt=%d delay=%.2f"
+            };
+            logger.call_method1(
+                "warning",
+                (
+                    message,
+                    name,
+                    kind,
+                    status,
+                    failure.getattr("reason")?,
+                    attempt,
+                    delay,
+                ),
+            )?;
+        }
+        _ => return Err(PyValueError::new_err("unknown connection log event")),
+    }
+    Ok(())
+}
+
 pub fn register(module: &Module<'_>) -> PyResult<()> {
     let py = module.py();
     let typing = py.import("typing")?;
@@ -296,6 +392,9 @@ pub fn register(module: &Module<'_>) -> PyResult<()> {
         "FailureInfo",
         dc.call_method("make_dataclass", ("FailureInfo", fields), Some(&opts))?,
     )?;
+    module.add_function(wrap_pyfunction!(session_label, module)?)?;
+    module.add_function(wrap_pyfunction!(unavailable_message, module)?)?;
+    module.add_function(wrap_pyfunction!(log_status, module)?)?;
     module.add_function(wrap_pyfunction!(classify, module)?)?;
     module.add_class::<HttpStatusRecorder>()
 }
