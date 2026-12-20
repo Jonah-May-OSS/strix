@@ -10,6 +10,9 @@ use pyo3::{
 pub(super) fn records(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
     m.add_class::<RegistryView>()?;
+    m.add_function(wrap_pyfunction!(without_images, m)?)?;
+    m.add_function(wrap_pyfunction!(result_to_tool_output, m)?)?;
+    m.add_function(wrap_pyfunction!(errored_tool_output, m)?)?;
     m.add_function(wrap_pyfunction!(resolve_mcp_call, m)?)?;
     let fields = PyList::new(
         py,
@@ -242,6 +245,125 @@ fn public_view_excludes_private_fields_and_reads_live_state() -> PyResult<()> {
         item.setattr("state", "configured")?;
         assert!(!snapshot()?.get_item("dead")?.is_truthy()?);
         assert!(first.get_item("dead")?.is_truthy()?);
+        Ok(())
+    })
+}
+
+/// Remove image payloads on a copy. Other content blocks retain their identity.
+#[pyfunction]
+fn without_images<'p>(result: &Bound<'p, PyAny>) -> PyResult<Bound<'p, PyAny>> {
+    let py = result.py();
+    let blocks = PyList::empty(py);
+    for item in result.getattr("content")?.try_iter()? {
+        let item = item?;
+        if item.getattr("type")?.eq("image")? {
+            let fields = PyDict::new(py);
+            fields.set_item("type", "text")?;
+            fields.set_item(
+                "text",
+                format!(
+                    "[{} image omitted: this model cannot view images]",
+                    item.getattr("mimeType")?
+                ),
+            )?;
+            blocks.append(py.import("mcp.types")?.call_method(
+                "TextContent",
+                (),
+                Some(&fields),
+            )?)?;
+        } else {
+            blocks.append(item)?;
+        }
+    }
+    let patch = PyDict::new(py);
+    patch.set_item("content", blocks)?;
+    let opts = PyDict::new(py);
+    opts.set_item("update", patch)?;
+    result.call_method("model_copy", (), Some(&opts))
+}
+
+/// Match the SDK's structured JSON, single block and multiple block shapes.
+#[pyfunction]
+fn result_to_tool_output<'p>(
+    server: &Bound<'p, PyAny>,
+    result: &Bound<'p, PyAny>,
+) -> PyResult<Bound<'p, PyAny>> {
+    let py = result.py();
+    if py
+        .import("builtins")?
+        .call_method1("getattr", (server, "use_structured_content", false))?
+        .is_truthy()?
+    {
+        let data = result.getattr("structuredContent")?;
+        if data.is_truthy()? {
+            return py.import("json")?.call_method1("dumps", (data,));
+        }
+    }
+    let rows = PyList::empty(py);
+    for item in result.getattr("content")?.try_iter()? {
+        let item = item?;
+        let kind = item.getattr("type")?;
+        let row = PyDict::new(py);
+        if kind.eq("image")? {
+            row.set_item("type", "image")?;
+            row.set_item(
+                "image_url",
+                format!(
+                    "data:{};base64,{}",
+                    item.getattr("mimeType")?,
+                    item.getattr("data")?
+                ),
+            )?;
+        } else {
+            row.set_item("type", "text")?;
+            if kind.eq("text")? {
+                row.set_item("text", item.getattr("text")?)?;
+            } else {
+                let opts = PyDict::new(py);
+                opts.set_item("mode", "json")?;
+                row.set_item(
+                    "text",
+                    item.call_method("model_dump", (), Some(&opts))?.str()?,
+                )?;
+            }
+        }
+        rows.append(row)?;
+    }
+    if rows.len() == 1 {
+        rows.get_item(0)
+    } else {
+        Ok(rows.into_any())
+    }
+}
+
+/// Both display clients look for a top-level success flag on failed results.
+#[pyfunction]
+fn errored_tool_output<'p>(tool_output: &Bound<'p, PyAny>) -> PyResult<Bound<'p, PyDict>> {
+    if let Ok(original) = tool_output.cast::<PyDict>() {
+        let row = original.copy()?;
+        row.set_item("success", false)?;
+        return Ok(row);
+    }
+    let row = PyDict::new(tool_output.py());
+    row.set_item("success", false)?;
+    row.set_item("content", tool_output)?;
+    Ok(row)
+}
+
+#[test]
+fn error_projection_preserves_content_and_leaves_the_original_untouched() -> PyResult<()> {
+    Python::attach(|py| {
+        let row = PyDict::new(py);
+        row.set_item("success", true)?;
+        row.set_item("text", "example")?;
+        let copy = errored_tool_output(&row)?;
+        assert!(!copy.get_item("success")?.unwrap().is_truthy()?);
+        assert!(row.get_item("success")?.unwrap().is_truthy()?);
+        let rows = PyList::new(py, [row])?;
+        assert!(errored_tool_output(&rows)?
+            .get_item("content")?
+            .unwrap()
+            .is(&rows));
         Ok(())
     })
 }

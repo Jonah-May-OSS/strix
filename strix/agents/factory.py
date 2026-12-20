@@ -19,10 +19,11 @@ from agents.tool import CustomTool, FunctionTool, Tool
 from pydantic import ValidationError
 
 from strix.agents.prompt import render_system_prompt
-from strix.config import load_settings
+from strix.config import load_settings  # noqa: F401 - native output limits
 from strix.config.tool_call_arguments import describe_malformed_arguments
 from strix.core.action_approvals import check_action, separate_tool_timeout
 from strix.core.agent_processes import tag_command
+from strix.tools import output_store
 from strix.tools.agents_graph.tools import (
     agent_finish,
     create_agent,
@@ -49,7 +50,6 @@ from strix.tools.notes.tools import (
     update_note,
 )
 from strix.tools.nullish import is_nullish
-from strix.tools.output_store import bound_and_store, bound_text
 from strix.tools.proxy.tools import (
     list_requests,
     list_sitemap,
@@ -134,22 +134,9 @@ def _extract_custom_input(tool: CustomTool, raw_input: str | dict[str, Any]) -> 
     return value if isinstance(value, str) else ""
 
 
-def _tool_output_limits() -> tuple[int, int]:
-    context = load_settings().context
-    return context.tool_output_max_lines, context.tool_output_max_bytes
-
-
-async def _bound_result(result: Any) -> Any:
-    if not isinstance(result, str):
-        return result
-    max_lines, max_bytes = _tool_output_limits()
-    return await bound_and_store(result, max_lines=max_lines, max_bytes=max_bytes)
-
-
-def _format_tool_error(exc: Exception) -> str:
-    message = str(exc) or exc.__class__.__name__
-    max_lines, max_bytes = _tool_output_limits()
-    return bound_text(message, max_lines=max_lines, max_bytes=max_bytes)
+_tool_output_limits = output_store.tool_output_limits
+_bound_result = output_store.bound_result
+_format_tool_error = output_store.format_tool_error
 
 
 def _with_bounded_result(tool: FunctionTool) -> FunctionTool:
@@ -447,23 +434,8 @@ def _decode_chars_escape(s: str) -> str:
     return _CHARS_ESCAPE_RE.sub(sub, s)
 
 
-def _format_validation_error(tool_name: str, exc: ValidationError) -> str:
-    parts: list[str] = []
-    for err in exc.errors():
-        loc = ".".join(str(x) for x in err.get("loc", ()))
-        msg = err.get("msg", "invalid")
-        parts.append(f"{loc}: {msg}" if loc else msg)
-    return f"{tool_name}: invalid arguments — " + "; ".join(parts)
-
-
-def _apply_shell_output_cap(parsed: dict[str, Any]) -> None:
-    """Clamp the SDK shell tools' ``max_output_tokens`` to the configured
-    ceiling; a smaller explicit value is respected."""
-    ceiling = load_settings().context.tool_output_max_tokens
-    requested = parsed.get("max_output_tokens")
-    parsed["max_output_tokens"] = (
-        ceiling if not isinstance(requested, int) or requested > ceiling else requested
-    )
+_format_validation_error = output_store.format_validation_error
+_apply_shell_output_cap = output_store.apply_output_cap
 
 
 _EXEC_YIELD_CAP_S = PTY_YIELD_TIME_MS_MAX // 1000

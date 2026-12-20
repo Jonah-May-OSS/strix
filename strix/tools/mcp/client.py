@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 import logging
 import os
 from pathlib import Path
@@ -32,9 +31,11 @@ from agents.mcp import (
 )
 from mcp.client.stdio import stdio_client
 from mcp.shared._httpx_utils import create_mcp_http_client
-from mcp.types import TextContent
 
+from strix.tools.mcp import naming
 from strix.tools.mcp.failures import HttpStatusRecorder
+from strix.tools.mcp.naming import result_to_tool_output as _mcp_result_to_tool_output
+from strix.tools.mcp.naming import without_images as _without_images
 from strix.tools.mcp.session import McpConnectionUnavailableError, SupervisedMcpSession
 
 
@@ -58,6 +59,7 @@ if TYPE_CHECKING:
 
 
 logger = logging.getLogger(__name__)
+_errored_tool_output = naming.errored_tool_output
 
 
 class ConnectedMcpServer(NamedTuple):
@@ -187,45 +189,6 @@ def _build_server(
     )
 
 
-def _without_images(result: Any) -> Any:
-    content = [
-        TextContent(
-            type="text", text=f"[{item.mimeType} image omitted: this model cannot view images]"
-        )
-        if item.type == "image"
-        else item
-        for item in result.content
-    ]
-    return result.model_copy(update={"content": content})
-
-
-def _mcp_result_to_tool_output(server: MCPServer, result: Any) -> Any:
-    """Serialize a ``CallToolResult`` to a tool output, mirroring the agents SDK.
-
-    This reproduces the serialization in ``agents.mcp.util.MCPUtil.invoke_mcp_tool``
-    (structured-content JSON when the server asks for it, otherwise text/image
-    content blocks, unwrapping a single block). Because the dispatch tool routes
-    its own call, this is what makes the agent see byte-identical content to what
-    the SDK would have produced building the tool itself.
-    """
-    if getattr(server, "use_structured_content", False) and result.structuredContent:
-        return json.dumps(result.structuredContent)
-
-    outputs: list[dict[str, Any]] = []
-    for item in result.content:
-        if item.type == "text":
-            outputs.append({"type": "text", "text": item.text})
-        elif item.type == "image":
-            outputs.append(
-                {"type": "image", "image_url": f"data:{item.mimeType};base64,{item.data}"}
-            )
-        else:
-            outputs.append({"type": "text", "text": str(item.model_dump(mode="json"))})
-    if len(outputs) == 1:
-        return outputs[0]
-    return outputs
-
-
 async def dispatch_mcp_call(
     server: MCPServer,
     tool_name: str,
@@ -258,31 +221,6 @@ async def dispatch_mcp_call(
     if getattr(result, "isError", False):
         return _errored_tool_output(tool_output)
     return tool_output
-
-
-def _errored_tool_output(tool_output: Any) -> dict[str, Any]:
-    """Tag a serialized MCP error so the interfaces render it as failed.
-
-    Both the TUI and the run viewer decide a tool call failed by reading a
-    ``success`` key off a top-level dict in the result (``success is False`` means
-    failed). :func:`_mcp_result_to_tool_output` returns a dict only for a single
-    content block; a structured-content result comes back as a string and a
-    multi-block result as a list, and on those the failure flag had nowhere to
-    ride, so the interfaces showed a failed call as done. This normalizes every
-    errored result to a top-level dict carrying ``success: False``:
-
-    - a single content block (already a dict) keeps its ``type``/``text`` and gains
-      ``success: False`` alongside. The SDK's ToolOutput projection keeps the known
-      ``type``/``text`` fields and drops ``success`` before the agent sees it, so
-      the agent still receives exactly the error content;
-    - a list (multiple blocks) or a string (structured content) is placed under a
-      stable ``content`` key so the flag has a top-level dict to ride on. The agent
-      still receives the full error content, under ``content``, rather than losing
-      it.
-    """
-    if isinstance(tool_output, dict):
-        return {**tool_output, "success": False}
-    return {"success": False, "content": tool_output}
 
 
 async def _count_session_tools(config: McpConnectionConfig, session: SupervisedMcpSession) -> int:

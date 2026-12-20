@@ -57,7 +57,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 from strix.tools.mcp import failures
 from strix.tools.mcp.auth import RefreshingBearerAuth
 from strix.tools.mcp.config import DEFAULT_MAX_CONCURRENT_CALLS
-from strix.tools.mcp.failures import FailureInfo, HttpStatusRecorder, classify
+from strix.tools.mcp.failures import FailureInfo, classify
 
 
 if TYPE_CHECKING:
@@ -140,7 +140,7 @@ class _Request:
     phase: _Phase
 
 
-class SupervisedMcpSession:
+class SupervisedMcpSession(failures.SessionHealth):
     """One MCP connection whose live session is owned by a dedicated task.
 
     Built two ways:
@@ -177,14 +177,7 @@ class SupervisedMcpSession:
         self._task: asyncio.Task[None] | None = None
         self._queue: asyncio.Queue[_Request | None] | None = None
         self._ready: asyncio.Future[bool] | None = None
-        self._pending: set[asyncio.Future[_Outcome]] = set()
-        self._dead = False
-        self._closing = False
-        self._on_dead: Callable[[], None] | None = None
-        self._recorder: HttpStatusRecorder | None = None
-        self._unavailable_until: float | None = None
-        self._quarantine_count = 0
-        self._last_failure = FailureInfo("unknown", reason="connection unavailable")
+        self._init_health()
         self._reconnect_lock = asyncio.Lock()
         self._call_semaphore: asyncio.Semaphore | None = None
 
@@ -211,81 +204,10 @@ class SupervisedMcpSession:
         self._task = None
         self._queue = None
         self._ready = None
-        self._pending = set()
-        self._dead = False
-        self._closing = False
-        self._on_dead = None
-        self._recorder = None
-        self._unavailable_until = None
-        self._quarantine_count = 0
-        self._last_failure = FailureInfo("unknown", reason="connection unavailable")
+        self._init_health()
         self._reconnect_lock = asyncio.Lock()
         self._call_semaphore = None
         return self
-
-    # -- read-only accessors --------------------------------------------------
-
-    @property
-    def name(self) -> str:
-        return self._name
-
-    @property
-    def server(self) -> MCPServer | None:
-        """The current live server, or ``None`` once dead. Swapped on reconnect."""
-        return self._server
-
-    @property
-    def config(self) -> McpConnectionConfig | None:
-        """The connection config kept for reconnect. Carries the bearer token, so
-        never log or serialize this."""
-        return self._config
-
-    @property
-    def is_dead(self) -> bool:
-        return self._dead
-
-    @property
-    def is_unavailable(self) -> bool:
-        """Whether the connection is temporarily quarantined."""
-        return (
-            not self._dead
-            and self._unavailable_until is not None
-            and time.monotonic() < self._unavailable_until
-        )
-
-    def set_on_dead(self, callback: Callable[[], None] | None) -> None:
-        """Register a one-shot callback fired when the connection transitions to dead.
-
-        The callback runs on whatever task marks the connection dead (the
-        supervising task for a supervised session, the caller's task for an
-        adopted one), so it must not block. It fires at most once, on the
-        healthy->dead edge, and never for a connection that only ever shut down
-        cleanly. The interfaces use it to push a live "offline" status without
-        polling. Exceptions from the callback are swallowed (logged) so a status
-        push can never take down the session task.
-        """
-        self._on_dead = callback
-
-    def _mark_dead(self, failure: FailureInfo | None = None, *, attempt: int = 1) -> None:
-        """Flip the connection to dead and fire ``on_dead`` once on the transition."""
-        if self._dead:
-            return
-        failure = failure or self._last_failure
-        self._dead = True
-        self._unavailable_until = None
-        failures.log_status(logger, self._name, failure, "offline", attempt)
-        callback = self._on_dead
-        if callback is None:
-            return
-        try:
-            callback()
-        except Exception:
-            logger.exception("MCP on_dead callback for %r failed", self._name)
-
-    def __repr__(self) -> str:
-        # Deliberately omits the config so the bearer token can never reach a log
-        # line through an accidental repr of this object.
-        return failures.session_label(self._name, self._dead)
 
     # -- lifecycle ------------------------------------------------------------
 
@@ -303,47 +225,10 @@ class SupervisedMcpSession:
         return await self._ready
 
     async def aclose(self) -> None:
-        """Shut the connection down and clean up its session on its owning task.
-
-        For a connected supervised session this signals the supervising task with a
-        sentinel so ``cleanup()`` runs on the same task that ran ``connect()``,
-        giving an orderly shutdown the supervisor tells apart from a session death.
-        Teardown is always bounded: if the serve loop cannot drain the sentinel in
-        time (a slow or hung in-flight call), or the session never finished
-        connecting (including a connect cancelled mid-await), the task is cancelled
-        instead. ``_closing`` is set first, so the supervisor treats that
-        cancellation as shutdown and still cleans up on its own task.
-        """
+        """Adopted sessions must unwind their cancel scope on this calling task."""
         self._closing = True
         if self._supervised and self._task is not None:
-            if not self._task.done():
-                # A cancelled readiness future (the connect was cancelled mid-await)
-                # counts as "not connected": never call ``.result()`` on it, which
-                # would raise here and skip the cleanup below.
-                connected = (
-                    self._ready is not None
-                    and self._ready.done()
-                    and not self._ready.cancelled()
-                    and self._ready.result()
-                )
-                if connected and self._queue is not None:
-                    # Reached the serve loop: a sentinel gives a clean, cancel-free
-                    # teardown, with cleanup() running on the supervising task. Bound
-                    # it, though: a hung in-flight call would otherwise leave the
-                    # sentinel queued behind it forever, so cancel the task if the
-                    # drain does not finish in time (wait_for cancels it on timeout).
-                    with contextlib.suppress(Exception):
-                        await self._queue.put(None)
-                    with contextlib.suppress(
-                        asyncio.TimeoutError, asyncio.CancelledError, Exception
-                    ):
-                        await asyncio.wait_for(self._task, _SHUTDOWN_TIMEOUT)
-                else:
-                    # Still stuck in connect(), never connected, or connect
-                    # cancelled: cancel to unstick it.
-                    self._task.cancel()
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await self._task
+            await self._close_supervisor()
         else:
             await self._safe_cleanup()
         self._fail_pending()
@@ -617,13 +502,7 @@ class SupervisedMcpSession:
 
     async def _quarantine(self, failure: FailureInfo, *, attempt: int) -> None:
         await self._safe_cleanup()
-        self._quarantine_count += 1
-        if self._quarantine_count >= 3:
-            self._mark_dead(failure, attempt=attempt)
-            return
-        cooldown = 30.0 * (2 ** (self._quarantine_count - 1))
-        self._unavailable_until = time.monotonic() + cooldown
-        failures.log_status(logger, self._name, failure, "quarantine", attempt, cooldown)
+        self._record_quarantine(failure, attempt)
 
     async def _reconnect(self) -> tuple[bool, FailureInfo | None]:
         """Build a fresh session under the rebuild lock, so concurrent callers share one.
@@ -767,18 +646,3 @@ class SupervisedMcpSession:
                 continue
             else:
                 return
-
-    def _report_ready(self, value: bool) -> None:
-        if self._ready is not None and not self._ready.done():
-            self._ready.set_result(value)
-
-    def _fail_pending(self) -> None:
-        for future in self._pending:
-            if not future.done():
-                future.set_result(_Outcome(dead=True))
-        self._pending.clear()
-
-    def _unavailable_message(self) -> str:
-        return failures.unavailable_message(
-            self._name, self._last_failure, self._unavailable_until, time.monotonic
-        )

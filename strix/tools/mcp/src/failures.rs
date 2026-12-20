@@ -349,7 +349,9 @@ fn log_status(
     Ok(())
 }
 
+mod health;
 pub fn register(module: &Module<'_>) -> PyResult<()> {
+    module.add_class::<health::SessionHealth>()?;
     let py = module.py();
     let typing = py.import("typing")?;
     let kind = typing

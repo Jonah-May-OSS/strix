@@ -20,7 +20,11 @@ from strix.config.models import StrixProvider
 from strix.core.inputs import make_model_settings
 from strix.core.sessions import replace_session_items, session_write_lock
 from strix.llm import context_budget
-from strix.llm.context_budget import context_window, count_tokens, output_limit
+from strix.llm.context_budget import (  # noqa: F401 - native token accounting
+    context_window,
+    count_tokens,
+    output_limit,
+)
 
 
 if TYPE_CHECKING:
@@ -96,31 +100,11 @@ _is_tool_output = context_budget._is_tool_output
 _open_calls_at = context_budget._open_calls_at
 
 
-def _select_split(model: str, items: list[Any], keep_tokens: int) -> int:
-    return context_budget.transcript_split(model, items, keep_tokens, count_tokens)
-
-
-def _previous_summary(head: list[Any]) -> str | None:
-    return context_budget.first_tagged_message(head, _CHECKPOINT_TAG)
-
-
-def _fit_to_tokens(model: str, text: str, max_tokens: int) -> str:
-    return context_budget.fit_text(model, text, max_tokens, _HEAD_TRUNCATED_MARKER, count_tokens)
-
-
-def _summary_output_tokens(model: str) -> int:
-    """Summary output allowance, capped at the model's own output limit."""
-    return min(load_settings().context.summary_max_tokens, output_limit(model))
-
-
-def _summary_input_budget(model: str, previous: str | None) -> int:
-    """Token room left for the head after instructions and the summary output."""
-    overhead = count_tokens(model, _SUMMARY_INSTRUCTIONS)
-    if previous:
-        overhead += count_tokens(model, previous)
-    # 256 leaves slack for the prompt wrapper text not counted in ``overhead``.
-    room = context_window(model) - _summary_output_tokens(model) - overhead - 256
-    return max(0, room)
+_select_split = context_budget.select_split
+_previous_summary = context_budget.previous_summary
+_fit_to_tokens = context_budget.fit_to_tokens
+_summary_output_tokens = context_budget.summary_output_tokens
+_summary_input_budget = context_budget.summary_input_budget
 
 
 def _build_summary_prompt(serialized_head: str, previous: str | None) -> str:
@@ -211,26 +195,10 @@ async def maybe_compact(
     if len(items) < _MIN_ITEMS_TO_COMPACT:
         return False
 
-    window = context_window(model)
-    reserve = max(context.compact_buffer_tokens, output_limit(model))
-    budget = max(context.keep_tokens, window - reserve)
-    used = count_tokens(model, "\n".join((instructions, tools_text, _serialize_items(items))))
-    if not force and used <= budget:
+    plan = context_budget.summary_plan(model, context, items, instructions, tools_text, force)
+    if plan is None:
         return False
-
-    split = _select_split(model, items, context.keep_tokens)
-    head, recent = items[:split], items[split:]
-    previous = _previous_summary(head)
-    input_budget = _summary_input_budget(model, previous)
-    if not head or input_budget <= 0:
-        # Nothing to summarise, or no room for even the summary request itself.
-        if head:
-            logger.warning(
-                "skipping compaction for %s: no room to summarise within its context window", model
-            )
-        return False
-
-    serialized_head = _fit_to_tokens(model, _serialize_items(head), input_budget)
+    serialized_head, previous, recent, used = plan
     summary = await _summarize(
         model,
         _build_summary_prompt(serialized_head, previous),

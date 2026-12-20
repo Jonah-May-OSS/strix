@@ -161,6 +161,12 @@ fn _extract_text(response: &Obj<'_>) -> PyResult<String> {
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(select_split, m)?)?;
+    m.add_function(wrap_pyfunction!(previous_summary, m)?)?;
+    m.add_function(wrap_pyfunction!(fit_to_tokens, m)?)?;
+    m.add_function(wrap_pyfunction!(summary_output_tokens, m)?)?;
+    m.add_function(wrap_pyfunction!(summary_input_budget, m)?)?;
+    m.add_function(wrap_pyfunction!(summary_plan, m)?)?;
     m.add_function(wrap_pyfunction!(_is_tool_call, m)?)?;
     m.add_function(wrap_pyfunction!(_is_tool_output, m)?)?;
     m.add_function(wrap_pyfunction!(_open_calls_at, m)?)?;
@@ -369,4 +375,147 @@ fn imported_transcripts_keep_parallel_pairs_together() -> PyResult<()> {
         assert_eq!(transcript_split("sample", &rows, 2, &count)?, 1);
         Ok(())
     })
+}
+
+fn compaction(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
+    py.import("strix.llm.compaction")
+}
+
+#[pyfunction]
+fn select_split(model: &str, items: &Bound<'_, PyList>, keep_tokens: i64) -> PyResult<usize> {
+    transcript_split(
+        model,
+        items,
+        keep_tokens,
+        &compaction(items.py())?.getattr("count_tokens")?,
+    )
+}
+
+#[pyfunction]
+fn previous_summary(head: &Bound<'_, PyList>) -> PyResult<Option<String>> {
+    first_tagged_message(
+        head,
+        &compaction(head.py())?
+            .getattr("_CHECKPOINT_TAG")?
+            .extract::<String>()?,
+    )
+}
+
+#[pyfunction]
+fn fit_to_tokens<'p>(
+    model: &str,
+    text: &Bound<'p, PyString>,
+    max_tokens: isize,
+) -> PyResult<Obj<'p>> {
+    let api = compaction(text.py())?;
+    fit_text(
+        model,
+        text,
+        max_tokens,
+        &api.getattr("_HEAD_TRUNCATED_MARKER")?.extract::<String>()?,
+        &api.getattr("count_tokens")?,
+    )
+}
+
+#[pyfunction]
+fn summary_output_tokens(py: Python<'_>, model: &str) -> PyResult<i64> {
+    let api = compaction(py)?;
+    let cap = api
+        .call_method0("load_settings")?
+        .getattr("context")?
+        .getattr("summary_max_tokens")?
+        .extract::<i64>()?;
+    Ok(cap.min(api.call_method1("output_limit", (model,))?.extract()?))
+}
+
+fn input_room(window: i64, output: i64, overhead: i64) -> i64 {
+    // Reserve an additional 256 tokens for wrapper text.
+    window
+        .saturating_sub(output)
+        .saturating_sub(overhead)
+        .saturating_sub(256)
+        .max(0)
+}
+
+#[pyfunction]
+fn summary_input_budget(py: Python<'_>, model: &str, previous: Option<&str>) -> PyResult<i64> {
+    let api = compaction(py)?;
+    let mut overhead = api
+        .call_method1(
+            "count_tokens",
+            (model, api.getattr("_SUMMARY_INSTRUCTIONS")?),
+        )?
+        .extract::<i64>()?;
+    if let Some(text) = previous.filter(|v| !v.is_empty()) {
+        overhead =
+            overhead.saturating_add(api.call_method1("count_tokens", (model, text))?.extract()?);
+    }
+    Ok(input_room(
+        api.call_method1("context_window", (model,))?.extract()?,
+        summary_output_tokens(py, model)?,
+        overhead,
+    ))
+}
+
+type Plan<'p> = (Obj<'p>, Option<String>, Bound<'p, PyList>, i64);
+
+/// Measure a local snapshot only. Keep the untrimmed tail and count the
+/// previous checkpoint against the new request's input allowance.
+#[pyfunction]
+fn summary_plan<'p>(
+    model: &str,
+    context: &Obj<'p>,
+    items: &Bound<'p, PyList>,
+    instructions: &str,
+    tools_text: &str,
+    force: bool,
+) -> PyResult<Option<Plan<'p>>> {
+    let py = items.py();
+    let api = compaction(py)?;
+    let window = api
+        .call_method1("context_window", (model,))?
+        .extract::<i64>()?;
+    let reserve = context
+        .getattr("compact_buffer_tokens")?
+        .extract::<i64>()?
+        .max(api.call_method1("output_limit", (model,))?.extract()?);
+    let keep = context.getattr("keep_tokens")?.extract::<i64>()?;
+    let text = format!("{instructions}\n{tools_text}\n{}", _serialize_items(items)?);
+    let used = api
+        .call_method1("count_tokens", (model, text))?
+        .extract::<i64>()?;
+    if !force && used <= keep.max(window.saturating_sub(reserve)) {
+        return Ok(None);
+    }
+    let split = select_split(model, items, keep)?;
+    let head = items.get_slice(0, split);
+    let previous = previous_summary(&head)?;
+    let budget = summary_input_budget(py, model, previous.as_deref())?;
+    if head.is_empty() {
+        return Ok(None);
+    }
+    if budget <= 0 {
+        api.getattr("logger")?.call_method1(
+            "warning",
+            (
+                "skipping compaction for %s: no room to summarise within its context window",
+                model,
+            ),
+        )?;
+        return Ok(None);
+    }
+    let text = PyString::new(py, &_serialize_items(&head)?);
+    Ok(Some((
+        fit_to_tokens(model, &text, budget as isize)?,
+        previous,
+        items.get_slice(split, items.len()),
+        used,
+    )))
+}
+
+#[test]
+fn summary_allowance_accounts_for_wrapper_and_saturates() {
+    assert_eq!(input_room(2000, 500, 244), 1000);
+    assert_eq!(input_room(100, 100, 0), 0);
+    assert_eq!(input_room(100, i64::MAX, i64::MAX), 0);
 }
