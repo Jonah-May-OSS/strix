@@ -132,11 +132,15 @@ fn _bind_console(namespace: &Map<'_>) -> PyResult<()> {
                 ],
             ),
             ("strix.report.writer", &["findings_fail_build"]),
-            ("strix.telemetry", &["posthog", "scarf", "set_scan_phase"]),
+            (
+                "strix.telemetry",
+                &["posthog", "scarf", "set_scan_phase", "report_error"],
+            ),
             ("strix.telemetry.logging", &["setup_console_logging"]),
             (
                 "strix.interface.display",
                 &[
+                    "_print_error_panel",
                     "_exception_messages",
                     "_print_cli_error",
                     "_print_model_connection_error",
@@ -204,7 +208,7 @@ fn _bind_terminal(namespace: &Map<'_>) -> PyResult<()> {
                 "strix.report.state",
                 &["ReportState", "set_global_report_state"],
             ),
-            ("strix.telemetry", &["set_scan_phase"]),
+            ("strix.telemetry", &["set_scan_phase", "report_error"]),
             ("strix.utils.resource_paths", &["get_strix_resource_path"]),
             (
                 "strix.interface.display",

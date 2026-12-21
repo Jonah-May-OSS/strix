@@ -10,7 +10,6 @@ import sys
 
 from strix.config import persist_current
 from strix.interface import display
-from strix.interface.display import _print_error_panel
 from strix.interface.environment import (
     check_docker_installed,
     pull_docker_image,
@@ -19,7 +18,6 @@ from strix.interface.environment import (
 from strix.interface.interactive import run_tui
 from strix.interface.scan_setup import prepare_run, telemetry_start
 from strix.llm.warmup import wait_for_import_warmup
-from strix.telemetry import report_error
 
 
 display._bind_console(globals())
@@ -34,12 +32,8 @@ def _bootstrap_scan(args: argparse.Namespace) -> None:
     """
     display.check_model_startup(sys.modules[__name__])
     persist_current()
-    try:
+    with display.PreparationDiagnostics(globals(), terminal=False):
         prepare_run(args)
-    except ValueError as e:
-        report_error("scan_preparation_failed", e)
-        _print_error_panel("SCAN PREPARATION FAILED", str(e))
-        sys.exit(1)
     telemetry_start(args)
 
 
