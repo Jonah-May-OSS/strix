@@ -9,6 +9,6 @@ def record_tool(
     fields: list[tuple[str, Any, Any]],
     dispatch: Callable[[str, Any, dict[str, Any]], str | Awaitable[str]],
     *,
-    timeout: int = 30,
+    timeout: int | None = 30,
     strict: bool = True,
 ) -> FunctionTool: ...

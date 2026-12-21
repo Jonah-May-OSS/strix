@@ -10,7 +10,8 @@ name = "wait_for_user"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-pyo3.workspace = true
+pyo3 = { workspace = true, features = ["experimental-async"] }
+futures-channel = "0.3"
 
 [dev-dependencies]
 pyo3 = { workspace = true, features = ["auto-initialize"] }

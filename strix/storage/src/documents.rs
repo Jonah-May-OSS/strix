@@ -3,6 +3,25 @@
 use super::*;
 use crate::todos::timestamp;
 
+pub(super) const NOT_FOUND:&str="No threat model for this target on this scan. Nothing carries over from other scans, so derive one — from the code if you have it, from recon output if you do not — and share it with save_threat_model, so every agent on this scan works from one view of the trust boundaries instead of each inventing their own.";
+pub(super) const AMENDMENTS_NOTE:&str="Addenda recorded by agents after the base model was written. They correct or extend it and have not been folded in yet - read them as part of the model, and prefer the later one where they conflict.";
+pub(super) const SAVED:&str="Threat model shared with this scan. Subagents should call get_threat_model before they start, and treat its trust boundaries as the shared baseline.";
+pub(super) const AMENDED: &str =
+    "Amendment recorded. Agents calling get_threat_model will now see it alongside the base model.";
+
+pub(super) fn failure(py: Python<'_>, error: Option<String>) -> PyResult<Dict<'_>> {
+    let data = PyDict::new(py);
+    data.set_item("success", false)?;
+    data.set_item("error", error)?;
+    Ok(data)
+}
+pub(super) fn success<'p>(py: Python<'p>, key: &str) -> PyResult<Dict<'p>> {
+    let data = PyDict::new(py);
+    data.set_item("success", true)?;
+    data.set_item("target", key)?;
+    Ok(data)
+}
+
 const MAX_BYTES: usize = 512 * 1024;
 const MAX_AMENDMENTS: usize = 40;
 const SECTIONS: [&str; 4] = [
