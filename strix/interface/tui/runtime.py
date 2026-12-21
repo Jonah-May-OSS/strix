@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import sys
-from copy import deepcopy
 from typing import TYPE_CHECKING
 
 from strix.config import load_settings, persist_current
@@ -26,7 +24,6 @@ from strix.interface.tui.backend import (  # noqa: F401 - native terminal lifecy
     TuiBackendServer,
     TuiController,
     _RuntimeDisplay,
-    _TerminalSession,
 )
 from strix.interface.tui.backend.live_view import (
     TuiLiveView,  # noqa: F401 - native terminal lifecycle
@@ -38,7 +35,7 @@ from strix.interface.tui.sidecar import (
     launch_options,  # noqa: F401 - native terminal lifecycle
     launch_tui_process,  # noqa: F401 - native terminal lifecycle
     package_version,  # noqa: F401 - native sidecar configuration
-    terminal_output,
+    terminal_output,  # noqa: F401 - native terminal lifecycle
     terminate_process,  # noqa: F401 - native terminal lifecycle
     tui_executable,  # noqa: F401 - native sidecar configuration
     tui_source_dir,  # noqa: F401 - native sidecar configuration
@@ -89,22 +86,7 @@ class GoTuiRuntime(_RuntimeDisplay):
         return None
 
     async def start_from_setup(self) -> None:
-        candidate = deepcopy(self.args)
-        candidate.scan_mode = self.controller.scan_mode
-        candidate.instruction = self.controller.instruction
-        # Held apart from instruction, which prepare_run prefixes with the
-        # diff-scope preamble, so the transcript can show what was typed.
-        candidate.user_instruction = self.controller.instruction or None
-        candidate.max_budget_usd = self.controller.max_budget_usd
-        candidate.max_turns = self.controller.max_turns
-        candidate.scope_mode = self.controller.scope_mode
-        candidate.diff_base = self.controller.diff_base
-        existing_targets = [
-            str(target["original"])
-            for target in candidate.targets_info
-            if isinstance(target, dict) and target.get("original")
-        ]
-        targets_changed = self.controller.targets != existing_targets
+        candidate, targets_changed = self._setup_candidate()
         persist_current()
         # A confirmed target-less launch mounts the working directory for the
         # agent to work in, without making it a scan target.
@@ -157,24 +139,6 @@ class GoTuiRuntime(_RuntimeDisplay):
             await self._sync_and_notify()
 
     binary_command = staticmethod(binary_command)
-
-    async def run(self) -> None:
-        original_stdout = sys.stdout
-        with terminal_output():
-            terminal = _TerminalSession()
-            try:
-                launched = await terminal.launch(self, original_stdout)
-                await terminal.handshake(self, launched)
-                await terminal.wait(self)
-            except BaseException as exc:
-                await terminal.failed(self, exc)
-                raise
-            finally:
-                await terminal.close(self)
-        # Mirror run_tui: surface the captured scan failure once the app has
-        # exited cleanly so the CLI reports it instead of exiting 0.
-        if self.scan_error is not None:
-            raise self.scan_error
 
 
 async def run_go_tui(args: argparse.Namespace) -> None:

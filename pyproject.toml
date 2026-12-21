@@ -287,7 +287,6 @@ ignore = [
 [tool.ruff.lint.per-file-ignores]
 # Test doubles use fixture tokens/passwords and match a callee signature whose
 # args they intentionally ignore.
-"tests/test_viewer_auth.py" = ["S105", "S106", "ARG001"]
 "tests/test_cloud_cli.py" = ["S105", "ARG001"]
 "tests/test_codex_auth.py" = ["S105", "S106", "SLF001"]
 # Hatchling loads the build hook by path, not as an importable package.
@@ -349,10 +348,9 @@ ignore = [
 "strix/interface/cli.py" = ["BLE001", "PLC0415"]
 "strix/interface/scan_setup.py" = ["PLC0415"]
 "strix/interface/main.py" = ["BLE001", "PLC0415", "PLR0912", "PLR0915"]
-# The Go TUI runtime and backend controller import interface modules lazily so
+# The Go TUI runtime imports interface modules lazily so
 # the sidecar entry point stays fast and avoids circular imports.
 "strix/interface/tui/runtime.py" = ["PLC0415"]
-"strix/interface/tui/backend/controller.py" = ["PLC0415"]
 
 [tool.ruff.lint.isort]
 force-single-line = false

@@ -116,7 +116,6 @@ hiddenimports = [
     'strix.interface.tui.live_view',
     'strix.interface.tui.backend',
     'strix.interface.tui.backend.controller',
-    'strix.interface.tui.backend.messages',
     'agents.tool',
     'strix.tools.mcp',
     'strix.tools.mcp.agent_tools',

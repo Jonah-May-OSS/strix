@@ -4,53 +4,12 @@ use pyo3::{
     prelude::*,
     types::{PyDict, PyList},
 };
-use std::sync::Mutex;
+mod common;
+use common::{run, Obj, Run};
 
 const SQL: &str = "SQL Injection in login";
 const JS: &str = "Reflected XSS in search";
 const DEP: &str = "CVE-2021-23337 in lodash 4.17.20";
-type Obj<'p> = Bound<'p, PyAny>;
-struct Run<'p> {
-    state: Obj<'p>,
-    tools: Bound<'p, PyModule>,
-    api: Bound<'p, PyModule>,
-    previous: Obj<'p>,
-    temp: Obj<'p>,
-}
-impl Drop for Run<'_> {
-    fn drop(&mut self) {
-        let _ = self
-            .api
-            .call_method1("set_global_report_state", (&self.previous,));
-        let _ = self.temp.call_method0("cleanup");
-    }
-}
-
-fn run(test: impl FnOnce(&Run<'_>) -> PyResult<()>) -> PyResult<()> {
-    static LOCK: Mutex<()> = Mutex::new(());
-    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    Python::attach(|py| {
-        let api = py.import("strix.report.state")?;
-        let previous = api.call_method0("get_global_report_state")?;
-        let tools = py.import("strix.tools.reporting.tool")?;
-        let state = api.call_method1("ReportState", ("test-run",))?;
-        let temp = py.import("tempfile")?.call_method0("TemporaryDirectory")?;
-        let path = py
-            .import("pathlib")?
-            .call_method1("Path", (temp.getattr("name")?,))?;
-        state.setattr("_run_dir", path)?;
-        api.call_method1("set_global_report_state", (&state,))?;
-        let r = Run {
-            state,
-            tools,
-            api,
-            previous,
-            temp,
-        };
-        test(&r)
-    })
-}
-
 impl<'p> Run<'p> {
     fn add(
         &self,
