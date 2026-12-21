@@ -280,6 +280,42 @@ fn interface_failure(cli: &Obj<'_>, error: &Obj<'_>) -> PyResult<bool> {
     Err(PySystemExit::new_err(1))
 }
 
+/// Both interfaces report preparation errors. The setup screen can recover
+/// in place, whereas the console exits on invalid configuration.
+#[pyclass(module = "strix.interface.display", frozen)]
+struct PreparationDiagnostics {
+    host: Py<PyDict>,
+    terminal: bool,
+}
+
+#[pymethods]
+impl PreparationDiagnostics {
+    #[new]
+    #[pyo3(signature=(host, *, terminal))]
+    fn new(host: Py<PyDict>, terminal: bool) -> Self {
+        Self { host, terminal }
+    }
+
+    fn __enter__(&self) {}
+
+    fn __exit__(&self, _kind: &Obj<'_>, error: &Obj<'_>, _trace: &Obj<'_>) -> PyResult<()> {
+        if !error.is_instance_of::<PyException>()
+            || (!self.terminal && !error.is_instance_of::<PyValueError>())
+        {
+            return Ok(());
+        }
+        let host = self.host.bind(error.py()).as_any();
+        host.get_item("report_error")?
+            .call1(("scan_preparation_failed", error))?;
+        if self.terminal {
+            return Ok(());
+        }
+        host.get_item("_print_error_panel")?
+            .call1(("SCAN PREPARATION FAILED", error.str()?))?;
+        Err(PySystemExit::new_err(1))
+    }
+}
+
 #[pyfunction]
 fn check_model_startup(cli: &Obj<'_>) -> PyResult<()> {
     let py = cli.py();
@@ -298,6 +334,7 @@ fn check_model_startup(cli: &Obj<'_>) -> PyResult<()> {
     }
 }
 pub(super) fn register(m: &Module<'_>) -> PyResult<()> {
+    m.add_class::<PreparationDiagnostics>()?;
     m.add_class::<ReportLifetime>()?;
     m.add_class::<ReportOutput>()?;
     m.add_function(wrap_pyfunction!(check_model_startup, m)?)?;
@@ -646,6 +683,47 @@ fn headless_reporting_prints_only_ordinary_errors() -> PyResult<()> {
         console.getattr("print")?.call_method1(
             "assert_called_once_with",
             ("[bold red]Error during penetration test:[/] fixture",),
+        )?;
+        Ok(())
+    })
+}
+
+#[test]
+fn preparation_reports_only_handled_errors_and_preserves_terminal_exception() -> PyResult<()> {
+    Python::attach(|py| {
+        let host = PyDict::new(py);
+        let mock = py.import("unittest.mock")?.getattr("Mock")?;
+        let report = mock.call0()?;
+        let panel = mock.call0()?;
+        host.set_item("report_error", &report)?;
+        host.set_item("_print_error_panel", &panel)?;
+        let console = PreparationDiagnostics::new(host.clone().unbind(), false);
+        let terminal = PreparationDiagnostics::new(host.unbind(), true);
+        let none = py.None();
+        let none = none.bind(py);
+        let error = py
+            .import("builtins")?
+            .call_method1("RuntimeError", ("failure",))?;
+        let interrupt = py.import("builtins")?.call_method0("KeyboardInterrupt")?;
+        console.__exit__(none, &error, none)?;
+        terminal.__exit__(none, &interrupt, none)?;
+        terminal.__exit__(none, none, none)?;
+        report.call_method0("assert_not_called")?;
+        terminal.__exit__(none, &error, none)?;
+        report.call_method1(
+            "assert_called_once_with",
+            ("scan_preparation_failed", &error),
+        )?;
+        panel.call_method0("assert_not_called")?;
+        let invalid = py
+            .import("builtins")?
+            .call_method1("ValueError", ("bad input",))?;
+        let exit = console.__exit__(none, &invalid, none).unwrap_err();
+        assert!(exit.is_instance_of::<PySystemExit>(py));
+        assert!(exit.value(py).getattr("code")?.eq(1)?);
+        panel.call_method1(
+            "assert_called_once_with",
+            ("SCAN PREPARATION FAILED", "bad input"),
         )?;
         Ok(())
     })

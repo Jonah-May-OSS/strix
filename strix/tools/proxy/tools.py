@@ -16,7 +16,7 @@ from agents import RunContextWrapper, function_tool
 from agents.tool import default_tool_timeout_error_message
 from caido_sdk_client import BaseError
 
-from strix.core.action_approvals import check_action
+from strix.core.action_approvals import check_action, disclosure_review
 from strix.runtime.caido_handle import CaidoBootstrapHandle
 from strix.tools.nullish import clean_optional
 from strix.tools.proxy import caido_api
@@ -52,18 +52,6 @@ ScopeAction = Literal["get", "list", "create", "update", "delete"]
 # is not concurrency-safe (parallel calls raise "Transport is already
 # connected"). Serialize every host-side proxy call through this lock.
 _CAIDO_CALL_LOCK = asyncio.Lock()
-
-
-def _secrets(value: str) -> set[str]:
-    """The secrets in a credential header: each cookie value, the token after a scheme."""
-    parts = (part.strip().split("=", 1)[-1].split()[-1:] for part in value.split(";"))
-    return {part[0].strip('"') for part in parts if part and len(part[0]) >= 8}
-
-
-# The check and the approver get the body whole up to this size. A longer one is cut,
-# marked, and treated as unchecked: blocked, or shown to a person who can only deny it.
-_CHECKED_BODY_CHARS = 64 * 1024
-_CREDENTIAL_HEADER_RE = re.compile(r"authorization|cookie|token|api[-_]?key|secret|session", re.I)
 
 
 async def _ctx_client(ctx: RunContextWrapper) -> Client | None:
@@ -494,31 +482,14 @@ async def repeat_request(
             body=modified["body"],
         )
         sent_headers = caido_api.parse_raw_request(raw.decode("utf-8"))["headers"]
-        body = modified["body"]
-        arguments: dict[str, Any] = {
-            "method": modified["method"].upper(),
-            "url": modified["url"],
-            "header_names": list(sent_headers),
-            "body": body[:_CHECKED_BODY_CHARS],
-            "body_truncated": len(body) > _CHECKED_BODY_CHARS,
-        }
-        # Header values stay out of the check, so it is told when the captured
-        # request's own credentials would go to a host they were not captured from.
-        captured_host = str(original.host or "").lower()
-        # A captured secret counts wherever it reappears: another header, the URL or the body.
-        sent = raw.decode("utf-8", errors="replace")
-        carried = [
-            name
-            for name, value in components["headers"].items()
-            if _CREDENTIAL_HEADER_RE.search(name)
-            and any(secret in sent for secret in _secrets(value))
-        ]
-        if carried and captured_host and str(connection.host or "").lower() != captured_host:
-            arguments["captured_credentials_sent_to_another_host"] = {
-                "headers": carried,
-                "captured_from": captured_host,
-                "sent_to": str(connection.host or "").lower(),
-            }
+        arguments = disclosure_review(
+            fields=modified,
+            header_names=sent_headers.keys(),
+            captured_headers=components["headers"],
+            captured_host=original.host,
+            destination_host=connection.host,
+            outgoing=raw,
+        )
         return connection, raw, arguments
 
     try:

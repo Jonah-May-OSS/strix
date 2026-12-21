@@ -1,4 +1,4 @@
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from typing import Any
 
 from agents.tool import FunctionTool
@@ -22,3 +22,12 @@ class LlmJudge(storage.ReviewPolicy):
 
 def separate_tool_timeout(tool: FunctionTool) -> Callable[[Any, str], Awaitable[Any]]: ...
 def guard_function_tool(tool: FunctionTool) -> FunctionTool: ...
+def disclosure_review(
+    *,
+    fields: Mapping[str, Any],
+    header_names: Iterable[str],
+    captured_headers: Mapping[str, str],
+    captured_host: str | None,
+    destination_host: str | None,
+    outgoing: bytes,
+) -> dict[str, Any]: ...

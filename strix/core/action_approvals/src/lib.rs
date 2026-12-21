@@ -9,6 +9,7 @@ use pyo3::{
 type Obj<'p> = Bound<'p, PyAny>;
 type Module<'p> = Bound<'p, PyModule>;
 type Object = Py<PyAny>;
+mod disclosure;
 
 fn api(py: Python<'_>) -> PyResult<Module<'_>> {
     py.import("strix.core.action_approvals")
@@ -302,6 +303,7 @@ fn action_approvals(m: &Module<'_>) -> PyResult<()> {
         "LlmJudge",
         base.get_type().call1(("LlmJudge", (&base,), attrs))?,
     )?;
+    disclosure::register(m)?;
     m.add_function(wrap_pyfunction!(separate_tool_timeout, m)?)?;
     m.add_function(wrap_pyfunction!(guard_function_tool, m)?)
 }

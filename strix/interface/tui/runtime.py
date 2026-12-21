@@ -14,7 +14,6 @@ from strix.interface.scan_setup import build_targets_info, prepare_run, telemetr
 from strix.interface.tui.backend import _RuntimeDisplay
 from strix.interface.tui.sidecar import binary_command
 from strix.interface.utils import read_workspace_files
-from strix.telemetry import report_error
 
 
 if TYPE_CHECKING:
@@ -51,11 +50,8 @@ class GoTuiRuntime(_RuntimeDisplay):
             candidate.target = list(self.controller.targets)
             candidate.target_list = []
             build_targets_info(candidate)
-        try:
+        with display.PreparationDiagnostics(globals(), terminal=True):
             prepare_run(candidate)
-        except Exception as exc:
-            report_error("scan_preparation_failed", exc)
-            raise
         telemetry_start(candidate)
 
         vars(self.args).update(vars(candidate))

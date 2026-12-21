@@ -122,7 +122,6 @@ fn following(group: &str, anchor: &str) -> &'static [Text] {
         ("vulns", "update") => &["retest", "retest-bulk"],
         ("repos", "remove") => &["supply-chain scan"],
         ("schedules", "get") => &["update"],
-        ("pr-reviews", "findings") => &["start"],
         ("chat", "get") => &["send"],
         ("chat", "files archive") => &[
             "credentials",
@@ -949,6 +948,17 @@ const PR_REVIEWS: &[Command] = &[
             "Include all-time impact statistics.",
         ),
     ]),
+    command("start", "POST", "/pr-reviews/start", "Start a PR review.").body(&[
+        param(
+            "provider",
+            "str",
+            "Git provider: github, gitlab, or bitbucket.",
+        )
+        .required(),
+        param("installation_id", "int", "Provider installation ID.").required(),
+        param("repository_full_name", "str", "Repository full name.").required(),
+        param("pr_number", "int", "Pull request number.").required(),
+    ]),
     command(
         "settings",
         "GET",
@@ -1163,6 +1173,28 @@ fn mixed_command_help_preserves_order_and_rejects_collisions() -> PyResult<()> {
         items.set_item("custom", 2)?;
         extra.set_item("connectors", &items)?;
         let groups = command_catalog(&cmd, &param, &extra)?;
+        let reviews = groups.get_item("pr-reviews")?.unwrap();
+        let names = reviews.cast::<PyDict>()?.keys().extract::<Vec<String>>()?;
+        assert!(names
+            .windows(3)
+            .any(|w| w == ["findings", "start", "settings"]));
+        let start = reviews.get_item("start")?;
+        assert!(start.getattr("method")?.eq("POST")?);
+        assert!(start.getattr("path")?.eq("/pr-reviews/start")?);
+        let body = start.getattr("body")?;
+        let expected = [
+            ("provider", "str"),
+            ("installation_id", "int"),
+            ("repository_full_name", "str"),
+            ("pr_number", "int"),
+        ];
+        assert_eq!(body.len()?, expected.len());
+        for (index, (name, kind)) in expected.into_iter().enumerate() {
+            let field = body.get_item(index)?;
+            assert!(field.getattr("name")?.eq(name)?);
+            assert!(field.getattr("kind")?.eq(kind)?);
+            assert!(field.getattr("required")?.is_truthy()?);
+        }
         let verbs = groups.get_item("connectors")?.unwrap();
         assert_eq!(
             verbs.cast::<PyDict>()?.keys().extract::<Vec<String>>()?,

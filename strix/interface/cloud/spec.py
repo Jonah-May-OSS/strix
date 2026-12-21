@@ -235,19 +235,6 @@ _ADDITIONAL: dict[str, dict[str, Cmd]] = {
             idempotent=True,
         ),
     },
-    "pr-reviews": {
-        "start": Cmd(
-            "POST",
-            "/pr-reviews/start",
-            "Start a PR review.",
-            body=(
-                P("provider", required=True, help="Git provider: github, gitlab, or bitbucket."),
-                P("installation_id", "int", required=True, help="Provider installation ID."),
-                P("repository_full_name", required=True, help="Repository full name."),
-                P("pr_number", "int", required=True, help="Pull request number."),
-            ),
-        ),
-    },
     "chat": {
         "start": Cmd(
             "POST",
