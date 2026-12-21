@@ -7,7 +7,9 @@ mod async_lock;
 #[path = "../../../../await_sdk.rs"]
 mod await_sdk;
 mod display;
+mod events;
 mod frames;
+mod messages;
 mod projection;
 mod protocol;
 mod status;
@@ -53,6 +55,7 @@ fn backend(m: &Module<'_>) -> PyResult<()> {
     m.add_class::<frames::DisplayFrames>()?;
     register(m, "protocol", protocol::register)?;
     register(m, "projection", projection::register)?;
+    register(m, "messages", messages::register)?;
     register(m, "live_view", |sub| {
         sub.add_function(wrap_pyfunction!(live_export, sub)?)
     })?;

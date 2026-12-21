@@ -231,6 +231,42 @@ impl RuntimeDisplay {
         slf.setattr("server", m.call_method1("TuiBackendServer", (controller,))?)
     }
 
+    // Work on a copy so failed validation leaves the visible settings intact.
+    fn _setup_candidate<'py>(slf: &Bound<'py, Self>) -> PyResult<(Obj<'py>, bool)> {
+        let py = slf.py();
+        let args = py
+            .import("copy")?
+            .call_method1("deepcopy", (slf.getattr("args")?,))?;
+        let ui = slf.getattr("controller")?;
+        for name in [
+            "scan_mode",
+            "instruction",
+            "max_budget_usd",
+            "max_turns",
+            "scope_mode",
+            "diff_base",
+        ] {
+            args.setattr(name, ui.getattr(name)?)?;
+        }
+        // Preserve the typed transcript before any diff-scope prefix.
+        let instruction = args.getattr("instruction")?;
+        args.setattr(
+            "user_instruction",
+            instruction.is_truthy()?.then_some(instruction),
+        )?;
+        let existing = PyList::empty(py);
+        for item in args.getattr("targets_info")?.try_iter()? {
+            let target = item?;
+            if let Ok(dict) = target.cast::<PyDict>() {
+                if let Some(original) = dict.get_item("original")? {
+                    if original.is_truthy()? {
+                        existing.append(original.str()?)?;
+                    }
+                }
+            }
+        }
+        Ok((args, ui.getattr("targets")?.ne(existing)?))
+    }
     fn init_run_state(slf: &Bound<'_, Self>) -> PyResult<()> {
         let py = slf.py();
         let display = runtime(py)?.getattr("display")?;

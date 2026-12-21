@@ -1,5 +1,7 @@
 //! Only explicitly selected display fields may cross the projection boundary.
+use super::events::{Event, Object, UiCall};
 use super::*;
+use pyo3::exceptions::PyRuntimeError;
 use pyo3::types::{PySet, PySlice, PyTuple};
 
 pub(super) fn projection_module(py: Python<'_>) -> PyResult<Module<'_>> {
@@ -185,6 +187,86 @@ fn viewer_result<'p>(target: &Obj<'p>, op: &Obj<'p>) -> PyResult<Obj<'p>> {
 
 #[pymethods]
 impl DisplayState {
+    fn handle(slf: Py<Self>, command: String, payload: Object) -> UiCall {
+        UiCall::new(slf, Event::Handle(command), Some(payload))
+    }
+    fn _verify_model(slf: Py<Self>) -> UiCall {
+        UiCall::new(slf, Event::Callback { verification: true }, None)
+    }
+    fn _begin_scan(slf: Py<Self>) -> UiCall {
+        UiCall::new(
+            slf,
+            Event::Callback {
+                verification: false,
+            },
+            None,
+        )
+    }
+    fn _start(slf: Py<Self>, payload: Object) -> UiCall {
+        UiCall::new(slf, Event::Start, Some(payload))
+    }
+    fn _confirm_mount(slf: Py<Self>, payload: Object) -> UiCall {
+        UiCall::new(slf, Event::Confirm, Some(payload))
+    }
+
+    async fn _send_message(slf: Py<Self>, payload: Object) -> PyResult<Object> {
+        let (id, operation) = Python::attach(|py| -> PyResult<_> {
+            let owner = slf.bind(py);
+            let id = owner.call_method1("_required_string", (payload.bind(py), "agent_id"))?;
+            let text = owner.call_method1("_required_string", (payload.bind(py), "message"))?;
+            let coordinator = owner.getattr("coordinator")?;
+            if coordinator.is_none() {
+                return Err(PyRuntimeError::new_err("Agent coordinator is unavailable"));
+            }
+            let target = owner.getattr("scan_loop")?;
+            if target.is_none() || target.call_method0("is_closed")?.is_truthy()? {
+                return Err(PyRuntimeError::new_err("Scan loop is not ready"));
+            }
+            owner
+                .getattr("live_view")?
+                .call_method1("record_user_message", (&id, &text))?;
+            let aio = py.import("asyncio")?;
+            let task = messages::submit(&coordinator, &id, &text)?;
+            let op = if target.is(aio.call_method0("get_running_loop")?) {
+                task
+            } else {
+                let future = aio.call_method1("run_coroutine_threadsafe", (task, target))?;
+                aio.call_method1("wrap_future", (future,))?
+            };
+            Ok((id.unbind(), op.unbind()))
+        })?;
+        let delivered = await_sdk::wait(operation).await?;
+        Python::attach(|py| {
+            if !delivered.bind(py).is_truthy()? {
+                return Err(PyRuntimeError::new_err("Message could not be delivered"));
+            }
+            let attrs = kw!(py,"status"=>"waiting","error_message"=>py.None());
+            slf.bind(py)
+                .getattr("live_view")?
+                .call_method("upsert_agent", (id,), Some(&attrs))?;
+            Ok(kw!(py,"sent"=>true).into_any().unbind())
+        })
+    }
+
+    fn _viewer_message(
+        slf: &Bound<'_, Self>,
+        agent_id: &Obj<'_>,
+        message: &Obj<'_>,
+    ) -> PyResult<bool> {
+        let py = slf.py();
+        let opts = kw!(py,"coordinator"=>slf.getattr("coordinator")?,"loop"=>slf.getattr("scan_loop")?,
+            "live_view"=>slf.getattr("live_view")?,"target_agent_id"=>agent_id,"message"=>message,
+            "notify_changed"=>slf.getattr("notify_changed")?,"wait_for_delivery"=>true);
+        py.import("strix.interface.tui.backend.messages")?
+            .call_method("send_user_message_to_agent", (), Some(&opts))?
+            .extract()
+    }
+
+    async fn _open_viewer(slf: Py<Self>, _payload: Object) -> PyResult<Object> {
+        Python::attach(|py| {
+            slf.call_method1(py, "_show_report", (slf.getattr(py, "_viewer_message")?,))
+        })
+    }
     #[pyo3(signature=(*,verification=false))]
     fn _setup_activity(slf: Py<Self>, verification: bool) -> SetupActivity {
         SetupActivity {

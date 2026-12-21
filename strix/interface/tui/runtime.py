@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import sys
-from copy import deepcopy
 from typing import TYPE_CHECKING
 
 from strix.config import load_settings, persist_current
@@ -89,22 +88,7 @@ class GoTuiRuntime(_RuntimeDisplay):
         return None
 
     async def start_from_setup(self) -> None:
-        candidate = deepcopy(self.args)
-        candidate.scan_mode = self.controller.scan_mode
-        candidate.instruction = self.controller.instruction
-        # Held apart from instruction, which prepare_run prefixes with the
-        # diff-scope preamble, so the transcript can show what was typed.
-        candidate.user_instruction = self.controller.instruction or None
-        candidate.max_budget_usd = self.controller.max_budget_usd
-        candidate.max_turns = self.controller.max_turns
-        candidate.scope_mode = self.controller.scope_mode
-        candidate.diff_base = self.controller.diff_base
-        existing_targets = [
-            str(target["original"])
-            for target in candidate.targets_info
-            if isinstance(target, dict) and target.get("original")
-        ]
-        targets_changed = self.controller.targets != existing_targets
+        candidate, targets_changed = self._setup_candidate()
         persist_current()
         # A confirmed target-less launch mounts the working directory for the
         # agent to work in, without making it a scan target.
