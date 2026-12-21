@@ -1,80 +1,52 @@
-import atexit  # noqa: F401 - native report callbacks
+import atexit as atexit  # noqa: PLC0414 - explicit public hook
 import logging
-import signal  # noqa: F401 - native report callbacks
+import signal as signal  # noqa: PLC0414 - explicit public hook
 from typing import Any
 
-from rich.console import Console
-from rich.live import Live  # noqa: F401 - native live status
-
-from strix.config import load_settings
+from strix.config import load_settings  # noqa: F401 - native settings validation
 from strix.config.settings import DEFAULT_MAX_TURNS
 from strix.core.agents import AgentCoordinator
 from strix.core.runner import run_strix_scan
 from strix.interface.display import (
+    ReportOutput,
+    _bind_headless,
     _LiveStatus,
-    display_finding,  # noqa: F401 - native report callback
-    display_startup,
+    _resolve_sandbox_image,
     finish_refresh,
     log_run_start,
-    open_report,
-    print_summary,
-    report_config,
-    summary_panel,  # noqa: F401 - native report callback
+    open_cli_report,
 )
-from strix.report.state import (  # noqa: F401 - native report callbacks
-    ReportState,
-    set_global_report_state,
-)
+from strix.interface.utils import read_workspace_files
 from strix.runtime import session_manager  # noqa: F401 - native refresh cleanup
 
-from .utils import read_workspace_files
 
-
+_bind_headless(globals())
 logger = logging.getLogger(__name__)
 
 
-def _resolve_sandbox_image() -> str:
-    image = load_settings().runtime.image
-    if not image:
-        raise RuntimeError(
-            "strix_image is not configured. Set it in ~/.strix/cli-config.json.",
-        )
-    return image
-
-
 async def run_cli(args: Any) -> None:
-    console = Console()
-
-    display_startup(console, args)
-
-    scan_config = report_config(args)
-    report_state = open_report(console, args.run_name, scan_config)
-
+    console, scan_config, report_state = open_cli_report(args)
     coordinator = AgentCoordinator()
     status = _LiveStatus(args)
 
-    try:
-        with status.live(console, coordinator, report_state) as live:
-            updates = status.start_refresh(coordinator, report_state, console, live)
-            try:
-                log_run_start(args, scan_config)
-                await run_strix_scan(
-                    scan_config=scan_config,
-                    scan_id=args.run_name,
-                    image=_resolve_sandbox_image(),
-                    local_sources=getattr(args, "local_sources", None) or [],
-                    extra_files=read_workspace_files(getattr(args, "workspace_files", None)),
-                    interactive=bool(getattr(args, "interactive", False)),
-                    max_budget_usd=getattr(args, "max_budget_usd", None),
-                    max_turns=getattr(args, "max_turns", DEFAULT_MAX_TURNS),
-                    status_sink=status.note_phase,
-                    coordinator=coordinator,
-                )
-            finally:
-                await finish_refresh(updates, args.run_name)
-
-    except Exception as e:
-        console.print(f"[bold red]Error during penetration test:[/] {e}")
-        raise
-
-    print_summary(console, report_state)
+    with (
+        ReportOutput(console, report_state),
+        status.live(console, coordinator, report_state) as live,
+    ):
+        updates = status.start_refresh(coordinator, report_state, console, live)
+        try:
+            log_run_start(args, scan_config)
+            await run_strix_scan(
+                scan_config=scan_config,
+                scan_id=args.run_name,
+                image=_resolve_sandbox_image(),
+                local_sources=getattr(args, "local_sources", None) or [],
+                extra_files=read_workspace_files(getattr(args, "workspace_files", None)),
+                interactive=bool(getattr(args, "interactive", False)),
+                max_budget_usd=getattr(args, "max_budget_usd", None),
+                max_turns=getattr(args, "max_turns", DEFAULT_MAX_TURNS),
+                status_sink=status.note_phase,
+                coordinator=coordinator,
+            )
+        finally:
+            await finish_refresh(updates, args.run_name)

@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import time
 from typing import TYPE_CHECKING, Any
-from uuid import uuid4  # noqa: F401 - native idempotency key factory
 
 from rich.console import Console
 
@@ -16,7 +15,6 @@ import strix.interface.cloud.http as http  # noqa: PLR0402
 from strix.interface import cloud_policy, display
 from strix.interface.cloud import arguments
 from strix.interface.cloud.billing import run_topup
-from strix.interface.cloud.render import emit, json_mode  # noqa: F401 - native rendering
 from strix.interface.cloud.source_scan import LocalSourceScan
 
 
@@ -28,17 +26,10 @@ if TYPE_CHECKING:
     from strix.interface.cloud.spec import Cmd
 
 
-_wait_status_error = cloud_policy._wait_status_error
-_wait = cloud_policy._wait
-_poll = cloud_policy._poll
-_validated_operation_result = cloud_policy._validated_operation_result
+display._bind_cloud_console(globals())
 _created_id = cloud_policy._created_id
-_interrupted_scan_launch_error = cloud_policy._interrupted_scan_launch_error
-_ambiguous_scan_launch_error = cloud_policy._ambiguous_scan_launch_error
 _emit_error = display._emit_error
-_emit_interrupted = display._emit_interrupted
-
-
+_validated_operation_result = cloud_policy._validated_operation_result
 _build_parser = arguments.build_parser
 
 _WAIT_POLL_S = 15
@@ -46,37 +37,19 @@ _DEFAULT_WAIT_TIMEOUT_S = 4 * 60 * 60
 _IDEMPOTENCY_RETRY_DELAYS_S = (0.25, 1.0)
 _resolve_idempotency_key = cloud_policy._resolve_idempotency_key
 _idempotency_response_is_retryable = cloud_policy._idempotency_response_is_retryable
-_scan_rejection_is_definitive = cloud_policy._scan_rejection_is_definitive
 
 
-_dest = display._dest
 _collect = arguments.collect
 _validate_body = arguments.validate_body
 resolve = arguments.resolve
 
 
-_audit_export_format = cloud_policy._audit_export_format
-_one_time_secret_warning = cloud_policy._one_time_secret_warning
-_uses_raw_binary_stdout = cloud_policy._uses_raw_binary_stdout
-_argv_uses_raw_binary_stdout = cloud_policy._argv_uses_raw_binary_stdout
-_handoff_link = cloud_policy._handoff_link
-_load_data = cloud_policy._load_data
-_merge_extra_body = cloud_policy._merge_extra_body
-_emit_binary = cloud_policy._emit_binary
-_write_binary_file = cloud_policy._write_binary_file
-
-
 def run(group: str, verb_label: str, cmd: Cmd, argv: list[str]) -> int:
     console = Console()
-    parser = _build_parser(group, verb_label, cmd)
-    args = display.parse_cloud_args(console, parser, cmd, argv)
-    if isinstance(args, int):
-        return args
-
-    path = arguments.format_path(cmd, args)
-    as_json = json_mode(flag=bool(getattr(args, "json", False)))
-    raw_binary_stdout = _uses_raw_binary_stdout(cmd, args)
-    token = getattr(args, "token", None)
+    parsed = display.cloud_console_options(console, group, verb_label, cmd, argv)
+    if isinstance(parsed, int):
+        return parsed
+    args, path, as_json, raw_binary_stdout, token = parsed
     try:
         http.configure(
             base_url=getattr(args, "app_url", None),

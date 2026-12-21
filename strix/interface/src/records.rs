@@ -299,6 +299,7 @@ fn check_model_startup(cli: &Obj<'_>) -> PyResult<()> {
 }
 pub(super) fn register(m: &Module<'_>) -> PyResult<()> {
     m.add_class::<ReportLifetime>()?;
+    m.add_class::<ReportOutput>()?;
     m.add_function(wrap_pyfunction!(check_model_startup, m)?)?;
     export!(
         m,
@@ -308,6 +309,8 @@ pub(super) fn register(m: &Module<'_>) -> PyResult<()> {
         finish_report,
         show_results,
         report_config,
+        open_cli_report,
+        _resolve_sandbox_image,
         open_report,
         print_summary,
         finish_refresh,
@@ -347,6 +350,70 @@ fn interrupted(state: &Obj<'_>, _signum: &Obj<'_>, _frame: &Obj<'_>) -> PyResult
         Some(&kw!(state.py(),"status"=>"interrupted")),
     )?;
     Err(PySystemExit::new_err(1))
+}
+
+/// Rich must finish restoring the terminal before either the summary or the
+/// failure message is printed. Never consume exceptions or cancellation.
+#[pyclass(module = "strix.interface.display", frozen)]
+struct ReportOutput {
+    console: Py<PyAny>,
+    state: Py<PyAny>,
+}
+
+#[pymethods]
+impl ReportOutput {
+    #[new]
+    fn new(console: Py<PyAny>, state: Py<PyAny>) -> Self {
+        Self { console, state }
+    }
+    fn __enter__(&self) {}
+    fn __exit__(&self, _kind: &Obj<'_>, error: &Obj<'_>, _trace: &Obj<'_>) -> PyResult<()> {
+        let py = error.py();
+        let console = self.console.bind(py);
+        if error.is_none() {
+            py.import("strix.interface.cli")?
+                .call_method1("print_summary", (console, self.state.bind(py)))?;
+        } else if error.is_instance_of::<PyException>() {
+            console.call_method1(
+                "print",
+                (format!(
+                    "[bold red]Error during penetration test:[/] {}",
+                    error.str()?
+                ),),
+            )?;
+        }
+        Ok(())
+    }
+}
+
+#[pyfunction]
+fn _resolve_sandbox_image(py: Python<'_>) -> PyResult<Obj<'_>> {
+    let image = py
+        .import("strix.interface.cli")?
+        .call_method0("load_settings")?
+        .getattr("runtime")?
+        .getattr("image")?;
+    if !image.is_truthy()? {
+        return Err(pyo3::exceptions::PyRuntimeError::new_err(
+            "strix_image is not configured. Set it in ~/.strix/cli-config.json.",
+        ));
+    }
+    Ok(image)
+}
+
+/// The startup banner and the on-disk report use the same console. Keep
+/// callback lookup on the host so embedded applications can supply a sink.
+#[pyfunction]
+fn open_cli_report<'p>(args: &Obj<'p>) -> PyResult<(Obj<'p>, Obj<'p>, Obj<'p>)> {
+    let cli = args.py().import("strix.interface.cli")?;
+    let console = cli.call_method0("Console")?;
+    cli.call_method1("display_startup", (&console, args))?;
+    let config = cli.call_method1("report_config", (args,))?;
+    let state = cli.call_method1(
+        "open_report",
+        (&console, args.getattr("run_name")?, &config),
+    )?;
+    Ok((console, config, state))
 }
 
 #[pyfunction(pass_module)]
@@ -557,6 +624,29 @@ fn report_config_preserves_defaults_and_isolates_private_fields() -> PyResult<()
         assert!(get(&tui, "workspace_mount")?.eq("private")?);
         assert!(get(&tui, "resume_instruction")?.eq("next")?);
         assert!(!get(&tui, "non_interactive")?.is_truthy()?);
+        Ok(())
+    })
+}
+
+#[test]
+fn headless_reporting_prints_only_ordinary_errors() -> PyResult<()> {
+    Python::attach(|py| {
+        let console = py.import("unittest.mock")?.call_method0("Mock")?;
+        let output = ReportOutput::new(console.clone().unbind(), py.None());
+        let cancel = py.import("asyncio")?.call_method0("CancelledError")?;
+        let trace = py.None().into_bound(py);
+        output.__exit__(cancel.get_type().as_any(), &cancel, &trace)?;
+        console
+            .getattr("print")?
+            .call_method0("assert_not_called")?;
+        let err = py
+            .import("builtins")?
+            .call_method1("ValueError", ("fixture",))?;
+        output.__exit__(err.get_type().as_any(), &err, &trace)?;
+        console.getattr("print")?.call_method1(
+            "assert_called_once_with",
+            ("[bold red]Error during penetration test:[/] fixture",),
+        )?;
         Ok(())
     })
 }

@@ -183,6 +183,37 @@ fn payment_required_error<'p>(py: Python<'p>, data: &Obj<'p>, detail: &str) -> P
     )
 }
 
+/// Parse without touching the transport. Preserve integer exits (including
+/// zero for help) and decide where diagnostics go before output begins.
+#[pyfunction]
+fn cloud_console_options<'p>(
+    console: &Obj<'p>,
+    group: &str,
+    verb_label: &str,
+    cmd: &Obj<'p>,
+    argv: &Bound<'p, PyList>,
+) -> PyResult<Obj<'p>> {
+    let py = console.py();
+    let runner = py.import("strix.interface.cloud.runner")?;
+    let parser = runner.call_method1("_build_parser", (group, verb_label, cmd))?;
+    let args = runner
+        .getattr("display")?
+        .call_method1("parse_cloud_args", (console, parser, cmd, argv))?;
+    if args.is_instance_of::<pyo3::types::PyInt>() {
+        return Ok(args);
+    }
+    let path = runner
+        .getattr("arguments")?
+        .call_method1("format_path", (cmd, &args))?;
+    let flag = attr(&args, "json")?.is_truthy()?;
+    let json = runner.call_method("json_mode", (), Some(&kw!(py,"flag"=>flag)))?;
+    let binary = runner.call_method1("_uses_raw_binary_stdout", (cmd, &args))?;
+    let token = attr(&args, "token")?;
+    Ok((args, path, json, binary, token)
+        .into_pyobject(py)?
+        .into_any())
+}
+
 /// During parsing, diagnostics must not corrupt redirected file bytes.
 /// Determine the stream from raw arguments until argparse returns a namespace.
 #[pyfunction]
@@ -242,6 +273,7 @@ pub fn register(m: &Module<'_>) -> PyResult<()> {
         _format_mib,
         _format_bytes,
         command_failure,
+        cloud_console_options,
         parse_cloud_args,
         _print_usage,
         _print_usage_json,

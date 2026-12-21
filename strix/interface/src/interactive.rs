@@ -14,6 +14,12 @@ pyo3::create_exception!(
     PyRuntimeError
 );
 pyo3::create_exception!(interactive, InteractiveInterfaceExitedError, PyRuntimeError);
+pyo3::create_exception!(
+    interactive,
+    GoTuiPreActivationError,
+    PyRuntimeError,
+    "A sidecar failure raised before the Go TUI activates."
+);
 
 fn translate(py: Python<'_>, err: PyErr, setup: &Py<PyAny>, exited: &Py<PyAny>) -> PyResult<()> {
     let mapped = if err.is_instance(py, setup.bind(py)) {
@@ -85,6 +91,11 @@ pub(super) fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
         ty.setattr("__module__", name)?;
         module.add(key, ty)?;
     }
+    let failure = py.get_type::<GoTuiPreActivationError>();
+    failure.setattr("__module__", "strix.interface.tui.runtime")?;
+    module.add("GoTuiPreActivationError", failure)?;
+    // A cold Go build may need to download the toolchain before handshaking.
+    module.add("_GO_RUN_HANDSHAKE_TIMEOUT", 300.0)?;
     module.add_function(wrap_pyfunction!(run_tui, &module)?)?;
     module.add(
         "__all__",
