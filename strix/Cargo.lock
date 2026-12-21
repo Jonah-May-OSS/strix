@@ -676,6 +676,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "strix-skills"
+version = "0.1.0"
+dependencies = [
+ "pyo3",
+ "pyo3-build-config",
+]
+
+[[package]]
 name = "strix-source-scan"
 version = "0.1.0"
 dependencies = [
@@ -740,6 +748,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "strix-threat-model"
+version = "0.1.0"
+dependencies = [
+ "pyo3",
+ "pyo3-build-config",
+]
+
+[[package]]
 name = "strix-todo"
 version = "0.1.0"
 dependencies = [
@@ -792,6 +808,7 @@ dependencies = [
 name = "strix-wait-for-user"
 version = "0.1.0"
 dependencies = [
+ "futures-channel",
  "pyo3",
  "pyo3-build-config",
 ]

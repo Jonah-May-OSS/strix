@@ -18,6 +18,7 @@ mod async_lock;
 #[path = "../../await_sdk.rs"]
 mod await_sdk;
 mod budget_state;
+mod document_keys;
 mod documents;
 mod images;
 mod inventory;
@@ -195,6 +196,7 @@ fn storage(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(budget_state::enforce_budget_stop, m)?)?;
     m.add_function(wrap_pyfunction!(approval_judge::judge_approval, m)?)?;
     m.add_function(wrap_pyfunction!(approval_judge::evaluate_approval, m)?)?;
+    document_keys::register(m)?;
     m.add_function(wrap_pyfunction!(documents::validate_document, m)?)?;
     m.add_function(wrap_pyfunction!(review_lifecycle::review_context, m)?)?;
     m.add_function(wrap_pyfunction!(review_lifecycle::check_action, m)?)?;

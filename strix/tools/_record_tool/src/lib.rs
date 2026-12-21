@@ -41,13 +41,13 @@ impl Handler {
     }
 }
 
-#[pyfunction(signature=(name,doc,fields,dispatch,*,timeout=30,strict=true))]
+#[pyfunction(signature=(name,doc,fields,dispatch,*,timeout=Some(30),strict=true))]
 fn record_tool<'p>(
     name: &str,
     doc: &str,
     fields: &Bound<'p, PyList>,
     dispatch: &Obj<'p>,
-    timeout: u32,
+    timeout: Option<u32>,
     strict: bool,
 ) -> PyResult<Obj<'p>> {
     let py = fields.py();

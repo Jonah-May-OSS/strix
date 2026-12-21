@@ -17,6 +17,44 @@ pub(super) struct RecordMirror {
 }
 
 impl RecordMirror {
+    fn edit_document<'p>(
+        &self,
+        py: Python<'p>,
+        target: Option<&str>,
+        content: Option<&str>,
+        author: Option<&str>,
+        scope: Option<Vec<String>>,
+        amend: bool,
+    ) -> PyResult<Dict<'p>> {
+        let (resolved, error) = document_keys::_resolve_target(py, target, scope)?;
+        let Some(value) = resolved else {
+            return documents::failure(py, error);
+        };
+        let (body, problem) = documents::validate_document(content.unwrap_or_default(), amend);
+        if problem.is_some() {
+            return documents::failure(py, problem);
+        }
+        let key = document_keys::_target_identity(py, &value)?;
+        let result = documents::success(py, &key)?;
+        if amend {
+            let (count, error) = self.append_amendment(py, &key, &body, author)?;
+            if error.is_some() {
+                return documents::failure(py, error);
+            }
+            result.set_item("amendment_count", count)?;
+            result.set_item("message", documents::AMENDED)?;
+        } else {
+            let folded = self.replace_document(py, &key, &body, author)?;
+            result.set_item("amendments_cleared", folded)?;
+            let mut message = String::from(documents::SAVED);
+            if folded > 0 {
+                message.push_str(&format!(" This replaced a model carrying {folded} amendment(s), which are now cleared - make sure what they said survives in the text you just wrote."));
+            }
+            result.set_item("message", message)?;
+        }
+        Ok(result)
+    }
+
     fn locked<'p, T>(
         &self,
         py: Python<'p>,
@@ -124,6 +162,57 @@ impl RecordMirror {
                 )
             }
         })
+    }
+
+    #[pyo3(signature=(target,scan_targets=None))]
+    fn lookup_document<'p>(
+        &self,
+        py: Python<'p>,
+        target: Option<&str>,
+        scan_targets: Option<Vec<String>>,
+    ) -> PyResult<Dict<'p>> {
+        let (resolved, error) = document_keys::_resolve_target(py, target, scan_targets)?;
+        let Some(value) = resolved else {
+            return documents::failure(py, error);
+        };
+        let key = document_keys::_target_identity(py, &value)?;
+        let doc = self.read_document(py, &key)?;
+        let result = documents::success(py, &key)?;
+        result.set_item("found", doc.is_some())?;
+        if let Some((content, changes)) = doc {
+            result.set_item("content", content)?;
+            if !changes.is_empty() {
+                result.set_item("amendments", changes)?;
+                result.set_item("amendments_note", documents::AMENDMENTS_NOTE)?;
+            }
+        } else {
+            result.set_item("message", documents::NOT_FOUND)?;
+        }
+        Ok(result)
+    }
+
+    #[pyo3(signature=(target,content,agent_name,scan_targets=None))]
+    fn save_document<'p>(
+        &self,
+        py: Python<'p>,
+        target: Option<&str>,
+        content: Option<&str>,
+        agent_name: Option<&str>,
+        scan_targets: Option<Vec<String>>,
+    ) -> PyResult<Dict<'p>> {
+        self.edit_document(py, target, content, agent_name, scan_targets, false)
+    }
+
+    #[pyo3(signature=(target,addendum,agent_name,scan_targets=None))]
+    fn amend_document<'p>(
+        &self,
+        py: Python<'p>,
+        target: Option<&str>,
+        addendum: Option<&str>,
+        agent_name: Option<&str>,
+        scan_targets: Option<Vec<String>>,
+    ) -> PyResult<Dict<'p>> {
+        self.edit_document(py, target, addendum, agent_name, scan_targets, true)
     }
 
     fn read_document<'p>(
