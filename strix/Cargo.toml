@@ -74,6 +74,7 @@ members = [
     "utils/resource_paths",
     "utils/local_policy",
     "config/codex",
+    "config/models",
     "config/loader",
     "config",
 ]

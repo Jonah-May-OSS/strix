@@ -341,7 +341,6 @@ ignore = [
 "strix/core/execution.py" = ["PLC0415"]
 "strix/llm/compaction.py" = ["PLC0415"]
 "strix/llm/context_budget.py" = ["PLC0415"]
-"strix/config/models.py" = ["PLC0415"]
 # Interface utility branches per scope-mode / target-type combination;
 # splitting would obscure the decision tree without simplifying it.
 "strix/interface/utils.py" = ["PLR0912", "BLE001", "PLC0415"]

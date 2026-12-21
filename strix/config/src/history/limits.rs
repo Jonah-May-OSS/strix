@@ -81,8 +81,8 @@ struct ResponseLimits {
 }
 
 // Both SDK entry points must apply identical history repair and limits.
-// The Python coroutine and async generator keep provider context variables,
-// cancellation and early generator finalization on the consuming task.
+// The model adapter polls the provider on the consuming task so context
+// variables and cancellation stay with the original SDK request.
 #[pymethods]
 impl ResponseLimits {
     #[allow(clippy::too_many_arguments)]

@@ -151,6 +151,8 @@ hiddenimports = [
     'strix.core.sessions',
     'strix.report',
     'strix.config.models',
+    'agents.models.openai_responses',
+    'agents.model_settings',
     'agents.retry',
     'agents.run_internal.model_retry',
     'litellm.exceptions',
