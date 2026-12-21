@@ -12,6 +12,7 @@ from strix.storage import (
     session_write_lock as session_write_lock,
 )
 
+def workspace_file_lines(scan_config: dict[str, Any]) -> list[str]: ...
 async def seed_initial_input(session: Session, initial_input: Any) -> bool: ...
 async def replace_session_items(
     session: Session, new_items: list[Any], *, expected_len: int | None = None

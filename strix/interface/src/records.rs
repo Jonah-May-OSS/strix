@@ -307,6 +307,7 @@ pub(super) fn register(m: &Module<'_>) -> PyResult<()> {
         _persist_run_record,
         finish_report,
         show_results,
+        report_config,
         open_report,
         print_summary,
         finish_refresh,
@@ -448,4 +449,114 @@ fn print_summary(console: &Obj<'_>, state: &Obj<'_>) -> PyResult<()> {
         console.call_method0("print")?;
     }
     Ok(())
+}
+
+/// Keep unrelated settings out of reports. Only the TUI includes the
+/// separately confirmed working directory.
+#[pyfunction(signature=(args, *, tui=false))]
+fn report_config<'p>(args: &Obj<'p>, tui: bool) -> PyResult<Map<'p>> {
+    let py = args.py();
+    let name = args.getattr("run_name")?;
+    let fields = kw!(py,"scan_id"=>&name, "targets"=>args.getattr("targets_info")?);
+    let read = |key: &str| {
+        if tui {
+            args.getattr(key)
+        } else {
+            attr(args, key)
+        }
+    };
+    let default = |key: &str, value: Obj<'p>| {
+        if tui {
+            args.getattr(key)
+        } else {
+            py.import("builtins")?
+                .call_method1("getattr", (args, key, value))
+        }
+    };
+    let string = |key: &str, value: Obj<'p>| -> PyResult<()> {
+        if value.is_truthy()? {
+            fields.set_item(key, value)
+        } else {
+            fields.set_item(key, "")
+        }
+    };
+    string("user_instructions", args.getattr("instruction")?)?;
+    fields.set_item("run_name", name)?;
+    fields.set_item(
+        "diff_scope",
+        default("diff_scope", kw!(py,"active"=>false).into_any())?,
+    )?;
+    fields.set_item(
+        "scan_mode",
+        default("scan_mode", PyString::new(py, "deep").into_any())?,
+    )?;
+    fields.set_item(
+        "non_interactive",
+        !tui && attr(args, "non_interactive")?.is_truthy()?,
+    )?;
+    for (key, value) in [
+        ("local_sources", read("local_sources")?),
+        ("workspace_files", attr(args, "workspace_files")?),
+    ] {
+        if value.is_truthy()? {
+            fields.set_item(key, value)?
+        } else {
+            fields.set_item(key, PyList::empty(py))?
+        }
+    }
+    fields.set_item(
+        "scope_mode",
+        default("scope_mode", PyString::new(py, "auto").into_any())?,
+    )?;
+    let skills = attr(args, "skills")?;
+    fields.set_item(
+        "skills",
+        if skills.is_truthy()? {
+            py.get_type::<PyList>().call1((skills,))?
+        } else {
+            PyList::empty(py).into_any()
+        },
+    )?;
+    fields.set_item("diff_base", read("diff_base")?)?;
+    string("resume_instruction", read("user_explicit_instruction")?)?;
+    if tui {
+        for key in ["workspace_mount", "workspace_subdir"] {
+            string(key, attr(args, key)?)?;
+        }
+    }
+    Ok(fields)
+}
+
+#[test]
+fn report_config_preserves_defaults_and_isolates_private_fields() -> PyResult<()> {
+    Python::attach(|py| {
+        let args = py.import("argparse")?.call_method0("Namespace")?;
+        args.setattr("run_name", "demo")?;
+        args.setattr("targets_info", PyList::empty(py))?;
+        args.setattr("instruction", py.None())?;
+        args.setattr("skills", PyList::new(py, ["one"])?)?;
+        args.setattr("workspace_mount", "private")?;
+        args.setattr("api_key", "secret")?;
+        let fields = report_config(&args, false)?;
+        assert_eq!(fields.len(), 13);
+        assert!(!fields.contains("api_key")? && !fields.contains("workspace_mount")?);
+        assert!(get(&fields, "scan_mode")?.eq("deep")?);
+        assert!(!get(&fields, "skills")?.is(args.getattr("skills")?));
+        for key in [
+            "diff_scope",
+            "scan_mode",
+            "scope_mode",
+            "local_sources",
+            "diff_base",
+        ] {
+            args.setattr(key, get(&fields, key)?)?;
+        }
+        args.setattr("user_explicit_instruction", "next")?;
+        args.setattr("non_interactive", true)?;
+        let tui = report_config(&args, true)?;
+        assert!(get(&tui, "workspace_mount")?.eq("private")?);
+        assert!(get(&tui, "resume_instruction")?.eq("next")?);
+        assert!(!get(&tui, "non_interactive")?.is_truthy()?);
+        Ok(())
+    })
 }

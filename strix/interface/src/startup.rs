@@ -163,6 +163,7 @@ pub(super) fn register(m: &Module<'_>) -> PyResult<()> {
         wants_resume_picker,
         parse_startup,
         add_version_options,
+        cli_parser,
         add_output_options,
         add_budget_options,
         validate_catalog_options,
@@ -442,4 +443,213 @@ fn validate_output_options(parser: &Obj<'_>, args: &Obj<'_>) -> PyResult<()> {
         )?;
     }
     Ok(())
+}
+
+// Keep optional argument metadata together. argparse still owns formatting,
+// localization, error handling, and the order of entries in --help.
+#[pyfunction]
+fn cli_parser(py: Python<'_>) -> PyResult<Obj<'_>> {
+    let cli = py.import("strix.interface.cli_args")?;
+    let argparse = py.import("argparse")?;
+    let schema = PyDict::new(py);
+    schema.set_item(
+        "description",
+        "Strix Multi-Agent Cybersecurity Penetration Testing Tool",
+    )?;
+    schema.set_item(
+        "formatter_class",
+        argparse.getattr("RawDescriptionHelpFormatter")?,
+    )?;
+    schema.set_item(
+        "epilog",
+        r#"
+Examples:
+  # Web application penetration test
+  strix --target https://example.com
+
+  # GitHub repository analysis
+  strix --target https://github.com/user/repo
+  strix --target git@github.com:user/repo.git
+
+  # Local code analysis
+  strix --target ./my-project
+
+  # API spec test (OpenAPI/Swagger file or Postman collection export)
+  strix --target ./openapi.yaml --target https://api.example.com
+  strix --target ./collection.postman_collection.json
+
+  # Postman collection pulled live by id (needs POSTMAN_API_KEY); optional environment
+  strix --target postman://<collection-uuid> --target https://api.example.com
+  strix --target "postman://<collection-uuid>?env=<environment-uuid>"
+
+  # Domain penetration test
+  strix --target example.com
+
+  # IP address penetration test
+  strix --target 192.168.1.42
+
+  # Multiple targets (e.g., white-box testing with source and deployed app)
+  strix --target https://github.com/user/repo --target https://example.com
+  strix --target ./my-project --target https://staging.example.com --target https://prod.example.com
+
+  # Targets from a file, one target per non-empty, non-comment line
+  strix --target-list ./targets.txt
+
+  # Custom instructions (inline)
+  strix --target example.com --instruction "Focus on authentication vulnerabilities"
+
+  # Custom instructions (from file)
+  strix --target example.com --instruction-file ./instructions.txt
+  strix --target https://app.com --instruction-file /path/to/detailed_instructions.md
+
+  # Extra files placed in the sandbox workspace
+  strix --target ./my-project --workspace-file ./wordlist.txt
+  strix --target https://app.com --workspace-file ./openapi.yaml:specs/openapi.yaml
+
+Strix Cloud:
+  strix cloud login
+  strix cloud scans start --source . --yes --wait
+  strix cloud                      # list every cloud resource
+
+  Run a pentest in Strix Cloud     https://app.strix.ai
+  Try Strix Enterprise             https://strix.ai/demo
+        "#,
+    )?;
+    let parser = argparse.call_method("ArgumentParser", (), Some(&schema))?;
+    add_version_options(&parser)?;
+    let options = PyDict::new(py);
+    options.set_item("type", py.get_type::<PyString>())?;
+    options.set_item("action", "append")?;
+    options.set_item(
+        "help",
+        concat!(
+            "Target to test: URL, repository, local directory path, domain name, IP address, an API ",
+            "spec file (OpenAPI/Swagger .json/.yaml or a Postman collection export), or a Postman ",
+            "collection by id (postman://<collection-uuid>[?env=<environment-uuid>], needs ",
+            "POSTMAN_API_KEY). Local directories are mounted into the sandbox writable. Can be ",
+            "specified multiple times for multi-target scans. Fresh runs require --target or ",
+            "--target-list."
+        ),
+    )?;
+    parser.call_method("add_argument", ("-t", "--target"), Some(&options))?;
+    let options = PyDict::new(py);
+    options.set_item("type", py.get_type::<PyString>())?;
+    options.set_item("action", "append")?;
+    options.set_item("metavar", "PATH")?;
+    options.set_item(
+        "help",
+        concat!(
+            "Path to a file containing targets, one per non-empty, non-comment line. Can be specified",
+            " multiple times and combined with --target."
+        ),
+    )?;
+    parser.call_method("add_argument", ("--target-list",), Some(&options))?;
+    let options = PyDict::new(py);
+    options.set_item("type", py.get_type::<PyString>())?;
+    options.set_item(
+        "help",
+        concat!(
+            "Custom instructions for the penetration test. This can be specific vulnerability types ",
+            "to focus on (e.g., 'Focus on IDOR and XSS'), testing approaches (e.g., 'Perform thorough",
+            " authentication testing'), test credentials (e.g., 'Use the following credentials to ",
+            "access the app: admin:password123'), or areas of interest (e.g., 'Check login API ",
+            "endpoint for security issues')."
+        ),
+    )?;
+    parser.call_method("add_argument", ("--instruction",), Some(&options))?;
+    let options = PyDict::new(py);
+    options.set_item("type", py.get_type::<PyString>())?;
+    options.set_item(
+        "help",
+        concat!(
+            "Path to a file containing detailed custom instructions for the penetration test. Use ",
+            "this option when you have lengthy or complex instructions saved in a file (e.g., ",
+            "'--instruction-file ./detailed_instructions.txt')."
+        ),
+    )?;
+    parser.call_method("add_argument", ("--instruction-file",), Some(&options))?;
+    let options = PyDict::new(py);
+    options.set_item("type", py.get_type::<PyString>())?;
+    options.set_item("metavar", "NAMES")?;
+    options.set_item(
+        "help",
+        concat!(
+            "Comma-separated skills to load into the root agent before the scan starts (for example ",
+            "'--skills idor,mass_assignment,custom/my_method'). Use the bare name or ",
+            "'<category>/<name>'. Unknown names stop the run and list the available skills."
+        ),
+    )?;
+    parser.call_method("add_argument", ("--skills",), Some(&options))?;
+    let options = PyDict::new(py);
+    options.set_item("dest", "skills_dir")?;
+    options.set_item("action", "append")?;
+    options.set_item("metavar", "PATH")?;
+    options.set_item(
+        "help",
+        format!(
+            concat!(
+        "Directory with extra skills, in the same '<category>/<name>.md' layout as the ",
+        "built-in set. Repeat the option for more directories. A skill with the same path as ",
+        "a built-in skill replaces it. Also read from the {} environment variable."
+    ),
+            cli.getattr("SKILLS_DIR_ENV")?
+        ),
+    )?;
+    parser.call_method("add_argument", ("--skills-dir",), Some(&options))?;
+    let options = PyDict::new(py);
+    options.set_item("type", py.get_type::<PyString>())?;
+    options.set_item("action", "append")?;
+    options.set_item("metavar", "PATH[:DEST]")?;
+    options.set_item(
+        "help",
+        concat!(
+            "Place a file from this machine into the sandbox workspace before the scan starts, for ",
+            "example a wordlist, an API specification, or notes. Repeat the option for more files. ",
+            "DEST is the path inside /workspace and defaults to the file name (for example ",
+            "'--workspace-file ./wordlist.txt:lists/wordlist.txt'). Strix copies the file into the ",
+            "sandbox, outside every target directory. The agent can edit the copy. The file on this ",
+            "machine does not change."
+        ),
+    )?;
+    parser.call_method("add_argument", ("--workspace-file",), Some(&options))?;
+    add_output_options(&parser)?;
+    let options = PyDict::new(py);
+    options.set_item("type", py.get_type::<PyString>())?;
+    options.set_item("choices", PyList::new(py, ["quick", "standard", "deep"])?)?;
+    options.set_item("default", "deep")?;
+    options.set_item(
+        "help",
+        concat!(
+            "Scan mode: 'quick' for fast CI/CD checks, 'standard' for routine testing, 'deep' for ",
+            "thorough security reviews (default). Default: deep."
+        ),
+    )?;
+    parser.call_method("add_argument", ("-m", "--scan-mode"), Some(&options))?;
+    let options = PyDict::new(py);
+    options.set_item("type", py.get_type::<PyString>())?;
+    options.set_item("choices", PyList::new(py, ["auto", "diff", "full"])?)?;
+    options.set_item("default", "auto")?;
+    options.set_item(
+        "help",
+        concat!(
+            "Scope mode for code targets: 'auto' enables PR diff-scope in CI/headless runs, 'diff' ",
+            "forces changed-files scope, 'full' disables diff-scope."
+        ),
+    )?;
+    parser.call_method("add_argument", ("--scope-mode",), Some(&options))?;
+    let options = PyDict::new(py);
+    options.set_item("type", py.get_type::<PyString>())?;
+    options.set_item(
+        "help",
+        concat!(
+            "Target branch or commit to compare against (e.g., origin/main). Defaults to the ",
+            "repository's default branch."
+        ),
+    )?;
+    parser.call_method("add_argument", ("--diff-base",), Some(&options))?;
+    add_config_option(&parser)?;
+    add_connection_options(&parser)?;
+    add_budget_options(&parser, &cli.getattr("DEFAULT_MAX_TURNS")?)?;
+    add_resume_option(&parser)?;
+    Ok(parser)
 }

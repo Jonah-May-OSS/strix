@@ -1,7 +1,5 @@
 import ipaddress
-import json
 import logging
-import os
 import shutil
 import subprocess
 import tempfile
@@ -35,10 +33,6 @@ _derive_target_label_for_run_name = display._derive_target_label_for_run_name
 generate_run_name = display.generate_run_name
 
 
-_SUPPORTED_SCOPE_MODES = {"auto", "diff", "full"}
-_MAX_FILES_PER_SECTION = 120
-
-
 DiffEntry = git_metadata.DiffEntry
 RepoDiffScope = git_metadata.RepoDiffScope
 DiffScopeResult = git_metadata.DiffScopeResult
@@ -64,251 +58,10 @@ _classify_diff_entries = git_metadata._classify_diff_entries
 _truncate_file_list = git_metadata._truncate_file_list
 
 
-def build_diff_scope_instruction(scopes: list[RepoDiffScope]) -> str:
-    lines = [
-        "The user is requesting a review of a Pull Request.",
-        "Instruction: Direct your analysis primarily at the changes in the listed files. "
-        "You may reference other files in the repository for context (imports, definitions, "
-        "usage), but report findings only if they relate to the listed changes.",
-        "For Added files, review the entire file content.",
-        "For Modified files, focus primarily on the changed areas.",
-    ]
-
-    for scope in scopes:
-        repo_name = scope.workspace_subdir or Path(scope.source_path).name or "repository"
-        lines.append("")
-        lines.append(f"Repository Scope: {repo_name}")
-        lines.append(f"Base reference: {scope.base_ref}")
-        lines.append(f"Merge base: {scope.merge_base}")
-
-        focus_files, focus_truncated = _truncate_file_list(scope.analyzable_files)
-        scope.truncated_sections["analyzable_files"] = focus_truncated
-        if focus_files:
-            lines.append("Primary Focus (changed files to analyze):")
-            lines.extend(f"- {path}" for path in focus_files)
-            if focus_truncated:
-                lines.append(f"- ... ({len(scope.analyzable_files) - len(focus_files)} more files)")
-        else:
-            lines.append("Primary Focus: No analyzable changed files detected.")
-
-        added_files, added_truncated = _truncate_file_list(scope.added_files)
-        scope.truncated_sections["added_files"] = added_truncated
-        if added_files:
-            lines.append("Added files (review entire file):")
-            lines.extend(f"- {path}" for path in added_files)
-            if added_truncated:
-                lines.append(f"- ... ({len(scope.added_files) - len(added_files)} more files)")
-
-        modified_files, modified_truncated = _truncate_file_list(scope.modified_files)
-        scope.truncated_sections["modified_files"] = modified_truncated
-        if modified_files:
-            lines.append("Modified files (focus on changes):")
-            lines.extend(f"- {path}" for path in modified_files)
-            if modified_truncated:
-                lines.append(
-                    f"- ... ({len(scope.modified_files) - len(modified_files)} more files)"
-                )
-
-        if scope.renamed_files:
-            rename_lines = []
-            for rename in scope.renamed_files:
-                old_path = rename.get("old_path") or "unknown"
-                new_path = rename.get("new_path") or "unknown"
-                similarity = rename.get("similarity")
-                if isinstance(similarity, int):
-                    rename_lines.append(f"- {old_path} -> {new_path} (similarity {similarity}%)")
-                else:
-                    rename_lines.append(f"- {old_path} -> {new_path}")
-            lines.append("Renamed files:")
-            lines.extend(rename_lines)
-
-        deleted_files, deleted_truncated = _truncate_file_list(scope.deleted_files)
-        scope.truncated_sections["deleted_files"] = deleted_truncated
-        if deleted_files:
-            lines.append("Note: These files were deleted (context only, not analyzable):")
-            lines.extend(f"- {path}" for path in deleted_files)
-            if deleted_truncated:
-                lines.append(f"- ... ({len(scope.deleted_files) - len(deleted_files)} more files)")
-
-    return "\n".join(lines).strip()
-
-
-def _should_activate_auto_scope(
-    local_sources: list[dict[str, str]], non_interactive: bool, env: dict[str, str]
-) -> bool:
-    if not local_sources:
-        return False
-    if not non_interactive:
-        return False
-    if not _is_ci_environment(env):
-        return False
-    if _is_pr_environment(env):
-        return True
-
-    for source in local_sources:
-        source_path = source.get("source_path")
-        if not source_path:
-            continue
-        repo_path = Path(source_path)
-        if not _is_git_repo(repo_path):
-            continue
-        current_branch = _get_current_branch_name(repo_path)
-        default_branch = _resolve_default_branch_name(repo_path, env)
-        if current_branch and default_branch and current_branch != default_branch:
-            return True
-    return False
-
-
-def _resolve_repo_diff_scope(
-    source: dict[str, str], diff_base: str | None, env: dict[str, str]
-) -> RepoDiffScope:
-    source_path = source.get("source_path", "")
-    workspace_subdir = source.get("workspace_subdir")
-    repo_path = Path(source_path)
-
-    if not _is_git_repo(repo_path):
-        raise ValueError(f"Source is not a git repository: {source_path}")
-
-    if _is_repo_shallow(repo_path):
-        raise ValueError(
-            "Strix requires full git history for diff-scope. Please set fetch-depth: 0 "
-            "in your CI config."
-        )
-
-    base_ref = _resolve_base_ref(repo_path, diff_base, env)
-    merge_base_result = _run_git_command(repo_path, ["merge-base", base_ref, "HEAD"], check=False)
-    if merge_base_result.returncode != 0:
-        stderr = merge_base_result.stderr.strip()
-        raise ValueError(
-            f"Unable to compute merge-base against '{base_ref}' for '{source_path}'. "
-            f"{stderr or 'Ensure the base branch history is fetched and reachable.'}"
-        )
-
-    merge_base = merge_base_result.stdout.strip()
-    if not merge_base:
-        raise ValueError(
-            f"Unable to compute merge-base against '{base_ref}' for '{source_path}'. "
-            "Ensure the base branch history is fetched and reachable."
-        )
-
-    diff_result = _run_git_command_raw(
-        repo_path,
-        [
-            "diff",
-            "--name-status",
-            "-z",
-            "--find-renames",
-            "--find-copies",
-            f"{merge_base}...HEAD",
-        ],
-        check=False,
-    )
-    if diff_result.returncode != 0:
-        stderr = diff_result.stderr.decode("utf-8", errors="replace").strip()
-        raise ValueError(
-            f"Unable to resolve changed files for '{source_path}'. "
-            f"{stderr or 'Ensure the repository has enough history for diff-scope.'}"
-        )
-
-    entries = _parse_name_status_z(diff_result.stdout)
-    classified = _classify_diff_entries(entries)
-
-    return RepoDiffScope(
-        source_path=source_path,
-        workspace_subdir=workspace_subdir,
-        base_ref=base_ref,
-        merge_base=merge_base,
-        added_files=classified["added_files"],
-        modified_files=classified["modified_files"],
-        renamed_files=classified["renamed_files"],
-        deleted_files=classified["deleted_files"],
-        analyzable_files=classified["analyzable_files"],
-    )
-
-
-def resolve_diff_scope_context(
-    local_sources: list[dict[str, str]],
-    scope_mode: str,
-    diff_base: str | None,
-    non_interactive: bool,
-    env: dict[str, str] | None = None,
-) -> DiffScopeResult:
-    if scope_mode not in _SUPPORTED_SCOPE_MODES:
-        raise ValueError(f"Unsupported scope mode: {scope_mode}")
-
-    env_map = dict(os.environ if env is None else env)
-
-    if scope_mode == "full":
-        return DiffScopeResult(
-            active=False,
-            mode=scope_mode,
-            metadata={"active": False, "mode": scope_mode},
-        )
-
-    if scope_mode == "auto":
-        should_activate = _should_activate_auto_scope(local_sources, non_interactive, env_map)
-        if not should_activate:
-            return DiffScopeResult(
-                active=False,
-                mode=scope_mode,
-                metadata={"active": False, "mode": scope_mode},
-            )
-
-    if not local_sources:
-        raise ValueError("Diff-scope is active, but no local repository targets were provided.")
-
-    repo_scopes: list[RepoDiffScope] = []
-    skipped_non_git: list[str] = []
-    skipped_diff_scope: list[str] = []
-    for source in local_sources:
-        source_path = source.get("source_path")
-        if not source_path:
-            continue
-        if not _is_git_repo(Path(source_path)):
-            skipped_non_git.append(source_path)
-            continue
-        try:
-            repo_scopes.append(_resolve_repo_diff_scope(source, diff_base, env_map))
-        except ValueError as e:
-            if scope_mode == "auto":
-                skipped_diff_scope.append(f"{source_path} (diff-scope skipped: {e})")
-                continue
-            raise
-
-    if not repo_scopes:
-        if scope_mode == "auto":
-            metadata: dict[str, Any] = {"active": False, "mode": scope_mode}
-            if skipped_non_git:
-                metadata["skipped_non_git_sources"] = skipped_non_git
-            if skipped_diff_scope:
-                metadata["skipped_diff_scope_sources"] = skipped_diff_scope
-            return DiffScopeResult(active=False, mode=scope_mode, metadata=metadata)
-
-        raise ValueError(
-            "Diff-scope is active, but no Git repositories were found. "
-            "Use --scope-mode full to disable diff-scope for this run."
-        )
-
-    instruction_block = build_diff_scope_instruction(repo_scopes)
-    metadata = {
-        "active": True,
-        "mode": scope_mode,
-        "repos": [scope.to_metadata() for scope in repo_scopes],
-        "total_repositories": len(repo_scopes),
-        "total_analyzable_files": sum(len(scope.analyzable_files) for scope in repo_scopes),
-        "total_deleted_files": sum(len(scope.deleted_files) for scope in repo_scopes),
-    }
-    if skipped_non_git:
-        metadata["skipped_non_git_sources"] = skipped_non_git
-    if skipped_diff_scope:
-        metadata["skipped_diff_scope_sources"] = skipped_diff_scope
-
-    return DiffScopeResult(
-        active=True,
-        mode=scope_mode,
-        instruction_block=instruction_block,
-        metadata=metadata,
-    )
+build_diff_scope_instruction = git_metadata.build_diff_scope_instruction
+_should_activate_auto_scope = git_metadata._should_activate_auto_scope
+_resolve_repo_diff_scope = git_metadata._resolve_repo_diff_scope
+resolve_diff_scope_context = git_metadata.resolve_diff_scope_context
 
 
 def _is_http_git_repo(url: str) -> bool:
@@ -418,32 +171,7 @@ def infer_target_type(target: str) -> tuple[str, dict[str, str]]:  # noqa: PLR09
     )
 
 
-def read_target_list_file(path_str: str) -> list[str]:
-    """Read scan targets from a file, one target per non-empty, non-comment line."""
-    if not path_str or not path_str.strip():
-        raise ValueError("--target-list path must not be empty.")
-
-    path = Path(path_str).expanduser()
-    if not path.is_file():
-        raise ValueError(f"Target list file '{path_str}' is not an existing file.")
-
-    try:
-        targets = [
-            target
-            for line in path.read_text(encoding="utf-8").splitlines()
-            if (target := line.strip()) and not target.startswith("#")
-        ]
-    except UnicodeDecodeError as e:
-        raise ValueError(f"Target list file '{path_str}' must be valid UTF-8 text: {e!s}") from e
-    except OSError as e:
-        raise ValueError(f"Failed to read target list file '{path_str}': {e!s}") from e
-
-    targets = [target for target in targets if target]
-    if not targets:
-        raise ValueError(f"Target list file '{path_str}' is empty.")
-    return targets
-
-
+read_target_list_file = environment.read_target_list_file
 sanitize_name = environment.sanitize_name
 derive_repo_base_name = environment.derive_repo_base_name
 derive_local_base_name = environment.derive_local_base_name
@@ -498,60 +226,9 @@ def rewrite_localhost_targets(targets_info: list[dict[str, Any]], host_gateway: 
                 details["target_ip"] = host_gateway
 
 
-#: API spec targets are copied into one workspace directory rather than mounted
-#: from wherever they happen to live on the host.
-API_SPEC_WORKSPACE_SUBDIR = "api-specs"
-
-
-def write_fetched_collection(collection: dict[str, Any], collection_uid: str) -> str:
-    """Write a collection fetched from the Postman API to a local file.
-
-    Returns the file path, so a ``postman://`` target continues as an ordinary
-    spec file from here on and the API key never leaves the host.
-    """
-    staging = Path(tempfile.gettempdir()) / "strix_api_specs" / "fetched"
-    staging.mkdir(parents=True, exist_ok=True)
-    path = staging / f"{sanitize_name(collection_uid)}.postman_collection.json"
-    path.write_text(json.dumps(collection, indent=2), encoding="utf-8")
-    return str(path)
-
-
-def stage_api_specs(targets_info: list[dict[str, Any]], run_name: str) -> list[dict[str, Any]]:
-    """Copy every ``api_spec`` target into one directory for the sandbox.
-
-    A spec is a single file the agent reads, not a tree it works in, so it is
-    copied to a per-run staging directory that is exposed at
-    ``/workspace/api-specs`` instead of mounting its host location. Each target's
-    ``workspace_path`` records where the agent will find it.
-    """
-    specs = [t for t in targets_info if t.get("type") == "api_spec"]
-    if not specs:
-        return []
-
-    staging = Path(tempfile.gettempdir()) / "strix_api_specs" / run_name
-    staging.mkdir(parents=True, exist_ok=True)
-
-    used: set[str] = set()
-    for target in specs:
-        details = target["details"]
-        source = Path(str(details["target_spec"]))
-        name = source.name
-        stem, suffix = source.stem, source.suffix
-        count = 1
-        while name in used:
-            count += 1
-            name = f"{stem}-{count}{suffix}"
-        used.add(name)
-        shutil.copy2(source, staging / name)
-        details["workspace_path"] = f"/workspace/{API_SPEC_WORKSPACE_SUBDIR}/{name}"
-
-    return [
-        {
-            "source_path": str(staging),
-            "workspace_subdir": API_SPEC_WORKSPACE_SUBDIR,
-            "protect_metadata": False,
-        }
-    ]
+API_SPEC_WORKSPACE_SUBDIR = environment.API_SPEC_WORKSPACE_SUBDIR
+write_fetched_collection = environment.write_fetched_collection
+stage_api_specs = environment.stage_api_specs
 
 
 def clone_repository(repo_url: str, run_name: str, dest_name: str | None = None) -> str:

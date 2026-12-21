@@ -11,6 +11,7 @@ mod frames;
 mod projection;
 mod protocol;
 mod status;
+mod terminal;
 
 #[pyfunction(name = "__getattr__")]
 fn live_export<'p>(py: Python<'p>, name: &str) -> PyResult<Obj<'p>> {
@@ -48,6 +49,7 @@ fn backend(m: &Module<'_>) -> PyResult<()> {
     m.add_class::<display::DisplayState>()?;
     display::register_controller(m)?;
     m.add_class::<status::RuntimeDisplay>()?;
+    m.add_class::<terminal::TerminalSession>()?;
     m.add_class::<frames::DisplayFrames>()?;
     register(m, "protocol", protocol::register)?;
     register(m, "projection", projection::register)?;

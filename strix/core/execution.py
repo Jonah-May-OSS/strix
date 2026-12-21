@@ -46,7 +46,7 @@ from strix.core.sessions import (
 from strix.llm import request_log
 from strix.llm.compaction import is_context_overflow, maybe_compact
 from strix.skills import skill_turn_limit
-from strix.storage import enforce_budget_stop
+from strix.storage import cleanup_candidates, enforce_budget_stop
 from strix.storage import status_of as _agent_status
 from strix.telemetry import diagnostics
 
@@ -1138,14 +1138,7 @@ async def reap_stopped_agents(
     """
     if coordinator.is_shutting_down:
         return
-    async with coordinator._lock:
-        children = [
-            aid
-            for aid in agent_ids
-            if coordinator.parent_of.get(aid) is not None
-            and coordinator.statuses.get(aid) not in ACTIVE_STATUSES
-            and not coordinator.pending_counts.get(aid)
-        ]
+    children = await cleanup_candidates(coordinator, agent_ids)
     session = context.get("sandbox_session")
     await asyncio.gather(*(reap_agent_processes(session, aid) for aid in children))
 

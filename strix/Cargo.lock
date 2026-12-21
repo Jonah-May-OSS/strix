@@ -338,6 +338,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "strix-action-approvals"
+version = "0.1.0"
+dependencies = [
+ "pyo3",
+ "pyo3-build-config",
+]
+
+[[package]]
 name = "strix-approval-history"
 version = "0.1.0"
 dependencies = [
@@ -372,6 +380,14 @@ dependencies = [
 
 [[package]]
 name = "strix-billing"
+version = "0.1.0"
+dependencies = [
+ "pyo3",
+ "pyo3-build-config",
+]
+
+[[package]]
+name = "strix-cli-args"
 version = "0.1.0"
 dependencies = [
  "pyo3",
@@ -425,6 +441,14 @@ name = "strix-finish"
 version = "0.1.0"
 dependencies = [
  "futures-channel",
+ "pyo3",
+ "pyo3-build-config",
+]
+
+[[package]]
+name = "strix-hooks"
+version = "0.1.0"
+dependencies = [
  "pyo3",
  "pyo3-build-config",
 ]
@@ -487,6 +511,14 @@ name = "strix-mcp"
 version = "0.1.0"
 dependencies = [
  "futures-channel",
+ "pyo3",
+ "pyo3-build-config",
+]
+
+[[package]]
+name = "strix-models"
+version = "0.1.0"
+dependencies = [
  "pyo3",
  "pyo3-build-config",
 ]
@@ -644,6 +676,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "strix-source-scan"
+version = "0.1.0"
+dependencies = [
+ "pyo3",
+ "pyo3-build-config",
+]
+
+[[package]]
 name = "strix-source-upload"
 version = "0.1.0"
 dependencies = [
@@ -734,6 +774,14 @@ dependencies = [
 
 [[package]]
 name = "strix-viewer"
+version = "0.1.0"
+dependencies = [
+ "pyo3",
+ "pyo3-build-config",
+]
+
+[[package]]
+name = "strix-viewer-server"
 version = "0.1.0"
 dependencies = [
  "pyo3",

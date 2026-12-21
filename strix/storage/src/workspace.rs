@@ -233,3 +233,87 @@ fn workspace_boundaries_and_component_collisions() {
     }
     assert!(!conflict("tree/codes", "tree/code"));
 }
+
+/// Preserve the caller's numeric identity only on Linux hosts that expose
+/// both POSIX IDs. These keys must always be supplied as a pair.
+#[pyfunction]
+pub(super) fn host_identity_env(py: Python<'_>) -> PyResult<Dict<'_>> {
+    let result = PyDict::new(py);
+    if !py.import("sys")?.getattr("platform")?.eq("linux")? {
+        return Ok(result);
+    }
+    let os = py.import("os")?;
+    let builtin = py.import("builtins")?;
+    let uid = builtin.call_method1("getattr", (&os, "getuid", py.None()))?;
+    let gid = builtin.call_method1("getattr", (&os, "getgid", py.None()))?;
+    if !uid.is_none() && !gid.is_none() {
+        result.set_item("STRIX_HOST_UID", uid.call0()?.str()?)?;
+        result.set_item("STRIX_HOST_GID", gid.call0()?.str()?)?;
+    }
+    Ok(result)
+}
+
+#[pyfunction]
+pub(super) fn build_manifest_entries<'p>(local_sources: &Obj<'p>) -> PyResult<Dict<'p>> {
+    let py = local_sources.py();
+    let entries = PyDict::new(py);
+    let local_dir = py.import("agents.sandbox.entries")?.getattr("LocalDir")?;
+    visit_sources(local_sources, |_, name, path| {
+        let options = PyDict::new(py);
+        options.set_item("src", path)?;
+        entries.set_item(name, local_dir.call((), Some(&options))?)
+    })?;
+    Ok(entries)
+}
+
+/// Validate every member before allocating the output buffer. Reserve the
+/// archive path and reject collisions with earlier entries and source trees.
+#[pyfunction(signature=(extra_files,local_sources=None))]
+pub(super) fn build_extra_file_archive<'p>(
+    extra_files: &Obj<'p>,
+    local_sources: Option<&Obj<'p>>,
+) -> PyResult<Option<Obj<'p>>> {
+    let py = extra_files.py();
+    let manager = py.import("strix.runtime.session_manager")?;
+    let root = manager.getattr("_WORKSPACE_ROOT")?.extract::<String>()?;
+    let logger = manager.getattr("logger")?;
+    let taken = PyList::new(py, source_roots(local_sources)?)?;
+    taken.append(manager.getattr("_EXTRA_FILE_ARCHIVE_REL")?)?;
+    let mut members = Vec::new();
+    for item in extra_files.try_iter()? {
+        if let (Some(name), Some(data)) =
+            validate_workspace_file(item?.cast()?, &taken, &root, &logger)?
+        {
+            taken.append(&name)?;
+            members.push((name, data));
+        }
+    }
+    if members.is_empty() {
+        return Ok(None);
+    }
+    let tar = py.import("tarfile")?;
+    let stream = py.import("io")?.getattr("BytesIO")?;
+    let buffer = stream.call0()?;
+    let mtime = py
+        .get_type::<pyo3::types::PyInt>()
+        .call1((py.import("time")?.call_method0("time")?,))?;
+    let options = PyDict::new(py);
+    options.set_item("fileobj", &buffer)?;
+    options.set_item("mode", "w")?;
+    options.set_item("format", tar.getattr("PAX_FORMAT")?)?;
+    let archive = tar.call_method("open", (), Some(&options))?;
+    let write = || -> PyResult<()> {
+        for (name, data) in members {
+            let info = tar.call_method1("TarInfo", (name,))?;
+            info.setattr("size", data.len()?)?;
+            info.setattr("mode", 0o644)?;
+            info.setattr("mtime", &mtime)?;
+            archive.call_method1("addfile", (info, stream.call1((data,))?))?;
+        }
+        Ok(())
+    };
+    let result = write();
+    archive.call_method0("close")?;
+    result?;
+    Ok(Some(buffer.call_method0("getvalue")?))
+}

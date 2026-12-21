@@ -18,6 +18,7 @@ from strix.interface.display import (
     log_run_start,
     open_report,
     print_summary,
+    report_config,
     summary_panel,  # noqa: F401 - native report callback
 )
 from strix.report.state import (  # noqa: F401 - native report callbacks
@@ -46,24 +47,7 @@ async def run_cli(args: Any) -> None:
 
     display_startup(console, args)
 
-    scan_mode = getattr(args, "scan_mode", "deep")
-
-    scan_config: dict[str, Any] = {
-        "scan_id": args.run_name,
-        "targets": args.targets_info,
-        "user_instructions": args.instruction or "",
-        "run_name": args.run_name,
-        "diff_scope": getattr(args, "diff_scope", {"active": False}),
-        "scan_mode": scan_mode,
-        "non_interactive": bool(getattr(args, "non_interactive", False)),
-        "local_sources": getattr(args, "local_sources", None) or [],
-        "workspace_files": getattr(args, "workspace_files", None) or [],
-        "scope_mode": getattr(args, "scope_mode", "auto"),
-        "skills": list(getattr(args, "skills", None) or []),
-        "diff_base": getattr(args, "diff_base", None),
-        "resume_instruction": getattr(args, "user_explicit_instruction", None) or "",
-    }
-
+    scan_config = report_config(args)
     report_state = open_report(console, args.run_name, scan_config)
 
     coordinator = AgentCoordinator()

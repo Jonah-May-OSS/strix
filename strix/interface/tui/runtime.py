@@ -26,6 +26,7 @@ from strix.interface.tui.backend import (  # noqa: F401 - native terminal lifecy
     TuiBackendServer,
     TuiController,
     _RuntimeDisplay,
+    _TerminalSession,
 )
 from strix.interface.tui.backend.live_view import (
     TuiLiveView,  # noqa: F401 - native terminal lifecycle
@@ -34,8 +35,8 @@ from strix.interface.tui.sidecar import (
     binary_command,
     check_return_code,  # noqa: F401 - native terminal lifecycle
     child_environment,  # noqa: F401 - native sidecar configuration
-    launch_options,
-    launch_tui_process,
+    launch_options,  # noqa: F401 - native terminal lifecycle
+    launch_tui_process,  # noqa: F401 - native terminal lifecycle
     package_version,  # noqa: F401 - native sidecar configuration
     terminal_output,
     terminate_process,  # noqa: F401 - native terminal lifecycle
@@ -56,8 +57,6 @@ from strix.utils.resource_paths import (
 
 if TYPE_CHECKING:
     import argparse
-    import socket
-    import subprocess
 
 _effort_fraction = display._effort_fraction
 _revision_count = display._revision_count
@@ -80,26 +79,6 @@ _open_output_sink = display._open_output_sink
 class GoTuiRuntime(_RuntimeDisplay):
     def __init__(self, args: argparse.Namespace) -> None:
         self._init_runtime(args)
-
-    def init_run_state(self) -> None:
-        self.scan_config = {
-            "scan_id": self.args.run_name,
-            "targets": self.args.targets_info,
-            "user_instructions": self.args.instruction or "",
-            "run_name": self.args.run_name,
-            "diff_scope": self.args.diff_scope,
-            "scan_mode": self.args.scan_mode,
-            "non_interactive": False,
-            "local_sources": self.args.local_sources or [],
-            "workspace_files": getattr(self.args, "workspace_files", None) or [],
-            "scope_mode": self.args.scope_mode,
-            "skills": list(getattr(self.args, "skills", None) or []),
-            "diff_base": self.args.diff_base,
-            "resume_instruction": self.args.user_explicit_instruction or "",
-            "workspace_mount": getattr(self.args, "workspace_mount", None) or "",
-            "workspace_subdir": getattr(self.args, "workspace_subdir", None) or "",
-        }
-        self._hydrate_report()
 
     def _start_preparation(self) -> asyncio.Task[None] | None:
         """Kick off the work that runs behind the freshly painted TUI."""
@@ -182,26 +161,16 @@ class GoTuiRuntime(_RuntimeDisplay):
     async def run(self) -> None:
         original_stdout = sys.stdout
         with terminal_output():
-            backend_socket: socket.socket | None = None
-            sync_task: asyncio.Task[None] | None = None
-            prepare_task: asyncio.Task[None] | None = None
-            process: asyncio.subprocess.Process | subprocess.Popen[bytes] | None = None
+            terminal = _TerminalSession()
             try:
-                if not self.controller.setup_mode:
-                    self.init_run_state()
-                command, env, cwd, startup_timeout = launch_options(self, original_stdout)
-                process, backend_socket = await launch_tui_process(
-                    command, env, cwd, startup_timeout
-                )
-                await self.server.start(backend_socket, handshake_timeout=startup_timeout)
-                prepare_task = self._start_preparation()
-                sync_task = asyncio.create_task(self.sync_state())
-                await self._wait_terminal(process)
+                launched = await terminal.launch(self, original_stdout)
+                await terminal.handshake(self, launched)
+                await terminal.wait(self)
             except BaseException as exc:
-                await self._terminal_failed(process, exc)
+                await terminal.failed(self, exc)
                 raise
             finally:
-                await self._close_terminal(backend_socket, prepare_task, sync_task)
+                await terminal.close(self)
         # Mirror run_tui: surface the captured scan failure once the app has
         # exited cleanly so the CLI reports it instead of exiting 0.
         if self.scan_error is not None:

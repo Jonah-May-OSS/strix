@@ -390,6 +390,47 @@ impl RegistryView {
         Self
     }
 
+    /// Store an inert record. Keep private handles on the GC-visible
+    /// record and expose only the existing allowlisted roster fields.
+    fn register<'p>(
+        slf: &Bound<'p, Self>,
+        request: &Bound<'p, PyAny>,
+    ) -> PyResult<Bound<'p, PyAny>> {
+        let py = slf.py();
+        let config = request.getattr("config")?;
+        let purpose = request.getattr("purpose")?;
+        let fields = PyDict::new(py);
+        fields.set_item("name", config.getattr("name")?)?;
+        fields.set_item("connection_config", &config)?;
+        fields.set_item(
+            "purpose",
+            if purpose.is_truthy()? {
+                purpose
+            } else {
+                config.getattr("notes")?
+            },
+        )?;
+        for key in ["result_transform", "provider", "refresh_token"] {
+            fields.set_item(key, request.getattr(key)?)?;
+        }
+        let entry = py.import("strix.tools.mcp.registry")?.call_method(
+            "McpConnectionEntry",
+            (),
+            Some(&fields),
+        )?;
+        Self::_store_entry(slf, &entry)
+    }
+
+    fn _store_entry<'p>(
+        slf: &Bound<'p, Self>,
+        entry: &Bound<'p, PyAny>,
+    ) -> PyResult<Bound<'p, PyAny>> {
+        entry.call_method1("set_status_sink", (slf.getattr("_status_sink")?,))?;
+        slf.getattr("_entries")?
+            .set_item(entry.getattr("name")?, entry)?;
+        Ok(entry.clone())
+    }
+
     fn _init_registry(slf: &Bound<'_, Self>) -> PyResult<()> {
         let py = slf.py();
         slf.setattr("_entries", PyDict::new(py))?;

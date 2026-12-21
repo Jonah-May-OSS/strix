@@ -188,6 +188,27 @@ fn mirror_api_key_to_provider_env(model_name: Option<&str>, api_key: &Obj<'_>) -
     )
 }
 
+/// Resolve through the public model module so application overrides and
+/// secondary models use the same route selection as the default client.
+#[pyfunction]
+fn provider_for_model<'p>(model_name: &Obj<'p>, settings: &Obj<'p>) -> PyResult<Obj<'p>> {
+    let py = model_name.py();
+    let m = py.import("strix.config.models")?;
+    let api = m.call_method1("resolve_api_type", (model_name, settings))?;
+    let options = PyDict::new(py);
+    options.set_item("use_responses", api.eq("responses")?)?;
+    m.call_method("StrixProvider", (), Some(&options))
+}
+
+#[pyfunction]
+fn configure_cost_callbacks(py: Python<'_>) -> PyResult<()> {
+    let m = py.import("strix.config.models")?;
+    configure_litellm_compatibility(
+        &m.getattr("_register_litellm_cost_callback")?,
+        &m.getattr("_install_openrouter_stream_cost_capture")?,
+    )
+}
+
 #[pyfunction]
 fn configure_sdk_api_route(model_name: &str, settings: &Obj<'_>) -> PyResult<()> {
     let m = settings.py().import("strix.config.models")?;
@@ -353,10 +374,14 @@ fn reasoning_extension_keeps_custom_fields_without_aliasing() -> PyResult<()> {
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(mirror_api_key_to_provider_env, m)?)?;
+    m.add_function(wrap_pyfunction!(provider_for_model, m)?)?;
+    m.add_function(wrap_pyfunction!(configure_cost_callbacks, m)?)?;
     m.add_function(wrap_pyfunction!(configure_sdk_api_route, m)?)?;
     m.add_function(wrap_pyfunction!(configure_sdk_model_defaults, m)?)?;
     m.add_function(wrap_pyfunction!(configure_attribution, m)?)?;
     m.add_function(wrap_pyfunction!(reasoning_settings, m)?)?;
+    m.add_function(wrap_pyfunction!(make_model_settings, m)?)?;
+    m.add_function(wrap_pyfunction!(accepts_required_tool_choice, m)?)?;
     m.add_function(wrap_pyfunction!(request_settings, m)?)?;
     m.add_function(wrap_pyfunction!(request_headers, m)?)?;
     m.add_function(wrap_pyfunction!(merge_litellm_headers, m)?)?;
@@ -400,4 +425,67 @@ fn cache_points_are_fresh_and_only_used_on_compatible_routes() -> PyResult<()> {
         assert_eq!(points()?.len()?, 2);
         Ok(())
     })
+}
+
+#[pyfunction]
+fn accepts_required_tool_choice(py: Python<'_>, model_name: Option<&str>) -> PyResult<bool> {
+    let lower = model_name.unwrap_or_default().trim().to_lowercase();
+    let name = lower
+        .strip_prefix("litellm/")
+        .or_else(|| lower.strip_prefix("any-llm/"))
+        .unwrap_or(&lower);
+    Ok(name.starts_with("openai/")
+        || py
+            .import("strix.core.inputs")?
+            .call_method1("is_known_openai_bare_model", (name,))?
+            .is_truthy()?)
+}
+
+#[allow(clippy::too_many_arguments)]
+#[pyfunction(pass_module,signature=(reasoning_effort,*,model_name,force_required_tool_choice=false,parallel_tool_calls=false,request_timeout=None,prompt_cache=true,extra_headers=None,extra_body=None,has_tools=true))]
+fn make_model_settings<'p>(
+    m: &Bound<'p, PyModule>,
+    mut reasoning_effort: Option<&str>,
+    model_name: &str,
+    force_required_tool_choice: bool,
+    parallel_tool_calls: bool,
+    request_timeout: Option<&Obj<'p>>,
+    prompt_cache: bool,
+    extra_headers: Option<&Dict<'p>>,
+    extra_body: Option<&Dict<'p>>,
+    has_tools: bool,
+) -> PyResult<Obj<'p>> {
+    let py = m.py();
+    let inputs = py.import("strix.core.inputs")?;
+    if matches!(reasoning_effort,Some(v) if v != "none")
+        && !inputs
+            .call_method1("model_supports_reasoning", (model_name,))?
+            .is_truthy()?
+    {
+        reasoning_effort = None;
+    }
+    let none = py.None();
+    let settings = request_settings(
+        m,
+        model_name,
+        reasoning_effort,
+        has_tools.then_some(parallel_tool_calls),
+        request_timeout.unwrap_or_else(|| none.bind(py)),
+        prompt_cache,
+        extra_headers,
+        extra_body,
+    )?;
+    if force_required_tool_choice
+        && inputs
+            .call_method1("_accepts_required_tool_choice", (model_name,))?
+            .is_truthy()?
+    {
+        let options = PyDict::new(py);
+        options.set_item("tool_choice", "required")?;
+        return settings.call_method1(
+            "resolve",
+            (inputs.call_method("ModelSettings", (), Some(&options))?,),
+        );
+    }
+    Ok(settings)
 }

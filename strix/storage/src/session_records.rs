@@ -40,6 +40,7 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     opts.set_item("slots", true)?;
     let record = dc.call_method("make_dataclass", ("AgentRuntime", fields), Some(&opts))?;
     record.setattr("__module__", "strix.core.agents")?;
+    m.add_function(wrap_pyfunction!(cleanup_candidates, m)?)?;
     m.add_function(wrap_pyfunction!(status_of, m)?)?;
     m.add("AgentRuntime", record)
 }
@@ -163,5 +164,35 @@ fn independent_records_and_terminal_approval_cleanup() -> PyResult<()> {
         assert!(!other.getattr("wake")?.call_method0("is_set")?.is_truthy()?);
         assert!(owner.getattr("errors")?.get_item("one")?.eq("closed")?);
         Ok(())
+    })
+}
+
+/// Select stopped child records for cleanup using one consistent view.
+/// Keep active children and those with unread messages out of the result.
+#[pyfunction]
+async fn cleanup_candidates(coordinator: Py<PyAny>, agent_ids: Py<PyAny>) -> PyResult<Vec<String>> {
+    let lock = Python::attach(|py| coordinator.getattr(py, "_lock"))?;
+    let _guard = async_lock::acquire(lock).await?;
+    Python::attach(|py| {
+        let owner = coordinator.bind(py);
+        let parents = owner.getattr("parent_of")?;
+        let statuses = owner.getattr("statuses")?;
+        let counts = owner.getattr("pending_counts")?;
+        let mut children = Vec::new();
+        for id in agent_ids.bind(py).try_iter()? {
+            let id = id?;
+            if parents.call_method1("get", (&id,))?.is_none() {
+                continue;
+            }
+            let status = statuses
+                .call_method1("get", (&id,))?
+                .extract::<Option<String>>()?;
+            if !status.is_some_and(|s| ACTIVE.contains(&s.as_str()))
+                && !counts.call_method1("get", (&id,))?.is_truthy()?
+            {
+                children.push(id.extract()?);
+            }
+        }
+        Ok(children)
     })
 }

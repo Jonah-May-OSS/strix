@@ -338,6 +338,7 @@ pub(super) fn register(parent: &Module<'_>) -> PyResult<()> {
     let name = "strix.interface.git_metadata";
     let m = PyModule::new(py, name)?;
     crate::diff_records::register(&m)?;
+    crate::diff_scope::register(&m)?;
     let module = &m;
     let registered: PyResult<()> = export!(
         module,

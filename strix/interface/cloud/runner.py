@@ -6,10 +6,8 @@ sends the HTTP request, renders the result, and returns the exit code.
 
 from __future__ import annotations
 
-import re
 import time
 from typing import TYPE_CHECKING, Any
-from urllib.parse import quote
 from uuid import uuid4  # noqa: F401 - native idempotency key factory
 
 from rich.console import Console
@@ -41,7 +39,7 @@ _emit_error = display._emit_error
 _emit_interrupted = display._emit_interrupted
 
 
-_PLACEHOLDER = re.compile(r"\{([^{}]+)\}")
+_build_parser = arguments.build_parser
 
 _WAIT_POLL_S = 15
 _DEFAULT_WAIT_TIMEOUT_S = 4 * 60 * 60
@@ -75,11 +73,7 @@ def run(group: str, verb_label: str, cmd: Cmd, argv: list[str]) -> int:
     if isinstance(args, int):
         return args
 
-    path = cmd.path
-    for name in _PLACEHOLDER.findall(cmd.path):
-        value = quote(str(getattr(args, _dest(name))), safe="")
-        path = path.replace("{" + name + "}", value)
-
+    path = arguments.format_path(cmd, args)
     as_json = json_mode(flag=bool(getattr(args, "json", False)))
     raw_binary_stdout = _uses_raw_binary_stdout(cmd, args)
     token = getattr(args, "token", None)
@@ -90,14 +84,7 @@ def run(group: str, verb_label: str, cmd: Cmd, argv: list[str]) -> int:
             token_override=bool(token),
             workspace_id=getattr(args, "workspace_id", None),
         )
-        query = _collect(args, cmd.query)
-        body = _collect(args, cmd.body)
-        data = getattr(args, "data", None)
-        if data:
-            _merge_extra_body(body, _load_data(data))
-        _validate_body(cmd, body)
-        if getattr(args, "no_monthly_cap", False):
-            body["monthly_cap_credits"] = None
+        query, body = arguments.validated_fields(cmd, args)
         return _execute(console, cmd, args, path, query, body, as_json=as_json, token=token)
     except (KeyboardInterrupt, http.CloudError) as exc:
         return display.command_failure(console, exc, as_json, raw_binary_stdout)
@@ -216,9 +203,3 @@ def _set_default_scan_engagement(body: dict[str, Any], *, has_local_source: bool
         body["engagement_type"] = "live_test"
     elif has_local_source or body.get("repository_ids") or body.get("upload_ids"):
         body["engagement_type"] = "code_review"
-
-
-def _build_parser(group: str, verb_label: str, cmd: Cmd) -> argparse.ArgumentParser:
-    return arguments.common_parser(
-        group, verb_label, cmd, _PLACEHOLDER.findall(cmd.path), _DEFAULT_WAIT_TIMEOUT_S
-    )

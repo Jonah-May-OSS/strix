@@ -305,14 +305,7 @@ impl ReportHandler {
             if slf.call_method1("_report_post", (&path,))?.is_truthy()? {
                 return Ok(());
             }
-            // Body limits and session checks have already succeeded. Only
-            // method names from the static handler map are eligible.
-            let routes = slf.getattr("_post_handlers")?;
-            let Some(handler) = routes.cast::<PyDict>()?.get_item(&path)? else {
-                return error(slf, 404, "unknown endpoint");
-            };
-            slf.call_method0(handler.cast::<pyo3::types::PyString>()?)?;
-            Ok(())
+            error(slf, 404, "unknown endpoint")
         };
         let Err(err) = handle() else {
             return Ok(());
@@ -345,23 +338,6 @@ impl ReportHandler {
 
     #[classattr]
     const _STEER_MESSAGE_MAX: usize = 4000;
-
-    /// Standalone saved reports have no live callback. Validate the body
-    /// first so malformed requests retain the same 400 response.
-    fn _checked_message<'p>(slf: &Bound<'p, Self>) -> PyResult<Option<(Obj<'p>, Obj<'p>)>> {
-        let limit = slf.getattr("_STEER_MESSAGE_MAX")?.extract()?;
-        let fields = Self::_validated_message(slf, limit)?;
-        if fields.is_some()
-            && slf
-                .getattr("_viewer_state")?
-                .getattr("steer_handler")?
-                .is_none()
-        {
-            error(slf, 403, "steering_unavailable")?;
-            return Ok(None);
-        }
-        Ok(fields)
-    }
 
     fn _delivery_response(slf: &Bound<'_, Self>, delivered: &Obj<'_>) -> PyResult<()> {
         let reply = PyDict::new(slf.py());
@@ -533,6 +509,19 @@ impl ReportHandler {
             key if forms.contains(key)? => Self::_handle_form(slf, &forms.get_item(key)?)?,
             "/api/auth/forget" => Self::_handle_forget(slf)?,
             "/api/report/send" => Self::_handle_report_send(slf)?,
+            "/api/agents/steer" => {
+                // Validate the body before consulting the session callback so
+                // malformed requests still get a 400 on read-only viewers.
+                let limit = slf.getattr("_STEER_MESSAGE_MAX")?.extract()?;
+                if let Some(fields) = Self::_validated_message(slf, limit)? {
+                    let callback = slf.getattr("_viewer_state")?.getattr("steer_handler")?;
+                    if callback.is_none() {
+                        error(slf, 403, "steering_unavailable")?;
+                    } else {
+                        Self::_delivery_response(slf, &callback.call1(fields)?)?;
+                    }
+                }
+            }
             _ => return Ok(false),
         }
         Ok(true)

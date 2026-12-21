@@ -185,6 +185,69 @@ fn viewer_result<'p>(target: &Obj<'p>, op: &Obj<'p>) -> PyResult<Obj<'p>> {
 
 #[pymethods]
 impl DisplayState {
+    #[pyo3(signature=(*,verification=false))]
+    fn _setup_activity(slf: Py<Self>, verification: bool) -> SetupActivity {
+        SetupActivity {
+            owner: slf,
+            verification,
+        }
+    }
+
+    async fn _add_target(slf: Py<Self>, payload: Py<PyDict>) -> PyResult<Py<PyDict>> {
+        Python::attach(|py| {
+            let owner = slf.bind(py);
+            Self::_require_setup_mutable(owner)?;
+            let target = Self::_required_string(payload.bind(py), "target")?;
+            let targets = owner.getattr("targets")?;
+            if !targets.contains(&target)? {
+                targets.call_method1("append", (&target,))?;
+            }
+            Ok(kw!(py,"target"=>target,"total"=>targets.len()?).unbind())
+        })
+    }
+
+    async fn _set_instruction(slf: Py<Self>, payload: Py<PyDict>) -> PyResult<Py<PyDict>> {
+        Python::attach(|py| {
+            let owner = slf.bind(py);
+            Self::_require_setup_mutable(owner)?;
+            let field = payload.bind(py).call_method1("get", ("instruction", ""))?;
+            if !field.is_instance_of::<PyString>() {
+                return Err(pyo3::exceptions::PyTypeError::new_err(
+                    "instruction must be a string",
+                ));
+            }
+            let value = field.call_method0("strip")?;
+            owner.setattr("instruction", &value)?;
+            Ok(kw!(py,"instruction"=>value).unbind())
+        })
+    }
+
+    fn _validate_setup(slf: &Bound<'_, Self>, payload: &Map<'_>) -> PyResult<()> {
+        if slf.getattr("scan_started")?.is_truthy()?
+            || slf.getattr("_start_in_progress")?.is_truthy()?
+        {
+            return Err(pyo3::exceptions::PyRuntimeError::new_err(
+                "Scan is already starting or running",
+            ));
+        }
+        let mount = Self::_mount_requested(payload)?;
+        let module = slf.py().import("strix.interface.tui.backend.controller")?;
+        if model_name(&module)?.is_empty() {
+            return Err(PyValueError::new_err(
+                "No model configured. Set STRIX_LLM first.",
+            ));
+        }
+        if slf.getattr("_on_start")?.is_none() {
+            return Err(pyo3::exceptions::PyRuntimeError::new_err(
+                "Scan start is unavailable",
+            ));
+        }
+        if !slf.getattr("targets")?.is_truthy()? && !mount {
+            return Err(PyValueError::new_err("No target set. Add a target first."));
+        }
+        Ok(())
+    }
+
     async fn _quit(slf: Py<Self>, _payload: Py<PyAny>) -> PyResult<Py<PyDict>> {
         let op = Python::attach(|py| -> PyResult<_> {
             let owner = slf.bind(py);
@@ -913,6 +976,73 @@ fn mount_consent_rejects_truthy_values_and_replays() -> PyResult<()> {
         assert!(owner
             .call_method1("_record_mount_consent", (&answer,))
             .is_err());
+        Ok(())
+    })
+}
+
+/// Retain the UI lock while Python awaits an application callback on its
+/// own task. Cancellation must unlock setup without reporting a failure.
+#[pyclass(module = "strix.interface.tui.backend")]
+struct SetupActivity {
+    owner: Py<DisplayState>,
+    verification: bool,
+}
+
+#[pymethods]
+impl SetupActivity {
+    fn __enter__(&self, py: Python<'_>) -> PyResult<()> {
+        let owner = self.owner.bind(py);
+        if owner.getattr("_start_in_progress")?.is_truthy()? {
+            return Err(pyo3::exceptions::PyRuntimeError::new_err(
+                "Scan is already starting or running",
+            ));
+        }
+        owner.setattr("_start_in_progress", true)
+    }
+    fn __exit__(&self, _kind: &Obj<'_>, error: &Obj<'_>, _trace: &Obj<'_>) -> PyResult<()> {
+        let owner = self.owner.bind(error.py());
+        let report = || -> PyResult<()> {
+            if !self.verification
+                && error.is_instance_of::<PyException>()
+                && !owner.getattr("setup_mode")?.is_truthy()?
+            {
+                owner.call_method1("fail_preparation", (error.str()?,))?;
+            }
+            Ok(())
+        };
+        let result = report();
+        owner.setattr("_start_in_progress", false)?;
+        result?;
+        if !self.verification && error.is_none() {
+            owner.setattr("setup_mode", false)?;
+            owner.setattr("scan_started", true)?;
+            owner.setattr("scan_state", "running")?;
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn setup_cancellation_releases_busy_state() -> PyResult<()> {
+    Python::attach(|py| {
+        let base = py.get_type::<DisplayState>();
+        let owner = base
+            .get_type()
+            .call1(("Controller", (&base,), PyDict::new(py)))?
+            .call0()?;
+        owner.setattr("_start_in_progress", false)?;
+        owner.setattr("setup_mode", true)?;
+        owner.setattr("scan_started", false)?;
+        let activity = owner.call_method0("_setup_activity")?;
+        activity.call_method0("__enter__")?;
+        assert!(owner.call_method0("_require_setup_mutable").is_err());
+        let cancel = py.import("asyncio")?.call_method0("CancelledError")?;
+        activity.call_method1("__exit__", (cancel.get_type(), cancel, py.None()))?;
+        owner.call_method0("_require_setup_mutable")?;
+        activity.call_method0("__enter__")?;
+        activity.call_method1("__exit__", (py.None(), py.None(), py.None()))?;
+        assert!(owner.getattr("scan_started")?.is_truthy()?);
+        assert!(!owner.getattr("_start_in_progress")?.is_truthy()?);
         Ok(())
     })
 }

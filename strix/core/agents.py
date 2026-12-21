@@ -34,13 +34,7 @@ class AgentCoordinator(storage.BudgetState):
 
     async def resume_from_budget_pause(self, *, exclude: str | None = None) -> None:
         """Legacy interactive resume: extend by the original budget and nudge agents."""
-        async with self._lock:
-            if not self._budget_paused:
-                return
-            self._budget_paused = False
-            paused = [aid for aid, status in self.statuses.items() if status == "budget_paused"]
-        if self._extend_budget is not None:
-            self._extend_budget()
+        paused = await self._claim_budget_extension()
         for aid in paused:
             await self.set_status(aid, "waiting")
             if aid != exclude:
@@ -55,25 +49,6 @@ class AgentCoordinator(storage.BudgetState):
                         ),
                     },
                 )
-
-    async def mark_running(self, agent_id: str) -> None:
-        async with self._lock:
-            if agent_id in self.statuses:
-                self._set_running_locked(agent_id)
-        await self._maybe_snapshot()
-
-    async def resume_silent_user_wait(self, agent_id: str) -> bool:
-        """Undo a park on the user, unless the agent's state has moved on since.
-
-        Returns False without touching anything when the agent is no longer
-        waiting on the user (a stop or a delivered message got there first).
-        """
-        async with self._lock:
-            if self.statuses.get(agent_id) != "waiting" or self.wait_kinds.get(agent_id) != "user":
-                return False
-            self._set_running_locked(agent_id)
-        await self._maybe_snapshot()
-        return True
 
     async def send(
         self, target_agent_id: str, message: dict[str, Any], *, interrupt: bool = True

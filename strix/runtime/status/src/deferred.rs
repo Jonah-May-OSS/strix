@@ -38,6 +38,91 @@ impl DeferredResources {
         Self
     }
 
+    /// Keep SDK state in the Python instance dictionary for cyclic GC.
+    fn _init_pending(
+        slf: &Owner<'_>,
+        bring_up: &Obj<'_>,
+        manifest: &Obj<'_>,
+        exposed_ports: &Obj<'_>,
+    ) -> PyResult<()> {
+        let py = slf.py();
+        let m = py.import("strix.runtime.deferred_session")?;
+        let options = PyDict::new(py);
+        options.set_item("id", "pending")?;
+        let snapshot = m.call_method("NoopSnapshot", (), Some(&options))?;
+        let fields = PyDict::new(py);
+        fields.set_item("snapshot", snapshot)?;
+        fields.set_item("manifest", manifest)?;
+        fields.set_item("exposed_ports", exposed_ports)?;
+        slf.setattr("_bring_up", bring_up)?;
+        slf.setattr(
+            "_pending_state",
+            m.call_method("_PendingSessionState", (), Some(&fields))?,
+        )?;
+        for name in [
+            "_pending_limits",
+            "_pending_archive_limits",
+            "_resolved",
+            "_client",
+        ] {
+            slf.setattr(name, py.None())?;
+        }
+        slf.setattr("_instrumentation", m.call_method0("Instrumentation")?)?;
+        slf.setattr("_seq", 0)
+    }
+
+    /// Multiple waiters may observe the same completion. Transfer limits
+    /// and the pending manifest exactly once.
+    fn _adopt(slf: &Owner<'_>, client: &Obj<'_>, session: &Obj<'_>) -> PyResult<()> {
+        if !Self::pending(slf)? {
+            return Ok(());
+        }
+        slf.setattr("_client", client)?;
+        slf.setattr("_resolved", session)?;
+        slf.setattr("_inner", session)?;
+        slf.call_method1("_apply_pending_limits", (session,))?;
+        Ok(())
+    }
+
+    fn _manifest_base_dir<'p>(slf: &Owner<'p>) -> PyResult<Obj<'p>> {
+        let session = slf.getattr("_resolved")?;
+        if session.is_none() {
+            return slf
+                .py()
+                .import("pathlib")?
+                .getattr("Path")?
+                .call_method0("cwd");
+        }
+        session.call_method0("_manifest_base_dir")
+    }
+
+    #[pyo3(signature=(path,*,for_write=false))]
+    fn normalize_path<'p>(slf: &Owner<'p>, path: &Obj<'p>, for_write: bool) -> PyResult<Obj<'p>> {
+        let session = slf.getattr("_resolved")?;
+        if session.is_none() {
+            return slf.py().import("pathlib")?.call_method1("Path", (path,));
+        }
+        let opts = PyDict::new(slf.py());
+        opts.set_item("for_write", for_write)?;
+        session.call_method("normalize_path", (path,), Some(&opts))
+    }
+
+    fn register_persist_workspace_skip_path<'p>(
+        slf: &Owner<'p>,
+        path: &Obj<'p>,
+    ) -> PyResult<Obj<'p>> {
+        let session = slf.getattr("_resolved")?;
+        if session.is_none() {
+            return slf.py().import("pathlib")?.call_method1("Path", (path,));
+        }
+        session.call_method1("register_persist_workspace_skip_path", (path,))
+    }
+
+    fn supports_pty(slf: &Owner<'_>) -> PyResult<bool> {
+        let session = slf.getattr("_resolved")?;
+        Ok(!session.is_none() && session.call_method0("supports_pty")?.is_truthy()?)
+    }
+
     #[getter]
     fn pending(slf: &Owner<'_>) -> PyResult<bool> {
         Ok(slf.getattr("_resolved")?.is_none())
@@ -249,6 +334,48 @@ fn limits_and_state_follow_resolution_without_starting_a_session() -> PyResult<(
         session
             .getattr("_set_archive_limits")?
             .call_method1("assert_called_once_with", (23,))?;
+        Ok(())
+    })
+}
+
+#[test]
+fn pending_paths_are_local_and_adoption_transfers_limits_once() -> PyResult<()> {
+    Python::attach(|py| {
+        let base = py.get_type::<DeferredResources>();
+        let owner = base
+            .get_type()
+            .call1(("Fake", (&base,), PyDict::new(py)))?
+            .call0()?;
+        let mock = py.import("unittest.mock")?.getattr("Mock")?;
+        let pending = mock.call0()?;
+        owner.setattr("_resolved", py.None())?;
+        owner.setattr("_pending_state", &pending)?;
+        owner.setattr("_pending_limits", py.None())?;
+        owner.call_method1("_set_archive_limits", (12,))?;
+        assert!(!owner.call_method0("supports_pty")?.is_truthy()?);
+        let path = py.import("pathlib")?.call_method1("Path", ("docs",))?;
+        for method in ["normalize_path", "register_persist_workspace_skip_path"] {
+            assert!(owner.call_method1(method, ("docs",))?.eq(&path)?);
+        }
+        let session = mock.call0()?;
+        session
+            .getattr("state")?
+            .setattr("manifest", pending.getattr("manifest")?)?;
+        owner.call_method1("_adopt", ("original", &session))?;
+        owner.call_method1("_adopt", ("later", mock.call0()?))?;
+        assert!(owner.getattr("client")?.eq("original")?);
+        assert!(owner.getattr("_inner")?.is(&session));
+        session
+            .getattr("_set_archive_limits")?
+            .call_method1("assert_called_once_with", (12,))?;
+        let opts = PyDict::new(py);
+        opts.set_item("for_write", true)?;
+        owner.call_method("normalize_path", (&path,), Some(&opts))?;
+        session.getattr("normalize_path")?.call_method(
+            "assert_called_once_with",
+            (path,),
+            Some(&opts),
+        )?;
         Ok(())
     })
 }

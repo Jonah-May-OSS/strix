@@ -352,3 +352,75 @@ fn source_review_options(parser: &Obj<'_>) -> PyResult<()> {
         "Include nested archives. Use only when they are required source inputs.",
     )
 }
+
+// The positional arguments and their escaping must agree, including when
+// values contain slashes, braces, spaces or non-ASCII characters.
+fn placeholders(path: &str) -> Vec<String> {
+    path.split('{')
+        .skip(1)
+        .filter_map(|part| part.split_once('}'))
+        .filter(|(name, _)| !name.is_empty())
+        .map(|(name, _)| name.to_owned())
+        .collect()
+}
+
+#[pyfunction]
+pub(super) fn build_parser<'p>(group: &str, verb_label: &str, cmd: &Obj<'p>) -> PyResult<Obj<'p>> {
+    let timeout = cmd
+        .py()
+        .import("strix.interface.cloud.runner")?
+        .getattr("_DEFAULT_WAIT_TIMEOUT_S")?
+        .extract()?;
+    common_parser(
+        group,
+        verb_label,
+        cmd,
+        placeholders(&text(&cmd.getattr("path")?)?),
+        timeout,
+    )
+}
+
+#[pyfunction]
+pub(super) fn format_path(cmd: &Obj<'_>, args: &Obj<'_>) -> PyResult<String> {
+    let py = cmd.py();
+    let mut path = text(&cmd.getattr("path")?)?;
+    let display = py.import("strix.interface.display")?;
+    for field in placeholders(&path) {
+        let dest = display
+            .call_method1("_dest", (&field,))?
+            .extract::<String>()?;
+        let value = args.getattr(dest.as_str())?.str()?;
+        let escaped = py
+            .import("urllib.parse")?
+            .call_method1("quote", (value, ""))?
+            .extract::<String>()?;
+        path = path.replace(&format!("{{{field}}}"), &escaped);
+    }
+    Ok(path)
+}
+
+/// Apply explicit options first. Check required fields only after merging
+/// the JSON input, and distinguish an omitted cap from an explicit null.
+#[pyfunction]
+pub(super) fn validated_fields<'p>(cmd: &Obj<'p>, args: &Obj<'p>) -> PyResult<(Map<'p>, Map<'p>)> {
+    let query = collect(args, &cmd.getattr("query")?)?;
+    let body = collect(args, &cmd.getattr("body")?)?;
+    let data = attr(args, "data")?;
+    if data.is_truthy()? {
+        let policy = args.py().import("strix.interface.cloud_policy")?;
+        let extra = policy.call_method1("_load_data", (data,))?;
+        policy.call_method1("_merge_extra_body", (&body, extra))?;
+    }
+    validate_body(cmd, &body)?;
+    if attr(args, "no_monthly_cap")?.is_truthy()? {
+        body.set_item("monthly_cap_credits", args.py().None())?;
+    }
+    Ok((query, body))
+}
+
+#[test]
+fn only_complete_nonempty_fields_are_positional() {
+    assert_eq!(placeholders("/a/{one}/{two}/{}//{open"), ["one", "two"]);
+    assert_eq!(placeholders("/{{inner}}/{inner}"), ["inner", "inner"]);
+    assert!(placeholders("/plain").is_empty());
+}

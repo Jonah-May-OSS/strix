@@ -8,7 +8,9 @@ mod options;
 #[path = "../../../shared/schema.rs"]
 mod records;
 mod schema;
-use options::{collect, common_parser, resolve, validate_body};
+use options::{
+    build_parser, collect, common_parser, format_path, resolve, validate_body, validated_fields,
+};
 
 #[pyfunction]
 fn error(parser: &Bound<'_, PyAny>, message: &str) -> PyResult<()> {
@@ -42,7 +44,16 @@ fn arguments(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("CloudArgumentParser", parser)?;
     schema::register(m)?;
     admin::register(m)?;
-    export!(m, collect, common_parser, resolve, validate_body)
+    export!(
+        m,
+        build_parser,
+        format_path,
+        validated_fields,
+        collect,
+        common_parser,
+        resolve,
+        validate_body
+    )
 }
 
 #[test]

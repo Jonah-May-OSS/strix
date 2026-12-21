@@ -6,14 +6,9 @@ import asyncio
 import inspect
 import io
 import logging
-import os
-import sys
-import tarfile
-import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from agents.sandbox.entries import BaseEntry, LocalDir
 from agents.sandbox.manifest import Environment, Manifest
 
 from strix import storage
@@ -28,6 +23,7 @@ from strix.runtime.deferred_session import DeferredSandboxClient, DeferredSandbo
 if TYPE_CHECKING:
     from collections.abc import Awaitable
 
+    from agents.sandbox.entries import BaseEntry
     from agents.sandbox.session import BaseSandboxSession
 
     from strix.runtime.status import StatusSink
@@ -52,22 +48,8 @@ _WORKSPACE_ROOT = "/workspace"
 _EXTRA_FILE_ARCHIVE_REL = ".strix-extra-files.tar"
 _EXTRA_FILE_ARCHIVE = f"{_WORKSPACE_ROOT}/{_EXTRA_FILE_ARCHIVE_REL}"
 _EXTRA_FILE_EXTRACT_TIMEOUT_S = 120
-_EXTRA_FILE_MODE = 0o644
 
-
-def _host_identity_env() -> dict[str, str]:
-    # Read the platform through a local so it is not narrowed to whichever OS is
-    # type-checking: comparing sys.platform directly makes one of these branches
-    # statically dead, and which one flips between Linux and macOS.
-    platform_name: str = sys.platform
-    if platform_name != "linux":
-        return {}
-    # POSIX identity functions are absent from the Windows os module.
-    uid = getattr(os, "getuid", None)
-    gid = getattr(os, "getgid", None)
-    if uid is None or gid is None:
-        return {}
-    return {"STRIX_HOST_UID": str(uid()), "STRIX_HOST_GID": str(gid())}
+_host_identity_env = storage.host_identity_env
 
 
 def _proxy_env(caido_url: str, *, enabled: bool) -> dict[str, str]:
@@ -85,47 +67,8 @@ def build_bind_mounts(local_sources: list[dict[str, Any]]) -> list[dict[str, Any
     return storage.source_mounts(local_sources, _WORKSPACE_ROOT)
 
 
-def build_manifest_entries(local_sources: list[dict[str, Any]]) -> dict[str | Path, BaseEntry]:
-    entries: dict[str | Path, BaseEntry] = {
-        subdir: LocalDir(src=path) for subdir, path in storage.source_directories(local_sources)
-    }
-    return entries
-
-
-def build_extra_file_archive(
-    extra_files: list[dict[str, Any]],
-    local_sources: list[dict[str, Any]] | None = None,
-) -> bytes | None:
-    """Pack extra files into one tar archive rooted at ``/workspace``.
-
-    Each item is ``{"workspace_path": "/workspace/<rel>", "content": bytes|str}``
-    and becomes a regular-file member at ``<rel>``. Extracting the archive as
-    the sandbox user (see ``stage_extra_files``) leaves every file owned by
-    that user, so the agent can edit it and create siblings. Invalid items —
-    including paths that collide with a ``local_sources`` tree or with an
-    earlier extra file — are skipped with a warning. Returns ``None`` when no
-    valid file remains.
-    """
-    source_roots = storage.source_roots(local_sources)
-    placed: list[str] = [_EXTRA_FILE_ARCHIVE_REL]
-    buffer = io.BytesIO()
-    mtime = int(time.time())
-    with tarfile.open(fileobj=buffer, mode="w", format=tarfile.PAX_FORMAT) as archive:
-        for extra_file in extra_files:
-            rel, content = storage.validate_workspace_file(
-                extra_file, source_roots + placed, _WORKSPACE_ROOT, logger
-            )
-            if rel is None or content is None:
-                continue
-            placed.append(rel)
-            info = tarfile.TarInfo(name=rel)
-            info.size = len(content)
-            info.mode = _EXTRA_FILE_MODE
-            info.mtime = mtime
-            archive.addfile(info, io.BytesIO(content))
-    if len(placed) == 1:
-        return None
-    return buffer.getvalue()
+build_manifest_entries = storage.build_manifest_entries
+build_extra_file_archive = storage.build_extra_file_archive
 
 
 async def stage_extra_files(session: BaseSandboxSession, archive: bytes) -> None:

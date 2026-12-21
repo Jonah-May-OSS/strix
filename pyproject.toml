@@ -302,8 +302,6 @@ ignore = [
 "tests/test_mcp_client.py" = ["S105", "S106", "ARG002"]
 # MCP connection request in a test carries a dummy bearer token.
 "tests/test_runner_root_prompt.py" = ["S106"]
-# Stdlib HTTP handler overrides (do_GET/do_POST).
-"strix/interface/viewer/server.py" = ["N802"]
 # Lazy imports of strix.tools.mcp.client avoid a circular import (client imports
 # the session module at module load).
 "strix/tools/mcp/session.py" = ["PLC0415"]
@@ -343,7 +341,6 @@ ignore = [
 "strix/core/execution.py" = ["PLC0415"]
 "strix/llm/compaction.py" = ["PLC0415"]
 "strix/llm/context_budget.py" = ["PLC0415"]
-"strix/config/models.py" = ["PLC0415"]
 # Interface utility branches per scope-mode / target-type combination;
 # splitting would obscure the decision tree without simplifying it.
 "strix/interface/utils.py" = ["PLR0912", "BLE001", "PLC0415"]
@@ -352,7 +349,6 @@ ignore = [
 "strix/interface/cli.py" = ["BLE001", "PLC0415"]
 "strix/interface/scan_setup.py" = ["PLC0415"]
 "strix/interface/main.py" = ["BLE001", "PLC0415", "PLR0912", "PLR0915"]
-"strix/interface/cli_args.py" = ["BLE001", "PLC0415", "PLR0912", "PLR0915"]
 # The Go TUI runtime and backend controller import interface modules lazily so
 # the sidecar entry point stays fast and avoids circular imports.
 "strix/interface/tui/runtime.py" = ["PLC0415"]

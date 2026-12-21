@@ -1,5 +1,5 @@
-//! The subscription SDK always returns an event stream. Keep the Python
-//! async generator as the finalizer for callers that stop reading early.
+//! The subscription SDK always returns an event stream. The model adapter
+//! closes it after completion, rejection, cancellation or early exit.
 use super::*;
 use pyo3::{
     exceptions::{PyRuntimeError, PyStopAsyncIteration},
