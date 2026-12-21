@@ -14,6 +14,7 @@ mod notices;
 #[macro_use]
 #[path = "../shared/api.rs"]
 mod api;
+mod callbacks;
 mod cloud_display;
 mod cloud_errors;
 mod cloud_output;

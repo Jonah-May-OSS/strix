@@ -178,6 +178,7 @@ fn _slugify_for_run_name(text: &str, max_length: isize) -> String {
 pub fn register(parent: &Module<'_>) -> PyResult<()> {
     let py = parent.py();
     let m = PyModule::new(py, "strix.interface.display")?;
+    crate::callbacks::register(&m)?;
     crate::panels::register(&m)?;
     crate::model_check::register(&m)?;
     crate::options::register(&m)?;

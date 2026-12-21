@@ -10,6 +10,22 @@ const HELP: &str = r#"Additional commands:
   strix view [RUN]         View a completed or running scan
   strix completions SHELL  Generate zsh, bash, or fish tab completion"#;
 
+// Handle help and offline exits before starting any background imports.
+// Interactive choices and update notices must precede environment checks.
+#[pyfunction]
+fn console_arguments<'p>(main: &Obj<'p>) -> PyResult<Obj<'p>> {
+    let display = main.getattr("display")?;
+    display.call_method1("initialize_console", (main,))?;
+    main.call_method0("start_import_warmup")?;
+    let args = main.call_method0("parse_arguments")?;
+    main.call_method1("_fall_back_to_headless", (&args,))?;
+    display.call_method1("check_updates", (&args,))?;
+    if args.getattr("resume_picker")?.is_truthy()? {
+        main.call_method1("_pick_run_to_resume", (&args,))?;
+    }
+    Ok(args)
+}
+
 #[pyfunction]
 fn initialize_console(main: &Obj<'_>) -> PyResult<()> {
     let py = main.py();
@@ -153,6 +169,7 @@ pub(super) fn register(m: &Module<'_>) -> PyResult<()> {
     m.add("_ROOT_SUBCOMMAND_HELP", HELP)?;
     export!(
         m,
+        console_arguments,
         initialize_console,
         _fall_back_to_headless,
         _pick_run_to_resume,
@@ -652,4 +669,27 @@ Strix Cloud:
     add_budget_options(&parser, &cli.getattr("DEFAULT_MAX_TURNS")?)?;
     add_resume_option(&parser)?;
     Ok(parser)
+}
+
+#[test]
+fn help_exit_does_not_start_imports_or_background_checks() -> PyResult<()> {
+    Python::attach(|py| {
+        let host = py.import("unittest.mock")?.call_method0("Mock")?;
+        let exit = py.import("builtins")?.call_method1("SystemExit", (0,))?;
+        host.getattr("display")?
+            .getattr("initialize_console")?
+            .setattr("side_effect", &exit)?;
+        assert!(console_arguments(&host).unwrap_err().value(py).is(exit));
+        for key in [
+            "start_import_warmup",
+            "parse_arguments",
+            "_pick_run_to_resume",
+        ] {
+            host.getattr(key)?.call_method0("assert_not_called")?;
+        }
+        host.getattr("display")?
+            .getattr("check_updates")?
+            .call_method0("assert_not_called")?;
+        Ok(())
+    })
 }

@@ -8,73 +8,22 @@ import asyncio
 import logging
 import sys
 
-from rich.console import Console  # noqa: F401 - native model check
-
-from strix.config import load_settings, persist_current  # noqa: F401 - native model check
-from strix.core.paths import RUNS_DIR_NAME, run_dir_for  # noqa: F401 - native console callbacks
+from strix.config import persist_current
 from strix.interface import display
-from strix.interface.cli_args import (
-    ResumeError,  # noqa: F401 - native console callbacks
-    load_resume_state,  # noqa: F401 - native console callbacks
-    parse_arguments,
-    resume_run_list_message,  # noqa: F401 - native console callbacks
-    terminal_attached,  # noqa: F401 - native console callbacks
-)
+from strix.interface.display import _print_error_panel
 from strix.interface.environment import (
     check_docker_installed,
     pull_docker_image,
     validate_environment,
 )
-from strix.interface.interactive import (
-    InteractiveInterfaceExitedError,  # noqa: F401 - native interface diagnostics
-    InteractiveSetupUnavailableError,  # noqa: F401 - native interface diagnostics
-    run_tui,
-)
-from strix.interface.scan_setup import (
-    ModelConnectionError,  # noqa: F401 - native interface diagnostics
-    preflight_model_connection,  # noqa: F401 - native model check
-    preflight_request,  # noqa: F401 - native model check
-    prepare_run,
-    telemetry_start,
-)
-from strix.interface.update_check import (
-    is_binary_install,  # noqa: F401 - native console callbacks
-    notify_update,  # noqa: F401 - native console callbacks
-    prompt_update_if_available,  # noqa: F401 - native console callbacks
-    restart_after_update,  # noqa: F401 - native console callbacks
-    start_background_check,  # noqa: F401 - native console callbacks
-)
-from strix.llm.warmup import start_import_warmup, wait_for_import_warmup
-from strix.report.writer import findings_fail_build  # noqa: F401 - native console callbacks
-from strix.telemetry import (  # noqa: F401 - native report cleanup
-    posthog,
-    report_error,
-    scarf,
-    set_scan_phase,
-)
-from strix.telemetry.logging import setup_console_logging  # noqa: F401 - native console callbacks
+from strix.interface.interactive import run_tui
+from strix.interface.scan_setup import prepare_run, telemetry_start
+from strix.llm.warmup import wait_for_import_warmup
+from strix.telemetry import report_error
 
 
-_exception_messages = display._exception_messages
-_print_cli_error = display._print_cli_error
-_print_error_panel = display._print_error_panel
-_print_model_connection_error = display._print_model_connection_error
-_subscription_error_hint = display._subscription_error_hint
-display_completion_message = display.display_completion_message
-
-
+display._bind_console(globals())
 logger = logging.getLogger(__name__)
-
-_ROOT_SUBCOMMAND_HELP = display._ROOT_SUBCOMMAND_HELP
-_fall_back_to_headless = display._fall_back_to_headless
-_pick_run_to_resume = display._pick_run_to_resume
-
-
-async def warm_up_llm() -> None:
-    await display.warm_up_llm(sys.modules[__name__])
-
-
-HEADLESS_HINT = "If Strix runs without a terminal (CI, nohup, pipes), pass -n to run headless."
 
 
 def _bootstrap_scan(args: argparse.Namespace) -> None:
@@ -95,16 +44,7 @@ def _bootstrap_scan(args: argparse.Namespace) -> None:
 
 
 def main() -> None:
-    display.initialize_console(sys.modules[__name__])
-    start_import_warmup()
-
-    args = parse_arguments()
-    _fall_back_to_headless(args)
-
-    display.check_updates(args)
-
-    if args.resume_picker:
-        _pick_run_to_resume(args)
+    args = display.console_arguments(sys.modules[__name__])
 
     check_docker_installed()
     pull_docker_image()

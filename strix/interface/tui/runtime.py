@@ -7,70 +7,24 @@ import logging
 from typing import TYPE_CHECKING
 
 from strix.config import load_settings, persist_current
-from strix.core.agents import AgentCoordinator  # noqa: F401 - native terminal lifecycle
 from strix.core.hooks import BudgetExceededError
 from strix.core.runner import run_strix_scan
-from strix.interface import display
-from strix.interface.scan_setup import (
-    build_targets_info,
-    preflight_model_connection,  # noqa: F401 - native setup check
-    prepare_run,
-    telemetry_start,
-)
-from strix.interface.tui.approval_history import (
-    record_approval_history,  # noqa: F401 - native history display
-)
-from strix.interface.tui.backend import (  # noqa: F401 - native terminal lifecycle
-    TuiBackendServer,
-    TuiController,
-    _RuntimeDisplay,
-)
-from strix.interface.tui.backend.live_view import (
-    TuiLiveView,  # noqa: F401 - native terminal lifecycle
-)
-from strix.interface.tui.sidecar import (
-    binary_command,
-    check_return_code,  # noqa: F401 - native terminal lifecycle
-    child_environment,  # noqa: F401 - native sidecar configuration
-    launch_options,  # noqa: F401 - native terminal lifecycle
-    launch_tui_process,  # noqa: F401 - native terminal lifecycle
-    package_version,  # noqa: F401 - native sidecar configuration
-    terminal_output,  # noqa: F401 - native terminal lifecycle
-    terminate_process,  # noqa: F401 - native terminal lifecycle
-    tui_executable,  # noqa: F401 - native sidecar configuration
-    tui_source_dir,  # noqa: F401 - native sidecar configuration
-    wait_process,  # noqa: F401 - native terminal lifecycle
-)
+from strix.interface import display, interactive
+from strix.interface.scan_setup import build_targets_info, prepare_run, telemetry_start
+from strix.interface.tui.backend import _RuntimeDisplay
+from strix.interface.tui.sidecar import binary_command
 from strix.interface.utils import read_workspace_files
-from strix.report.state import (  # noqa: F401 - native report setup
-    ReportState,
-    set_global_report_state,
-)
-from strix.telemetry import report_error, set_scan_phase  # noqa: F401 - native setup check
-from strix.utils.resource_paths import (
-    get_strix_resource_path,  # noqa: F401 - native sidecar configuration
-)
+from strix.telemetry import report_error
 
 
 if TYPE_CHECKING:
     import argparse
 
-_effort_fraction = display._effort_fraction
-_revision_count = display._revision_count
 
-
+display._bind_terminal(globals())
+GoTuiPreActivationError = interactive.GoTuiPreActivationError
+_GO_RUN_HANDSHAKE_TIMEOUT = interactive._GO_RUN_HANDSHAKE_TIMEOUT
 logger = logging.getLogger(__name__)
-
-# A cold go run can download a toolchain and modules, then compile, before the
-# child connects and answers the handshake.
-_GO_RUN_HANDSHAKE_TIMEOUT = 300.0
-
-
-class GoTuiPreActivationError(RuntimeError):
-    """A sidecar failure raised before the Go TUI activates."""
-
-
-_open_output_sink = display._open_output_sink
 
 
 class GoTuiRuntime(_RuntimeDisplay):
