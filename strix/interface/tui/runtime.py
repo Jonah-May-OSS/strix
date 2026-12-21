@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import sys
 from typing import TYPE_CHECKING
 
 from strix.config import load_settings, persist_current
@@ -25,7 +24,6 @@ from strix.interface.tui.backend import (  # noqa: F401 - native terminal lifecy
     TuiBackendServer,
     TuiController,
     _RuntimeDisplay,
-    _TerminalSession,
 )
 from strix.interface.tui.backend.live_view import (
     TuiLiveView,  # noqa: F401 - native terminal lifecycle
@@ -37,7 +35,7 @@ from strix.interface.tui.sidecar import (
     launch_options,  # noqa: F401 - native terminal lifecycle
     launch_tui_process,  # noqa: F401 - native terminal lifecycle
     package_version,  # noqa: F401 - native sidecar configuration
-    terminal_output,
+    terminal_output,  # noqa: F401 - native terminal lifecycle
     terminate_process,  # noqa: F401 - native terminal lifecycle
     tui_executable,  # noqa: F401 - native sidecar configuration
     tui_source_dir,  # noqa: F401 - native sidecar configuration
@@ -141,24 +139,6 @@ class GoTuiRuntime(_RuntimeDisplay):
             await self._sync_and_notify()
 
     binary_command = staticmethod(binary_command)
-
-    async def run(self) -> None:
-        original_stdout = sys.stdout
-        with terminal_output():
-            terminal = _TerminalSession()
-            try:
-                launched = await terminal.launch(self, original_stdout)
-                await terminal.handshake(self, launched)
-                await terminal.wait(self)
-            except BaseException as exc:
-                await terminal.failed(self, exc)
-                raise
-            finally:
-                await terminal.close(self)
-        # Mirror run_tui: surface the captured scan failure once the app has
-        # exited cleanly so the CLI reports it instead of exiting 0.
-        if self.scan_error is not None:
-            raise self.scan_error
 
 
 async def run_go_tui(args: argparse.Namespace) -> None:

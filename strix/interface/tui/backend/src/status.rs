@@ -536,6 +536,10 @@ impl RuntimeDisplay {
         Self
     }
 
+    fn run(slf: &Bound<'_, Self>) -> terminal::TerminalRun {
+        terminal::TerminalRun::new(slf.as_any())
+    }
+
     fn _hydrate_report(slf: &Bound<'_, Self>) -> PyResult<()> {
         let py = slf.py();
         let m = runtime(py)?;

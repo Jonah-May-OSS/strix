@@ -153,3 +153,6 @@ fn native(m: &Module<'_>) -> PyResult<()> {
         terminal_stats
     )
 }
+
+#[cfg(test)]
+mod integration;

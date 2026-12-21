@@ -476,6 +476,7 @@ version = "0.1.0"
 dependencies = [
  "pyo3",
  "pyo3-build-config",
+ "tempfile",
 ]
 
 [[package]]
@@ -529,6 +530,7 @@ version = "0.1.0"
 dependencies = [
  "pyo3",
  "pyo3-build-config",
+ "tempfile",
 ]
 
 [[package]]
@@ -624,6 +626,7 @@ dependencies = [
  "futures-channel",
  "pyo3",
  "pyo3-build-config",
+ "serde_json",
 ]
 
 [[package]]

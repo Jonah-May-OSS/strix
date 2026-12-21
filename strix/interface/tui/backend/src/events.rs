@@ -22,11 +22,11 @@ pub(super) fn handler(command: &str) -> PyResult<&'static str> {
     }
 }
 
-/// Keep the busy flag set only while a callback is active. A dropped future
-/// must release it without publishing a successful transition.
-struct Activity(Option<Object>);
+/// Own an entered Python context until success, error or cancellation.
+/// Dropping an unfinished callback must never publish a successful transition.
+pub(super) struct Activity(pub(super) Option<Object>);
 impl Activity {
-    fn finish(&mut self, py: Python<'_>, error: Option<&PyErr>) -> PyResult<()> {
+    pub(super) fn finish(&mut self, py: Python<'_>, error: Option<&PyErr>) -> PyResult<()> {
         if let Some(cm) = self.0.take() {
             cm.call_method1(
                 py,
@@ -55,6 +55,21 @@ impl Drop for Activity {
 }
 
 use pyo3::{exceptions::PyStopIteration, types::PyTuple};
+
+// Forward directly to the active __await__ iterator. A separate asyncio
+// task would release terminal resources before cancellation unwinds.
+pub(super) fn poll<'py>(
+    delegate: &Obj<'py>,
+    value: &Obj<'_>,
+    exception: Option<&Bound<'_, PyTuple>>,
+) -> PyResult<Object> {
+    match exception {
+        Some(args) => delegate.call_method1("throw", args),
+        None if value.is_none() => delegate.call_method0("__next__"),
+        None => delegate.call_method1("send", (value,)),
+    }
+    .map(Bound::unbind)
+}
 
 pub(super) enum Event {
     Handle(String),
@@ -161,15 +176,10 @@ impl UiCall {
             }
             self.delegate = Some(self.begin(py)?);
         }
-        let delegate = self.delegate.as_ref().unwrap().bind(py);
-        let step = match exception {
-            Some(args) => delegate.call_method1("throw", args),
-            None if value.is_none() => delegate.call_method0("__next__"),
-            None => delegate.call_method1("send", (value,)),
-        };
+        let step = poll(self.delegate.as_ref().unwrap().bind(py), value, exception);
         let stop = match step {
             Err(e) if e.is_instance_of::<PyStopIteration>(py) => e,
-            other => return other.map(Bound::unbind),
+            other => return other,
         };
         let owner = self.owner.bind(py);
         match self.event {
